@@ -15,6 +15,7 @@ const PERMISSION_MODES = Object.freeze(["default", "auto", "accept-edits", "plan
 const VALID_PERMISSION_MODES = new Set(PERMISSION_MODES);
 
 const CONVERSATION_ID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
+const MEMBER_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const SAFE_MODEL_RE = /^[A-Za-z0-9._:/-]{1,128}$/;
 const QUOTA_ALERT_RE = /RESOURCE_EXHAUSTED|quota|\b429\b|exhausted your capacity|rate.?limit/i;
 const ROLE_WORKER_RE = /^(?:narrator|monitor)(?:-\d+)?$/;
@@ -29,6 +30,12 @@ const TASKS_STOPPED_RE = /^\[Notice\] All your (?:subagents and )?background tas
 const SYSTEM_MSG_TAG = "\n<SYSTEM_MESSAGE>\n";
 const MESSAGE_ENVELOPE_RE = /^\[Message\] (?:timestamp=\S+ )?sender=(\S+) (?:priority=\S+ )?content=([\s\S]*)$/;
 const PRESENCE_LOCK_RE = /^n.*[/\\]presence[/\\]([a-zA-Z0-9_-]+)\.lock$/;
+const PRESENCE_LOCK_FILE_RE = /^([a-zA-Z0-9_-]{4,128})\.lock$/;
+const PRESENCE_LOCK_TABULAR_RE = /[/\\]presence[/\\]([a-zA-Z0-9_-]{4,128})\.lock(?:\s|$)/;
+
+const VALID_CLEANUP_MODES = new Set(["archive", "delete"]);
+const VALID_MEMBER_ACTIONS = new Set(["switch-model", "kill", "nudge", "mention"]);
+const VALID_STOP_MODES = new Set(["graceful", "cleanup"]);
 
 const ANCHOR_CHECK_BYTES = 64;
 const TRANSCRIPT_TAIL_BYTES = 64 * 1024;
@@ -39,6 +46,8 @@ const STUCK_THRESHOLD_MS = 10 * 60 * 1000;
 const TOOL_ERROR_SETTLE_MS = 60 * 1000;
 const DEFAULT_POLL_INTERVAL_MS = 1200;
 const ENV_CACHE_TTL_MS = 15 * 1000;
+const PRESENCE_CACHE_TTL_MS = 1000;
+const PTY_SUBMIT_DELAY_MS = 16;
 const CMD_TIMEOUT_MS = 1500;
 const SQLITE_TIMEOUT_MS = 2000;
 
@@ -126,6 +135,30 @@ function roleOfMember(name, member) {
 function isRoleWorker(name, member) {
   const role = roleOfMember(name, member);
   return Boolean((role && role !== "worker" && role !== "coordinator") || ROLE_WORKER_RE.test(String(name || "")));
+}
+
+function isCoordinatorAgent(name, rosterMembers = null) {
+  const clean = String(name || "").trim();
+  if (!clean) return false;
+  if (clean.toLowerCase() === "coordinator") return true;
+  if (rosterMembers && typeof rosterMembers === "object" && rosterMembers[clean]) {
+    return roleOfMember(clean, rosterMembers[clean]) === "coordinator";
+  }
+  return false;
+}
+
+function isPathStrictlyInside(targetPath, baseDir, pathMod = path, platform = process.platform) {
+  const resolvedBase = normalizePathForCompare(baseDir, pathMod, platform);
+  const resolvedTarget = normalizePathForCompare(targetPath, pathMod, platform);
+  if (!resolvedBase || !resolvedTarget || resolvedBase === resolvedTarget) return false;
+  const rel = pathMod.relative(resolvedBase, resolvedTarget);
+  return Boolean(rel && !rel.startsWith("..") && !pathMod.isAbsolute(rel));
+}
+
+function formatArchiveStamp(ms) {
+  const d = new Date(Number.isFinite(ms) ? ms : Date.now());
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}Z`;
 }
 
 function normalizePathForCompare(value, pathMod = path, platform = process.platform) {
@@ -934,6 +967,53 @@ function buildResumeCommand({
   };
 }
 
+function normalizeMemberName(raw) {
+  const clean = typeof raw === "string" ? raw.trim().replace(/^@+/, "") : "";
+  if (!MEMBER_NAME_RE.test(clean)) {
+    throw new Error(`Invalid member name: ${raw || "(empty)"}`);
+  }
+  return clean;
+}
+
+function buildMemberActionPrompt({ action = "", memberName = "", model = "", text = "" } = {}) {
+  const cleanAction = typeof action === "string" ? action.trim().toLowerCase() : "";
+  if (!VALID_MEMBER_ACTIONS.has(cleanAction)) {
+    throw new Error(`Unsupported member action: ${action || "(empty)"}`);
+  }
+  const member = normalizeMemberName(memberName);
+  const cleanModel = typeof model === "string" ? model.trim() : "";
+  if (cleanModel && !SAFE_MODEL_RE.test(cleanModel)) {
+    throw new Error(`Invalid model identifier: ${cleanModel}`);
+  }
+  const cleanText = sanitizePromptLine(text).slice(0, 2000);
+
+  if (cleanAction === "switch-model") {
+    if (cleanModel) {
+      return `请执行 swarm{action:"model", name:"${member}", model:"${cleanModel}"} 切换 ${member} 的模型并恢复其未完成任务，完成后在消息板同步状态。`;
+    }
+    return `请先执行 swarm{action:"models"} 查看可用模型，再调用 swarm{action:"model", name:"${member}", model:"<备选模型>"} 为 ${member} 切换模型并恢复执行。`;
+  }
+  if (cleanAction === "kill") {
+    if (member.toLowerCase() === "coordinator") {
+      throw new Error("Cannot kill coordinator; use stopSwarm instead");
+    }
+    return `请确认 @${member} 的工作成果已合入或不再需要后，执行 swarm{action:"kill", name:"${member}"} 移除该成员并在消息板同步最新状态。`;
+  }
+  if (cleanAction === "nudge") {
+    if (cleanText) {
+      return `请检查 @${member} 当前进度并催办：${cleanText}`;
+    }
+    return `请检查 @${member} 当前停滞或阻塞原因，必要时在消息板直接点名解阻、调整分工或调用 swarm{action:"model"} 切换模型使其继续推进。`;
+  }
+  const escaped = member.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const body = cleanText.replace(new RegExp(`^@${escaped}\\s*`, "i"), "").trim();
+  return `@${member} ${body || "请同步最新进展。"}`;
+}
+
+function buildStopSwarmPrompt() {
+  return "请核对所有蜂群成员交付结果与验证状态，确认验收通过后调用 swarm{action:\"kill\"} 清理已结束的 worker 及监控角色（如 @monitor/@narrator），并在消息板发布最终 [done] 汇总收尾。";
+}
+
 function defaultRootsForHome(homeDir, pathMod = path) {
   if (!homeDir) return [];
   return [
@@ -944,6 +1024,7 @@ function defaultRootsForHome(homeDir, pathMod = path) {
 
 function parsePsProcessTable(stdout) {
   const childrenByParent = new Map();
+  const parentByPid = new Map();
   const commByPid = new Map();
   for (const line of String(stdout || "").split(/\r?\n/)) {
     const match = /^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(line);
@@ -953,10 +1034,11 @@ function parsePsProcessTable(stdout) {
     const comm = match[3].trim();
     if (!Number.isInteger(pid) || pid <= 0) continue;
     commByPid.set(pid, comm);
+    if (Number.isInteger(ppid) && ppid >= 0) parentByPid.set(pid, ppid);
     if (!childrenByParent.has(ppid)) childrenByParent.set(ppid, []);
     childrenByParent.get(ppid).push(pid);
   }
-  return { childrenByParent, commByPid };
+  return { childrenByParent, parentByPid, commByPid };
 }
 
 function collectDescendantPids(rootPid, childrenByParent, commByPid) {
@@ -980,19 +1062,58 @@ function collectDescendantPids(rootPid, childrenByParent, commByPid) {
   return [...agyPids, ...otherPids];
 }
 
-function parseLsofPresenceLocks(stdout) {
+function parseLsofPresenceLockDetails(stdout) {
   const convIds = [];
   const seen = new Set();
-  for (const line of String(stdout || "").split(/\r?\n/)) {
-    const match = PRESENCE_LOCK_RE.exec(line.trim());
-    if (!match) continue;
-    const id = match[1];
-    if (CONVERSATION_ID_RE.test(id) && !seen.has(id)) {
+  const pidsByConvId = new Map();
+  let currentPid = null;
+
+  const record = (id, pid) => {
+    if (!CONVERSATION_ID_RE.test(id)) return;
+    if (!seen.has(id)) {
       seen.add(id);
       convIds.push(id);
     }
+    if (Number.isInteger(pid) && pid > 0) {
+      let set = pidsByConvId.get(id);
+      if (!set) {
+        set = new Set();
+        pidsByConvId.set(id, set);
+      }
+      set.add(pid);
+    }
+  };
+
+  for (const rawLine of String(stdout || "").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (/^p\d+$/.test(line)) {
+      const parsedPid = Number(line.slice(1));
+      currentPid = Number.isInteger(parsedPid) && parsedPid > 0 ? parsedPid : null;
+      continue;
+    }
+    const fieldMatch = PRESENCE_LOCK_RE.exec(line);
+    if (fieldMatch) {
+      record(fieldMatch[1], currentPid);
+      continue;
+    }
+    const tabMatch = PRESENCE_LOCK_TABULAR_RE.exec(line);
+    if (tabMatch) {
+      const cols = line.split(/\s+/);
+      const maybePid = Number(cols[1]);
+      record(tabMatch[1], Number.isInteger(maybePid) && maybePid > 0 ? maybePid : null);
+    }
   }
-  return convIds;
+
+  const normalizedPids = new Map();
+  for (const [id, set] of pidsByConvId.entries()) {
+    normalizedPids.set(id, [...set]);
+  }
+  return { convIds, pidsByConvId: normalizedPids };
+}
+
+function parseLsofPresenceLocks(stdout) {
+  return parseLsofPresenceLockDetails(stdout).convIds;
 }
 
 class TerminalSwarmService {
@@ -1008,6 +1129,8 @@ class TerminalSwarmService {
     homeDir = os.homedir(),
     now = () => Date.now(),
     pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
+    presenceCacheTtlMs = PRESENCE_CACHE_TTL_MS,
+    ptySubmitDelayMs = PTY_SUBMIT_DELAY_MS,
   } = {}) {
     this.fs = fsModule;
     this.path = pathModule;
@@ -1019,6 +1142,8 @@ class TerminalSwarmService {
     this.homeDir = homeDir;
     this.now = now;
     this.pollIntervalMs = Math.max(200, Number(pollIntervalMs) || DEFAULT_POLL_INTERVAL_MS);
+    this.presenceCacheTtlMs = Math.max(0, Number.isFinite(Number(presenceCacheTtlMs)) ? Number(presenceCacheTtlMs) : PRESENCE_CACHE_TTL_MS);
+    this.ptySubmitDelayMs = Math.max(0, Number.isFinite(Number(ptySubmitDelayMs)) ? Number(ptySubmitDelayMs) : PTY_SUBMIT_DELAY_MS);
     this.explicitRoots = Array.isArray(roots) ? roots.filter((r) => typeof r === "string" && r.trim()) : null;
 
     this.jsonCache = new Map();
@@ -1026,9 +1151,12 @@ class TerminalSwarmService {
     this.transcriptCache = new Map();
     this.annotationCache = new Map();
     this.sqliteCache = new Map();
+    this.presenceCache = new Map();
+    this.psCache = null;
     this.envCache = null;
     this.watchers = new Map();
     this.destroyBound = new Set();
+    this._cleanupQueue = Promise.resolve();
   }
 
   getRoots() {
@@ -1330,7 +1458,198 @@ class TerminalSwarmService {
     return discovered;
   }
 
-  async _buildSwarmSnapshotRecord({ rootDir, id, swarmDir }, summariesMap) {
+  async _getPsProcessTable({ forceRefresh = false } = {}) {
+    if (this.platform === "win32") {
+      return { childrenByParent: new Map(), parentByPid: new Map(), commByPid: new Map() };
+    }
+    const nowMs = this.now();
+    if (!forceRefresh && this.psCache && (nowMs - this.psCache.at) < this.presenceCacheTtlMs) {
+      return this.psCache.table;
+    }
+    const psRes = await this._execFileAsync("ps", ["-eo", "pid=,ppid=,comm="], { timeout: CMD_TIMEOUT_MS });
+    const table = psRes.ok && psRes.stdout.trim()
+      ? parsePsProcessTable(psRes.stdout)
+      : { childrenByParent: new Map(), parentByPid: new Map(), commByPid: new Map() };
+    this.psCache = { at: nowMs, table };
+    return table;
+  }
+
+  async _getPresenceStateForRoot(rootDir, { forceRefresh = false } = {}) {
+    const nowMs = this.now();
+    const hit = this.presenceCache.get(rootDir);
+    if (!forceRefresh && hit && (nowMs - hit.at) < this.presenceCacheTtlMs) {
+      return hit.state;
+    }
+
+    const presenceDir = this.path.join(rootDir, "presence");
+    const presenceStat = safeStatSync(this.fs, presenceDir);
+    const presenceExists = presenceStat.exists && presenceStat.isDirectory;
+    const existingLockIds = new Set();
+    if (presenceExists) {
+      for (const entry of safeReaddirSync(this.fs, presenceDir)) {
+        const match = PRESENCE_LOCK_FILE_RE.exec(entry);
+        if (match) existingLockIds.add(match[1]);
+      }
+    }
+
+    let lsofAvailable = false;
+    let liveIds = new Set();
+    let pidsByConvId = new Map();
+
+    if (this.platform !== "win32" && presenceExists) {
+      const lsofRes = await this._execFileAsync("lsof", ["-Fpn", "+D", presenceDir], {
+        timeout: CMD_TIMEOUT_MS,
+        maxBuffer: 2 * 1024 * 1024,
+      });
+      const noOpenFiles = !lsofRes.ok
+        && (lsofRes.error?.code === 1 || lsofRes.error?.status === 1)
+        && !lsofRes.stderr.trim();
+      if (lsofRes.ok || noOpenFiles) {
+        lsofAvailable = true;
+        const details = parseLsofPresenceLockDetails(lsofRes.stdout);
+        liveIds = new Set(details.convIds);
+        pidsByConvId = details.pidsByConvId;
+      } else if (lsofRes.stdout && lsofRes.stdout.trim()) {
+        const details = parseLsofPresenceLockDetails(lsofRes.stdout);
+        if (details.convIds.length > 0) {
+          lsofAvailable = true;
+          liveIds = new Set(details.convIds);
+          pidsByConvId = details.pidsByConvId;
+        }
+      }
+    }
+
+    const state = {
+      presenceDir,
+      presenceExists,
+      existingLockIds,
+      liveIds,
+      pidsByConvId,
+      lsofAvailable,
+    };
+    this.presenceCache.set(rootDir, { at: nowMs, state });
+    return state;
+  }
+
+  async _resolveBoundTerminalMap(presenceByRoot, { forceRefresh = false } = {}) {
+    const result = new Map();
+    if (this.platform === "win32" || !this.terminalManager?.sessions || typeof this.terminalManager.sessions.entries !== "function") {
+      return result;
+    }
+
+    const terminalIdByPid = new Map();
+    for (const [terminalId, session] of this.terminalManager.sessions.entries()) {
+      if (!session || session.closed) continue;
+      const pid = Number(session.terminal?.pid ?? session.pid);
+      if (Number.isInteger(pid) && pid > 0) {
+        terminalIdByPid.set(pid, terminalId);
+      }
+    }
+    if (!terminalIdByPid.size) return result;
+
+    let hasAnyLockPid = false;
+    for (const presence of presenceByRoot.values()) {
+      if (presence.pidsByConvId && presence.pidsByConvId.size > 0) {
+        hasAnyLockPid = true;
+        break;
+      }
+    }
+    if (!hasAnyLockPid) return result;
+
+    const { parentByPid } = await this._getPsProcessTable({ forceRefresh });
+    for (const presence of presenceByRoot.values()) {
+      for (const [convId, pids] of presence.pidsByConvId.entries()) {
+        if (result.has(convId)) continue;
+        for (const startPid of pids) {
+          let cur = startPid;
+          const visited = new Set();
+          let depth = 0;
+          while (Number.isInteger(cur) && cur > 0 && depth < 32 && !visited.has(cur)) {
+            visited.add(cur);
+            if (terminalIdByPid.has(cur)) {
+              result.set(convId, terminalIdByPid.get(cur));
+              break;
+            }
+            cur = parentByPid.get(cur);
+            depth += 1;
+          }
+          if (result.has(convId)) break;
+        }
+      }
+    }
+    return result;
+  }
+
+  _evictCachesForSwarm(rootDir, swarmDir) {
+    this.presenceCache.delete(rootDir);
+    this.psCache = null;
+    const prefix = normalizePathForCompare(swarmDir, this.path, this.platform);
+    const matchesPrefix = (key) => {
+      const normKey = normalizePathForCompare(key, this.path, this.platform);
+      return Boolean(prefix && normKey && (normKey === prefix || normKey.startsWith(`${prefix}${this.path.sep}`) || normKey.startsWith(`${prefix}/`)));
+    };
+    for (const key of [...this.jsonCache.keys()]) {
+      if (matchesPrefix(key)) this.jsonCache.delete(key);
+    }
+    for (const key of [...this.boardCache.keys()]) {
+      if (matchesPrefix(key)) this.boardCache.delete(key);
+    }
+    const brainPrefix = normalizePathForCompare(this.path.join(rootDir, "brain"), this.path, this.platform);
+    for (const key of [...this.transcriptCache.keys()]) {
+      const normKey = normalizePathForCompare(key, this.path, this.platform);
+      if (brainPrefix && normKey.startsWith(brainPrefix)) this.transcriptCache.delete(key);
+    }
+  }
+
+  _assertPathWithin(targetPath, baseDir, label, { allowMissing = false } = {}) {
+    if (!isPathStrictlyInside(targetPath, baseDir, this.path, this.platform)) {
+      throw new Error(`Unsafe ${label} path outside allowed root`);
+    }
+    if (typeof this.fs.lstatSync === "function") {
+      try {
+        const lstat = this.fs.lstatSync(targetPath);
+        if (typeof lstat.isSymbolicLink === "function" && lstat.isSymbolicLink()) {
+          throw new Error(`Refusing to operate on symlinked ${label}`);
+        }
+      } catch (err) {
+        if (err && err.code !== "ENOENT") throw err;
+      }
+    }
+    if (typeof this.fs.realpathSync === "function") {
+      let realBase = "";
+      try {
+        realBase = this.fs.realpathSync(baseDir);
+      } catch {
+        throw new Error(`Allowed base directory missing for ${label}`);
+      }
+      if (allowMissing) {
+        const parentDir = this.path.dirname(targetPath);
+        let realParent = "";
+        try {
+          realParent = this.fs.realpathSync(parentDir);
+        } catch {
+          throw new Error(`Target parent missing for ${label}`);
+        }
+        const normBase = normalizePathForCompare(realBase, this.path, this.platform);
+        const normParent = normalizePathForCompare(realParent, this.path, this.platform);
+        if (normParent !== normBase && !isPathStrictlyInside(realParent, realBase, this.path, this.platform)) {
+          throw new Error(`Unsafe ${label} parent outside allowed root`);
+        }
+      } else {
+        let realTarget = "";
+        try {
+          realTarget = this.fs.realpathSync(targetPath);
+        } catch {
+          return;
+        }
+        if (!isPathStrictlyInside(realTarget, realBase, this.path, this.platform)) {
+          throw new Error(`Unsafe ${label} realpath outside allowed root`);
+        }
+      }
+    }
+  }
+
+  async _buildSwarmSnapshotRecord({ rootDir, id, swarmDir }, summariesMap, { presenceState = null, boundTerminalByConvId = null } = {}) {
     const nowMs = this.now();
     const anchorRead = this._readJsonCached(this.path.join(swarmDir, "swarm.json"));
     const membersRead = this._readJsonCached(this.path.join(swarmDir, "members.json"));
@@ -1431,6 +1750,30 @@ class TerminalSwarmService {
     const edges = buildMentionEdges(messages, rosterMembers);
     const nonControlMessages = messages.filter((m) => !m.control);
 
+    let lastCoordDoneSeq = null;
+    for (const msg of nonControlMessages) {
+      if (isCoordinatorAgent(msg.agent, rosterMembers) && msg.tags.includes("done")) {
+        if (lastCoordDoneSeq === null || msg.seq > lastCoordDoneSeq) {
+          lastCoordDoneSeq = msg.seq;
+        }
+      }
+    }
+    let hasDonePost = false;
+    let doneSeq = null;
+    if (lastCoordDoneSeq !== null) {
+      const progressedAfterDone = nonControlMessages.some((msg) => {
+        if (msg.seq <= lastCoordDoneSeq) return false;
+        if (isCoordinatorAgent(msg.agent, rosterMembers)) {
+          return msg.kind === "brief";
+        }
+        return Boolean(msg.agent) && !isRoleWorker(msg.agent, rosterMembers[msg.agent]);
+      });
+      if (!progressedAfterDone) {
+        hasDonePost = true;
+        doneSeq = lastCoordDoneSeq;
+      }
+    }
+
     let updatedAt = Math.max(
       anchorRead.stat.mtimeMs || 0,
       membersRead.stat.mtimeMs || 0,
@@ -1438,7 +1781,6 @@ class TerminalSwarmService {
       boardRead.stat.mtimeMs || 0
     );
 
-    const alerts = [];
     const members = rosterNames.map((name) => {
       const m = rosterMembers[name];
       const conversationId = typeof m.conversation_id === "string" ? m.conversation_id : "";
@@ -1446,15 +1788,6 @@ class TerminalSwarmService {
       if (transcript && transcript.mtimeMs > updatedAt) updatedAt = transcript.mtimeMs;
 
       const { state, alert } = deriveMemberStateAndAlert(m, transcript, nowMs);
-      if (alert) {
-        alerts.push({
-          member: name,
-          conversationId,
-          kind: alert.kind,
-          message: alert.message,
-          since: alert.since,
-        });
-      }
 
       const lastReadSeq = Number.isFinite(Number(m.last_read_seq)) ? Math.max(0, Math.floor(Number(m.last_read_seq))) : 0;
       const memberChannels = Array.isArray(m.channels) ? m.channels.map(String) : [];
@@ -1501,6 +1834,106 @@ class TerminalSwarmService {
       || a.name.localeCompare(b.name)
     );
 
+    const swarmId = typeof anchor.swarm_id === "string" && anchor.swarm_id ? anchor.swarm_id : id;
+    const swarmConvIds = [];
+    const seenConvIds = new Set();
+    const addConvId = (candidate) => {
+      if (typeof candidate !== "string") return;
+      const clean = candidate.trim();
+      if (!CONVERSATION_ID_RE.test(clean) || seenConvIds.has(clean)) return;
+      seenConvIds.add(clean);
+      swarmConvIds.push(clean);
+    };
+    addConvId(id);
+    addConvId(swarmId);
+    for (const member of members) addConvId(member.conversationId);
+
+    const liveIds = presenceState?.liveIds || new Set();
+    const existingLockIds = presenceState?.existingLockIds || new Set();
+    const lsofAvailable = Boolean(presenceState?.lsofAvailable);
+
+    const hasLiveProcess = swarmConvIds.some((cid) => liveIds.has(cid));
+    const staleLocks = lsofAvailable
+      ? swarmConvIds.filter((cid) => existingLockIds.has(cid) && !liveIds.has(cid))
+      : [];
+
+    let boundTerminalId = null;
+    if (boundTerminalByConvId && boundTerminalByConvId.size > 0) {
+      for (const cid of swarmConvIds) {
+        if (boundTerminalByConvId.has(cid)) {
+          boundTerminalId = boundTerminalByConvId.get(cid);
+          break;
+        }
+      }
+    }
+
+    const workingCount = members.filter((m) => m.state === "working").length;
+    const waitingCount = members.filter((m) => m.state === "waiting").length;
+    const stoppedCount = members.filter((m) => m.state === "stopped").length;
+    const killedCount = members.filter((m) => m.state === "killed").length;
+
+    const activeWorkerCount = members.filter(
+      (m) => m.role !== "coordinator"
+        && !isRoleWorker(m.name, rosterMembers[m.name])
+        && (m.state === "working" || m.state === "waiting")
+    ).length;
+
+    const lingeringRoleWorkers = members
+      .filter(
+        (m) => isRoleWorker(m.name, rosterMembers[m.name])
+          && m.state !== "killed"
+          && activeWorkerCount === 0
+          && (hasDonePost || !hasLiveProcess)
+      )
+      .map((m) => m.name);
+
+    let lifecycle = "active";
+    if (hasDonePost && activeWorkerCount === 0) {
+      lifecycle = "finished";
+    } else if (!hasLiveProcess) {
+      if (lsofAvailable) {
+        lifecycle = "stale";
+      } else if ((workingCount === 0 && waitingCount === 0) || (activeWorkerCount === 0 && lingeringRoleWorkers.length > 0)) {
+        lifecycle = "stale";
+      }
+    }
+
+    if (lifecycle !== "active") {
+      for (const member of members) {
+        if (isRoleWorker(member.name, rosterMembers[member.name]) && member.alert?.kind === "stuck") {
+          member.alert = null;
+        }
+      }
+    }
+
+    const alerts = [];
+    for (const member of members) {
+      if (member.alert) {
+        alerts.push({
+          member: member.name,
+          conversationId: member.conversationId,
+          kind: member.alert.kind,
+          message: member.alert.message,
+          since: member.alert.since,
+        });
+      }
+    }
+
+    const active = lifecycle === "active" && (workingCount > 0 || waitingCount > 0);
+    const cleanable = !hasLiveProcess && (lifecycle !== "active" || lingeringRoleWorkers.length > 0 || staleLocks.length > 0);
+    let cleanableReason = "";
+    if (cleanable) {
+      if (lifecycle === "finished" && lingeringRoleWorkers.length > 0) {
+        cleanableReason = "finished_lingering_role";
+      } else if (lifecycle === "finished") {
+        cleanableReason = "finished";
+      } else if (staleLocks.length > 0) {
+        cleanableReason = "stale_lock";
+      } else {
+        cleanableReason = "stale";
+      }
+    }
+
     const annotation = this._readAnnotationCached(rootDir, id);
     const dbSummary = summariesMap?.get(id) || null;
     const title = (typeof roster.title === "string" && roster.title.trim())
@@ -1523,12 +1956,6 @@ class TerminalSwarmService {
       if (member.workspace) addWs(member.workspace);
     }
 
-    const workingCount = members.filter((m) => m.state === "working").length;
-    const waitingCount = members.filter((m) => m.state === "waiting").length;
-    const stoppedCount = members.filter((m) => m.state === "stopped").length;
-    const killedCount = members.filter((m) => m.state === "killed").length;
-    const active = workingCount > 0 || waitingCount > 0;
-
     const sigInput = JSON.stringify({
       id,
       title,
@@ -1538,18 +1965,36 @@ class TerminalSwarmService {
       boardSize: boardRead.stat.size,
       membersMtime: membersRead.stat.mtimeMs,
       planMtime: planRead.stat.mtimeMs,
+      lifecycle,
+      hasLiveProcess,
+      hasDonePost,
+      doneSeq,
+      lingeringRoleWorkers,
+      staleLocks,
+      cleanable,
+      cleanableReason,
+      boundTerminalId,
       members: members.map((m) => [m.name, m.state, m.activity, m.stepCount, m.postCount, m.unreadCount, m.model, m.alert?.kind || "", m.alert?.message || ""]),
     });
     const signature = crypto.createHash("sha1").update(sigInput).digest("hex");
 
     const summary = {
       id,
-      swarmId: typeof anchor.swarm_id === "string" && anchor.swarm_id ? anchor.swarm_id : id,
+      swarmId,
       title,
       rootDir,
       createdAt: typeof anchor.created_at === "string" ? anchor.created_at : null,
       updatedAt,
       active,
+      lifecycle,
+      hasLiveProcess,
+      hasDonePost,
+      doneSeq,
+      lingeringRoleWorkers,
+      staleLocks,
+      cleanable,
+      cleanableReason,
+      boundTerminalId,
       memberCount: members.length,
       workingCount,
       waitingCount,
@@ -1571,6 +2016,15 @@ class TerminalSwarmService {
       createdAt: summary.createdAt,
       updatedAt,
       active,
+      lifecycle,
+      hasLiveProcess,
+      hasDonePost,
+      doneSeq,
+      lingeringRoleWorkers,
+      staleLocks,
+      cleanable,
+      cleanableReason,
+      boundTerminalId,
       workspacePaths,
       headSeq,
       plan,
@@ -1586,18 +2040,33 @@ class TerminalSwarmService {
     return { summary, snapshot };
   }
 
-  async _scanAll() {
+  async _scanAll({ forcePresenceRefresh = false } = {}) {
     const entries = this._discoverSwarmDirs();
     if (!entries.length) return [];
 
     const roots = [...new Set(entries.map((entry) => entry.rootDir))];
     const dbByRoot = new Map();
+    const presenceByRoot = new Map();
     await Promise.all(roots.map(async (rootDir) => {
-      dbByRoot.set(rootDir, await this._loadConversationSummariesForRoot(rootDir));
+      const [dbMap, presenceState] = await Promise.all([
+        this._loadConversationSummariesForRoot(rootDir),
+        this._getPresenceStateForRoot(rootDir, { forceRefresh: forcePresenceRefresh }),
+      ]);
+      dbByRoot.set(rootDir, dbMap);
+      presenceByRoot.set(rootDir, presenceState);
     }));
 
+    const boundTerminalByConvId = await this._resolveBoundTerminalMap(presenceByRoot, {
+      forceRefresh: forcePresenceRefresh,
+    });
+
     const records = await Promise.all(
-      entries.map((entry) => this._buildSwarmSnapshotRecord(entry, dbByRoot.get(entry.rootDir)))
+      entries.map((entry) =>
+        this._buildSwarmSnapshotRecord(entry, dbByRoot.get(entry.rootDir), {
+          presenceState: presenceByRoot.get(entry.rootDir),
+          boundTerminalByConvId,
+        })
+      )
     );
     records.sort((a, b) =>
       (Number(b.summary.active) - Number(a.summary.active))
@@ -1895,12 +2364,14 @@ class TerminalSwarmService {
     });
   }
 
-  async _buildWatchPayload(target) {
-    const records = await this._scanAll();
+  async _buildWatchPayload(target, { forcePresenceRefresh = false } = {}) {
+    const records = await this._scanAll({ forcePresenceRefresh });
     const list = records.map((r) => r.summary);
+    const cleanableCount = list.filter((item) => item.cleanable).length;
     const binding = await this.resolveBinding(target, records);
     const payload = {
       list,
+      cleanableCount,
       boundSwarmId: binding.boundSwarmId,
       bindingSource: binding.bindingSource,
       snapshot: binding.snapshot,
@@ -1908,12 +2379,22 @@ class TerminalSwarmService {
     const sigBase = JSON.stringify({
       boundSwarmId: payload.boundSwarmId,
       bindingSource: payload.bindingSource,
+      cleanableCount,
       snapshotSig: payload.snapshot?.signature || "",
       list: list.map((item) => [
         item.id,
         item.title,
         item.updatedAt,
         item.active,
+        item.lifecycle,
+        item.hasLiveProcess,
+        item.hasDonePost,
+        item.doneSeq,
+        item.cleanable,
+        item.cleanableReason,
+        item.boundTerminalId,
+        item.lingeringRoleWorkers,
+        item.staleLocks,
         item.workingCount,
         item.waitingCount,
         item.stoppedCount,
@@ -1936,9 +2417,13 @@ class TerminalSwarmService {
     });
   }
 
-  async _pollWatcher(watcherId) {
+  async _pollWatcher(watcherId, { forcePresenceRefresh = false } = {}) {
     const entry = this.watchers.get(watcherId);
-    if (!entry || entry.stopped || entry.inFlight) return;
+    if (!entry || entry.stopped) return;
+    if (entry.inFlight) {
+      if (forcePresenceRefresh) entry.pendingPush = true;
+      return;
+    }
     const sender = entry.sender;
     if (!sender || (typeof sender.isDestroyed === "function" && sender.isDestroyed())) {
       this.unwatch(sender || watcherId);
@@ -1948,7 +2433,7 @@ class TerminalSwarmService {
     entry.inFlight = true;
     const pollGen = entry.generation;
     try {
-      const { payload, signature } = await this._buildWatchPayload(entry.target);
+      const { payload, signature } = await this._buildWatchPayload(entry.target, { forcePresenceRefresh });
       if (entry.stopped || !this.watchers.has(watcherId) || entry.generation !== pollGen) return;
       if (signature !== entry.lastSignature) {
         entry.lastSignature = signature;
@@ -1960,7 +2445,435 @@ class TerminalSwarmService {
       // Never crash background watch polling.
     } finally {
       entry.inFlight = false;
+      if (entry.pendingPush && !entry.stopped && this.watchers.has(watcherId)) {
+        entry.pendingPush = false;
+        this._pollWatcher(watcherId, { forcePresenceRefresh: true });
+      }
     }
+  }
+
+  async _pushUpdateToAllWatchers({ forcePresenceRefresh = false } = {}) {
+    const ids = [...this.watchers.keys()];
+    if (!ids.length) return;
+    await Promise.all(ids.map((watcherId) => this._pollWatcher(watcherId, { forcePresenceRefresh })));
+  }
+
+  _enqueueCleanup(fn) {
+    const prev = this._cleanupQueue || Promise.resolve();
+    const run = prev.catch(() => {}).then(() => fn());
+    this._cleanupQueue = run.catch(() => {});
+    return run;
+  }
+
+  async _cleanupSingleSwarm(record, { mode = "archive", removeLocks = true } = {}) {
+    const { rootDir, id, swarmId } = record.summary;
+    const { swarmDir, members } = record.snapshot;
+    const brainDir = this.path.join(rootDir, "brain");
+    const presenceDir = this.path.join(rootDir, "presence");
+
+    this._assertPathWithin(swarmDir, brainDir, "swarm directory");
+
+    const swarmConvIds = [];
+    const seen = new Set();
+    const pushConvId = (candidate) => {
+      if (typeof candidate !== "string") return;
+      const clean = candidate.trim();
+      if (!CONVERSATION_ID_RE.test(clean) || seen.has(clean)) return;
+      seen.add(clean);
+      swarmConvIds.push(clean);
+    };
+    pushConvId(id);
+    pushConvId(swarmId);
+    for (const m of members || []) pushConvId(m.conversationId);
+
+    // Re-verify lsof immediately before modifying any lock or directory.
+    const freshPresence = await this._getPresenceStateForRoot(rootDir, { forceRefresh: true });
+    const hasLiveLock = swarmConvIds.some((cid) => freshPresence.liveIds.has(cid));
+    const existingSwarmLocks = swarmConvIds.filter((cid) => freshPresence.existingLockIds.has(cid));
+    const unverifiedPosixLock = this.platform !== "win32"
+      && existingSwarmLocks.length > 0
+      && !freshPresence.lsofAvailable;
+
+    if (hasLiveLock || unverifiedPosixLock) {
+      return {
+        swarmId: id,
+        skippedLive: true,
+        cleanedLocks: [],
+        reconciledMembers: [],
+        archivedPath: null,
+      };
+    }
+
+    const cleanedLocks = [];
+    if (removeLocks !== false && freshPresence.presenceExists) {
+      for (const cid of existingSwarmLocks) {
+        const lockPath = this.path.join(presenceDir, `${cid}.lock`);
+        this._assertPathWithin(lockPath, presenceDir, "presence lock");
+        try {
+          if (safeStatSync(this.fs, lockPath).isFile) {
+            this.fs.unlinkSync(lockPath);
+            cleanedLocks.push(cid);
+          }
+        } catch {
+          // Ignore races where lock disappeared concurrently.
+        }
+      }
+    }
+
+    if (!safeStatSync(this.fs, swarmDir).exists) {
+      this._evictCachesForSwarm(rootDir, swarmDir);
+      return {
+        swarmId: id,
+        skippedLive: false,
+        alreadyGone: true,
+        cleanedLocks,
+        reconciledMembers: [],
+        archivedPath: null,
+      };
+    }
+
+    const reconciledMembers = [];
+    const membersPath = this.path.join(swarmDir, "members.json");
+    if (safeStatSync(this.fs, membersPath).isFile) {
+      this._assertPathWithin(membersPath, swarmDir, "members.json");
+      try {
+        const raw = JSON.parse(this.fs.readFileSync(membersPath, "utf8"));
+        if (raw && typeof raw === "object" && raw.members && typeof raw.members === "object" && !Array.isArray(raw.members)) {
+          for (const [name, memberObj] of Object.entries(raw.members)) {
+            if (!memberObj || typeof memberObj !== "object") continue;
+            const role = roleOfMember(name, memberObj);
+            const phase = String(memberObj.phase || "").toUpperCase();
+            const desired = String(memberObj.desired_state || "").toUpperCase();
+            if (role === "coordinator") {
+              if (phase !== "STOPPED" || desired !== "STOPPED" || String(memberObj.wake_mode || "").toLowerCase() !== "stopped") {
+                memberObj.phase = "STOPPED";
+                memberObj.desired_state = "STOPPED";
+                memberObj.wake_mode = "stopped";
+                reconciledMembers.push(name);
+              }
+            } else if (!(memberObj.killed === true || phase === "KILLED" || desired === "KILLED")) {
+              memberObj.killed = true;
+              memberObj.phase = "KILLED";
+              memberObj.desired_state = "KILLED";
+              memberObj.wake_mode = "stopped";
+              reconciledMembers.push(name);
+            }
+          }
+          if (reconciledMembers.length > 0 && mode === "archive") {
+            this.fs.writeFileSync(membersPath, `${JSON.stringify(raw, null, 2)}\n`, "utf8");
+          }
+        }
+      } catch {
+        // Proceed with archive/delete even if members.json is corrupt or vanished.
+      }
+    }
+
+    let archivedPath = null;
+    let alreadyGone = false;
+    if (mode === "archive") {
+      if (!safeStatSync(this.fs, swarmDir).exists) {
+        alreadyGone = true;
+      } else {
+        const sysGenDir = this.path.dirname(swarmDir);
+        let candidate = this.path.join(sysGenDir, "swarm.archived");
+        if (safeStatSync(this.fs, candidate).exists) {
+          const stamp = formatArchiveStamp(this.now());
+          candidate = this.path.join(sysGenDir, `swarm.archived.${stamp}`);
+          let counter = 1;
+          while (safeStatSync(this.fs, candidate).exists) {
+            candidate = this.path.join(sysGenDir, `swarm.archived.${stamp}-${counter}`);
+            counter += 1;
+          }
+        }
+        this._assertPathWithin(candidate, brainDir, "archive destination", { allowMissing: true });
+        try {
+          this.fs.renameSync(swarmDir, candidate);
+          archivedPath = candidate;
+        } catch (err) {
+          if (err && err.code === "ENOENT") {
+            alreadyGone = true;
+          } else {
+            throw err;
+          }
+        }
+      }
+    } else if (mode === "delete") {
+      try {
+        this.fs.rmSync(swarmDir, { recursive: true, force: true });
+      } catch (err) {
+        if (err && err.code === "ENOENT") {
+          alreadyGone = true;
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    this._evictCachesForSwarm(rootDir, swarmDir);
+    return {
+      swarmId: id,
+      skippedLive: false,
+      ...(alreadyGone ? { alreadyGone: true } : {}),
+      cleanedLocks,
+      reconciledMembers,
+      archivedPath,
+    };
+  }
+
+  async cleanupSwarm({ swarmId = "", mode = "archive", removeLocks = true } = {}) {
+    const cleanId = typeof swarmId === "string" ? swarmId.trim() : "";
+    if (!CONVERSATION_ID_RE.test(cleanId)) {
+      throw new Error(`Invalid swarm ID: ${swarmId || "(empty)"}`);
+    }
+    const cleanMode = typeof mode === "string" && mode.trim() ? mode.trim().toLowerCase() : "archive";
+    if (!VALID_CLEANUP_MODES.has(cleanMode)) {
+      throw new Error(`Unsupported cleanup mode: ${mode}`);
+    }
+
+    return this._enqueueCleanup(async () => {
+      const records = await this._scanAll({ forcePresenceRefresh: true });
+      const match = records.find((r) => r.summary.id === cleanId || r.summary.swarmId === cleanId);
+      if (!match) {
+        throw new Error(`Swarm not found: ${cleanId}`);
+      }
+
+      const res = await this._cleanupSingleSwarm(match, {
+        mode: cleanMode,
+        removeLocks: removeLocks !== false,
+      });
+
+      if (res.skippedLive) {
+        return {
+          ok: true,
+          ...res,
+          cleanableCount: records.filter((r) => r.summary.cleanable).length,
+        };
+      }
+
+      const refreshed = await this._scanAll({ forcePresenceRefresh: true });
+      const cleanableCount = refreshed.filter((r) => r.summary.cleanable).length;
+      await this._pushUpdateToAllWatchers({ forcePresenceRefresh: false });
+
+      return {
+        ok: true,
+        ...res,
+        cleanableCount,
+      };
+    });
+  }
+
+  async cleanupStale({ dryRun = false, mode = "archive", excludeSwarmIds = [] } = {}) {
+    const cleanMode = typeof mode === "string" && mode.trim() ? mode.trim().toLowerCase() : "archive";
+    if (!VALID_CLEANUP_MODES.has(cleanMode)) {
+      throw new Error(`Unsupported cleanup mode: ${mode}`);
+    }
+    if (excludeSwarmIds != null && !Array.isArray(excludeSwarmIds)) {
+      throw new Error("excludeSwarmIds must be an array");
+    }
+    const excludeSet = new Set();
+    for (const rawId of excludeSwarmIds || []) {
+      const cleanId = typeof rawId === "string" ? rawId.trim() : "";
+      if (!CONVERSATION_ID_RE.test(cleanId)) {
+        throw new Error(`Invalid excluded swarm ID: ${rawId || "(empty)"}`);
+      }
+      excludeSet.add(cleanId);
+    }
+
+    const isDryRun = Boolean(dryRun);
+    return this._enqueueCleanup(async () => {
+      const records = await this._scanAll({ forcePresenceRefresh: true });
+      const cleaned = [];
+      const skipped = [];
+
+      for (const rec of records) {
+        const { id, swarmId, title, cleanable, cleanableReason, hasLiveProcess, staleLocks } = rec.summary;
+        if (excludeSet.has(id) || excludeSet.has(swarmId)) {
+          skipped.push({ id, reason: "excluded" });
+          continue;
+        }
+        if (hasLiveProcess) {
+          skipped.push({ id, reason: "live_process" });
+          continue;
+        }
+        if (!cleanable) {
+          continue;
+        }
+
+        if (isDryRun) {
+          cleaned.push({
+            id,
+            title,
+            reason: cleanableReason || "stale",
+            cleanedLocks: [...staleLocks],
+          });
+          continue;
+        }
+
+        const res = await this._cleanupSingleSwarm(rec, { mode: cleanMode, removeLocks: true });
+        if (res.skippedLive) {
+          skipped.push({ id, reason: "live_process" });
+        } else if (res.alreadyGone && res.cleanedLocks.length === 0) {
+          skipped.push({ id, reason: "already_cleaned" });
+        } else {
+          cleaned.push({
+            id,
+            title,
+            reason: cleanableReason || "stale",
+            cleanedLocks: res.cleanedLocks,
+          });
+        }
+      }
+
+      let cleanableCount;
+      if (isDryRun) {
+        cleanableCount = records.filter((r) => r.summary.cleanable).length;
+      } else {
+        const refreshed = await this._scanAll({ forcePresenceRefresh: true });
+        cleanableCount = refreshed.filter((r) => r.summary.cleanable).length;
+        if (cleaned.length > 0 || skipped.some((s) => s.reason === "already_cleaned")) {
+          await this._pushUpdateToAllWatchers({ forcePresenceRefresh: false });
+        }
+      }
+
+      return {
+        ok: true,
+        dryRun: isDryRun,
+        cleaned,
+        skipped,
+        cleanableCount,
+      };
+    });
+  }
+
+  async _dispatchPromptToTerminal(terminalId, prompt, sender = null) {
+    const cleanTerminalId = typeof terminalId === "string" ? terminalId.trim() : "";
+    if (!cleanTerminalId || !this.terminalManager) {
+      return { dispatched: false, terminalId: null };
+    }
+    const cleanPrompt = sanitizePromptLine(prompt);
+    if (!cleanPrompt) {
+      return { dispatched: false, terminalId: null };
+    }
+
+    const hasSessionsMap = this.terminalManager.sessions && typeof this.terminalManager.sessions.get === "function";
+    if (hasSessionsMap) {
+      const session = this.terminalManager.sessions.get(cleanTerminalId);
+      if (!session || session.closed) {
+        return { dispatched: false, terminalId: null };
+      }
+      if (sender && typeof sender.id === "number" && session.ownerId != null && session.ownerId !== sender.id) {
+        return { dispatched: false, terminalId: null };
+      }
+      const canWriteViaManager = Boolean(sender && typeof this.terminalManager.write === "function");
+      const canWriteDirect = Boolean(session.terminal && typeof session.terminal.write === "function");
+      if (!canWriteViaManager && !canWriteDirect) {
+        return { dispatched: false, terminalId: null };
+      }
+      const writeChunk = (chunk) => {
+        if (canWriteViaManager) {
+          this.terminalManager.write(sender, cleanTerminalId, chunk);
+        } else {
+          session.terminal.write(chunk);
+        }
+      };
+      try {
+        writeChunk(cleanPrompt);
+        if (this.ptySubmitDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, this.ptySubmitDelayMs));
+        }
+        if (!session.closed) {
+          writeChunk("\r");
+        }
+        return { dispatched: true, terminalId: cleanTerminalId };
+      } catch {
+        return { dispatched: false, terminalId: null };
+      }
+    }
+
+    if (typeof this.terminalManager.write === "function") {
+      try {
+        this.terminalManager.write(sender, cleanTerminalId, cleanPrompt);
+        if (this.ptySubmitDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, this.ptySubmitDelayMs));
+        }
+        this.terminalManager.write(sender, cleanTerminalId, "\r");
+        return { dispatched: true, terminalId: cleanTerminalId };
+      } catch {
+        return { dispatched: false, terminalId: null };
+      }
+    }
+
+    return { dispatched: false, terminalId: null };
+  }
+
+  async _resolveTargetTerminalIdForSwarm(swarmId, explicitTerminalId = "") {
+    const explicit = typeof explicitTerminalId === "string" ? explicitTerminalId.trim() : "";
+    if (explicit) return explicit;
+    const records = await this._scanAll();
+    const match = records.find((r) => r.summary.id === swarmId || r.summary.swarmId === swarmId);
+    return match?.summary?.boundTerminalId || "";
+  }
+
+  async memberAction({ swarmId = "", memberName = "", action = "", model = "", text = "", terminalId = "" } = {}, sender = null) {
+    const cleanSwarmId = typeof swarmId === "string" ? swarmId.trim() : "";
+    if (!CONVERSATION_ID_RE.test(cleanSwarmId)) {
+      throw new Error(`Invalid swarm ID: ${swarmId || "(empty)"}`);
+    }
+    const cleanAction = typeof action === "string" ? action.trim().toLowerCase() : "";
+    const cleanMember = normalizeMemberName(memberName);
+    const prompt = buildMemberActionPrompt({
+      action: cleanAction,
+      memberName: cleanMember,
+      model,
+      text,
+    });
+
+    const targetTerminalId = await this._resolveTargetTerminalIdForSwarm(cleanSwarmId, terminalId);
+    const dispatchRes = await this._dispatchPromptToTerminal(targetTerminalId, prompt, sender);
+
+    return {
+      ok: true,
+      swarmId: cleanSwarmId,
+      memberName: cleanMember,
+      action: cleanAction,
+      prompt,
+      dispatched: dispatchRes.dispatched,
+      terminalId: dispatchRes.terminalId,
+    };
+  }
+
+  async stopSwarm({ swarmId = "", mode = "graceful", terminalId = "" } = {}, sender = null) {
+    const cleanSwarmId = typeof swarmId === "string" ? swarmId.trim() : "";
+    if (!CONVERSATION_ID_RE.test(cleanSwarmId)) {
+      throw new Error(`Invalid swarm ID: ${swarmId || "(empty)"}`);
+    }
+    const cleanMode = typeof mode === "string" && mode.trim() ? mode.trim().toLowerCase() : "graceful";
+    if (!VALID_STOP_MODES.has(cleanMode)) {
+      throw new Error(`Unsupported stop mode: ${mode}`);
+    }
+
+    if (cleanMode === "cleanup") {
+      const cleanup = await this.cleanupSwarm({ swarmId: cleanSwarmId, mode: "archive", removeLocks: true });
+      return {
+        ok: true,
+        swarmId: cleanup.swarmId,
+        mode: "cleanup",
+        cleanup,
+      };
+    }
+
+    const prompt = buildStopSwarmPrompt();
+    const targetTerminalId = await this._resolveTargetTerminalIdForSwarm(cleanSwarmId, terminalId);
+    const dispatchRes = await this._dispatchPromptToTerminal(targetTerminalId, prompt, sender);
+
+    return {
+      ok: true,
+      swarmId: cleanSwarmId,
+      mode: "graceful",
+      prompt,
+      dispatched: dispatchRes.dispatched,
+      terminalId: dispatchRes.terminalId,
+    };
   }
 
   async watch(sender, target = {}) {
@@ -2031,9 +2944,13 @@ class TerminalSwarmService {
     registerResultHandler(ipcMain, "terminalSwarm:getEnvironment", (_event, options) =>
       this.getEnvironment(options && typeof options === "object" ? options : {})
     );
-    registerResultHandler(ipcMain, "terminalSwarm:list", async () => ({
-      swarms: await this.listSwarms(),
-    }));
+    registerResultHandler(ipcMain, "terminalSwarm:list", async () => {
+      const swarms = await this.listSwarms();
+      return {
+        swarms,
+        cleanableCount: swarms.filter((s) => s.cleanable).length,
+      };
+    });
     registerResultHandler(ipcMain, "terminalSwarm:getSnapshot", async (_event, payload) => {
       const id = typeof payload === "string" ? payload : payload?.swarmId;
       return { snapshot: await this.getSnapshot(id) };
@@ -2053,6 +2970,18 @@ class TerminalSwarmService {
     registerResultHandler(ipcMain, "terminalSwarm:buildResumeCommand", (_event, payload) =>
       this.buildResumeCommand(payload && typeof payload === "object" ? payload : {})
     );
+    registerResultHandler(ipcMain, "terminalSwarm:cleanupSwarm", (_event, payload) =>
+      this.cleanupSwarm(payload && typeof payload === "object" ? payload : {})
+    );
+    registerResultHandler(ipcMain, "terminalSwarm:cleanupStale", (_event, payload) =>
+      this.cleanupStale(payload && typeof payload === "object" ? payload : {})
+    );
+    registerResultHandler(ipcMain, "terminalSwarm:memberAction", (event, payload) =>
+      this.memberAction(payload && typeof payload === "object" ? payload : {}, event?.sender || null)
+    );
+    registerResultHandler(ipcMain, "terminalSwarm:stopSwarm", (event, payload) =>
+      this.stopSwarm(payload && typeof payload === "object" ? payload : {}, event?.sender || null)
+    );
   }
 }
 
@@ -2062,6 +2991,8 @@ module.exports = {
   PERMISSION_MODES,
   QUOTA_ALERT_RE,
   CONVERSATION_ID_RE,
+  MEMBER_NAME_RE,
+  SAFE_MODEL_RE,
   extractMessageMetadata,
   buildMentionEdges,
   summarizeTranscriptLines,
@@ -2071,8 +3002,12 @@ module.exports = {
   parsePsProcessTable,
   collectDescendantPids,
   parseLsofPresenceLocks,
+  parseLsofPresenceLockDetails,
+  isPathStrictlyInside,
   quoteShellArg,
   buildSwarmSlashCommand,
   buildLaunchCommand,
   buildResumeCommand,
+  buildMemberActionPrompt,
+  buildStopSwarmPrompt,
 };

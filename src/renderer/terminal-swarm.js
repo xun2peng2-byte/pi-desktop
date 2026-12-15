@@ -348,14 +348,27 @@
       }
       return `请先执行 swarm{action:"models"} 查看可用模型，再调用 swarm{action:"model", name:"${targetName}", model:"<备选模型>"} 为 ${targetName} 切换模型并恢复执行。`;
     }
+    if (kind === "kill") {
+      const targetName = member || "<member>";
+      return `请执行 swarm{action:"kill", name:"${targetName}"} 移除成员 ${targetName}（若使用独立工作区请先确认结果已合入），完成后在消息板同步状态。`;
+    }
+    if (kind === "nudge") {
+      if (member) {
+        return `请催办 @${member}：检查当前停滞或阻塞原因，必要时在消息板点名唤醒、调整分工或切换模型继续推进。`;
+      }
+      return "请排查当前处于停滞、告警或长期等待状态的蜂群成员，协助解阻、重新分配任务或唤醒继续推进。";
+    }
     if (kind === "unblock") {
       if (member) {
         return `请检查 @${member} 当前停滞或阻塞原因，必要时在消息板直接点名解阻、调整分工或调用 swarm{action:"model"} 切换模型使其继续推进。`;
       }
       return "请排查当前处于停滞、告警或长期等待状态的蜂群成员，协助解阻、重新分配任务或唤醒继续推进。";
     }
-    if (kind === "finish") {
-      return "请核对所有蜂群成员交付结果与验证状态，确认验收通过后清理已结束的 worker，并汇总完整修改清单与验证结论收尾。";
+    if (kind === "cleanup-idle") {
+      return "请调用 swarm{action:\"status\"} 检查已完工、长期空闲或仅剩驻留角色（如 @monitor）的成员，确认产出已合入后执行 swarm{action:\"kill\"} 清理空闲成员并在消息板同步。";
+    }
+    if (kind === "finish" || kind === "graceful" || kind === "stop" || kind === "stop-graceful") {
+      return "请核对所有蜂群成员交付结果与验证状态，确认验收通过后清理已结束的 worker 与驻留角色，并汇总完整修改清单与验证结论优雅收尾。";
     }
     if (kind === "mention") {
       if (member && text) {
@@ -368,6 +381,99 @@
       return text || "请同步当前蜂群状态。";
     }
     return text || "请汇报当前蜂群状态。";
+  }
+
+  /**
+   * 为可清理/残留蜂群生成简明自然的中文文案（不暴露内部技术术语）
+   */
+  function describeCleanableReason(item) {
+    if (!item || typeof item !== "object") return "已完工可清理";
+    const reason = String(item.cleanableReason || "").trim();
+    if (reason === "finished_lingering_role" || reason === "finished" || item.lifecycle === "finished") {
+      return "该蜂群已完工";
+    }
+    return "该蜂群已离线可清理";
+  }
+
+  /**
+   * 统计负载中的可清理残留蜂群数量
+   */
+  function getCleanableCount(payload) {
+    if (!payload || typeof payload !== "object") return 0;
+    if (typeof payload.cleanableCount === "number" && Number.isFinite(payload.cleanableCount)) {
+      return Math.max(0, Math.floor(payload.cleanableCount));
+    }
+    const list = Array.isArray(payload.list) ? payload.list : [];
+    const ids = new Set();
+    for (const item of list) {
+      if (item && item.cleanable) {
+        ids.add(item.id || item.swarmId || `idx-${ids.size}`);
+      }
+    }
+    if (payload.snapshot && payload.snapshot.cleanable) {
+      ids.add(payload.snapshot.id || payload.snapshot.swarmId || "__snapshot__");
+    }
+    return ids.size;
+  }
+
+  /**
+   * 为成员卡片内联模型选择浮层排序模型列表（配额告警时置顶跨厂商推荐恢复模型）
+   */
+  function sortModelsForPicker(models, currentModel = "", isQuotaAlert = false) {
+    const list = Array.isArray(models) && models.length ? models : FALLBACK_MODELS;
+    const cur = String(currentModel || "").trim().toLowerCase();
+    const recommendedId = isQuotaAlert ? String(pickFallbackModel(currentModel, list) || "").toLowerCase() : "";
+    const curProvider = cur.includes("gemini") ? "gemini" : (cur.includes("claude") ? "claude" : "");
+
+    const items = list.map((m, idx) => {
+      const id = String(m?.id || "");
+      const idLower = id.toLowerCase();
+      const isCurrent = Boolean(cur && idLower === cur);
+      const recommended = Boolean(isQuotaAlert && recommendedId && idLower === recommendedId && !isCurrent);
+      const provider = idLower.includes("gemini") ? "gemini" : (idLower.includes("claude") ? "claude" : "");
+      const isCrossProvider = Boolean(curProvider && provider && provider !== curProvider);
+      let badge = "";
+      let badgeKind = "muted";
+      if (recommended) {
+        badge = "推荐恢复";
+        badgeKind = "recommended";
+      } else if (isCurrent) {
+        badge = isQuotaAlert ? "当前 · 已限流" : "当前";
+        badgeKind = "current";
+      } else if (isQuotaAlert && isCrossProvider) {
+        badge = "跨厂商备选";
+        badgeKind = "alt";
+      }
+      return {
+        id,
+        name: String(m?.name || id),
+        isCurrent,
+        recommended,
+        isCrossProvider,
+        badge,
+        badgeKind,
+        _idx: idx,
+      };
+    });
+
+    items.sort((a, b) => {
+      if (a.recommended !== b.recommended) return a.recommended ? -1 : 1;
+      if (isQuotaAlert) {
+        if (a.isCrossProvider !== b.isCrossProvider) return a.isCrossProvider ? -1 : 1;
+        if (a.isCurrent !== b.isCurrent) return a.isCurrent ? 1 : -1;
+      }
+      return a._idx - b._idx;
+    });
+
+    return items.map((item) => ({
+      id: item.id,
+      name: item.name,
+      isCurrent: item.isCurrent,
+      recommended: item.recommended,
+      isCrossProvider: item.isCrossProvider,
+      badge: item.badge,
+      badgeKind: item.badgeKind,
+    }));
   }
 
   /**
@@ -529,6 +635,10 @@
         messageCount: 0,
         boundSwarmId: null,
         bindingSource: "none",
+        lifecycle: "none",
+        cleanable: false,
+        cleanableCount: 0,
+        boundTerminalId: null,
       };
     }
 
@@ -536,6 +646,7 @@
       ? payload.snapshot
       : (Array.isArray(payload.members) ? payload : null);
     const list = Array.isArray(payload.list) ? payload.list : [];
+    const cleanableCount = getCleanableCount(payload);
     const boundSwarmId = payload.boundSwarmId || snapshot?.id || null;
     const bindingSource = typeof payload.bindingSource === "string" && payload.bindingSource
       ? payload.bindingSource
@@ -556,6 +667,10 @@
         messageCount: 0,
         boundSwarmId: null,
         bindingSource: "none",
+        lifecycle: "none",
+        cleanable: false,
+        cleanableCount,
+        boundTerminalId: null,
       };
     }
 
@@ -569,7 +684,13 @@
         : members.filter((m) => Boolean(m?.alert)).length;
       const messages = Array.isArray(snapshot.messages) ? snapshot.messages : [];
       const messageCount = messages.filter((m) => m && !m.control).length;
-      const hasActive = Boolean(snapshot.active || workingCount > 0 || waitingCount > 0);
+      const explicitLifecycle = typeof snapshot.lifecycle === "string" && snapshot.lifecycle
+        ? snapshot.lifecycle
+        : (typeof listEntry?.lifecycle === "string" ? listEntry.lifecycle : "");
+      const hasActive = explicitLifecycle && explicitLifecycle !== "active"
+        ? Boolean(snapshot.active)
+        : Boolean(snapshot.active || workingCount > 0 || waitingCount > 0);
+      const lifecycle = explicitLifecycle || (hasActive ? "active" : "finished");
       return {
         hasActive,
         title: String(snapshot.title || listEntry?.title || ""),
@@ -580,13 +701,22 @@
         messageCount,
         boundSwarmId,
         bindingSource,
+        lifecycle,
+        cleanable: Boolean(snapshot.cleanable || listEntry?.cleanable),
+        cleanableCount,
+        boundTerminalId: snapshot.boundTerminalId || listEntry?.boundTerminalId || null,
       };
     }
 
     const workingCount = Number(listEntry.workingCount) || 0;
     const waitingCount = Number(listEntry.waitingCount) || 0;
+    const explicitLifecycle = typeof listEntry.lifecycle === "string" ? listEntry.lifecycle : "";
+    const hasActive = explicitLifecycle && explicitLifecycle !== "active"
+      ? Boolean(listEntry.active)
+      : Boolean(listEntry.active || workingCount > 0 || waitingCount > 0);
+    const lifecycle = explicitLifecycle || (hasActive ? "active" : "finished");
     return {
-      hasActive: Boolean(listEntry.active || workingCount > 0 || waitingCount > 0),
+      hasActive,
       title: String(listEntry.title || ""),
       workingCount,
       waitingCount,
@@ -595,6 +725,10 @@
       messageCount: Number(listEntry.messageCount) || 0,
       boundSwarmId,
       bindingSource,
+      lifecycle,
+      cleanable: Boolean(listEntry.cleanable),
+      cleanableCount,
+      boundTerminalId: listEntry.boundTerminalId || null,
     };
   }
 
@@ -836,6 +970,7 @@
         boundSwarmId: null,
         bindingSource: "none",
         snapshot: null,
+        cleanableCount: 0,
       },
       summary: extractSwarmSummary(null),
       env: {
@@ -851,6 +986,15 @@
         usage: null,
       },
       selectedMember: "",
+      switcherOpen: false,
+      cleanupBusy: false,
+      pendingCleanupSwarmId: "",
+      pendingCleanupTimer: null,
+      stopConfirmOpen: false,
+      memberModelPopover: "",
+      memberMenuOpen: "",
+      pendingKillMember: "",
+      pendingKillTimer: null,
       boardFilter: {
         query: "",
         member: "all",
@@ -873,9 +1017,6 @@
         slashCommand: "",
         previewSeq: 0,
       },
-      modelSwitcherOpen: false,
-      modelSwitchMember: "",
-      modelSwitchModel: "",
       transcript: {
         open: false,
         memberName: "",
@@ -888,6 +1029,7 @@
       },
       unsubscribeUpdate: null,
       resizeObserver: null,
+      docClickListener: null,
       previewTimer: null,
       highlightTimer: null,
     };
@@ -898,12 +1040,32 @@
 
     const rootEl = el(doc, "div", { className: "sw-root" });
 
-    // 1. Header
-    const swarmSelectEl = el(doc, "select", { className: "sw-select", "aria-label": "切换蜂群会话" });
-    const selectWrapEl = el(doc, "div", { className: "sw-select-wrap" }, [
-      swarmSelectEl,
+    // 1. Header (Row 1: Custom Switcher + Status Pill; Row 2: Quota + Quick Management Bar)
+    const switcherDotEl = el(doc, "span", { className: "sw-switcher-dot" });
+    const switcherTitleEl = el(doc, "span", { className: "sw-switcher-title", textContent: "Antigravity 蜂群（暂无会话）" });
+    const switcherCountEl = el(doc, "span", { className: "sw-switcher-count", textContent: "" });
+    const switcherBtnEl = el(doc, "button", {
+      type: "button",
+      className: "sw-switcher-btn",
+      "aria-haspopup": "listbox",
+      "aria-expanded": "false",
+      "aria-label": "切换蜂群会话",
+    }, [
+      switcherDotEl,
+      switcherTitleEl,
+      switcherCountEl,
       el(doc, "span", { className: "sw-select-caret" }, [createIconSvg(doc, "caret")]),
     ]);
+    const switcherPopoverEl = el(doc, "div", {
+      className: "sw-switcher-popover hidden",
+      role: "listbox",
+      "aria-label": "蜂群会话快捷管理",
+    });
+    const switcherWrapEl = el(doc, "div", { className: "sw-switcher-wrap" }, [
+      switcherBtnEl,
+      switcherPopoverEl,
+    ]);
+
     const statusDotEl = el(doc, "span", { className: "sw-status-pill-dot" });
     const statusTextEl = el(doc, "span", { textContent: "待命" });
     const statusPillEl = el(doc, "span", { className: "sw-status-pill" }, [statusDotEl, statusTextEl]);
@@ -920,21 +1082,52 @@
       quotaPctEl,
     ]);
 
+    const cleanupStaleBtnEl = el(doc, "button", {
+      type: "button",
+      className: "sw-btn-xs is-warn hidden",
+      dataset: { quickAction: "cleanup-stale" },
+      textContent: "清理残留 (0)",
+      title: "一键清理已完工蜂群",
+    });
+    const stopSwarmBtnEl = el(doc, "button", {
+      type: "button",
+      className: "sw-btn-xs is-danger-soft hidden",
+      dataset: { quickAction: "stop-swarm" },
+      textContent: "停止",
+      title: "停止或结束当前蜂群",
+    });
+    const refreshBtnEl = el(doc, "button", {
+      type: "button",
+      className: "sw-btn-xs is-icon",
+      dataset: { quickAction: "refresh" },
+      textContent: "↻",
+      title: "刷新蜂群状态",
+      "aria-label": "刷新蜂群状态",
+    });
     const newBtnEl = el(doc, "button", { type: "button", className: "sw-btn-xs", textContent: "+ 新建" });
     const tuiBtnEl = el(doc, "button", {
       type: "button",
       className: "sw-btn-xs is-accent",
-      textContent: "TUI 看板 (Alt+S)",
+      textContent: "TUI",
       title: "向当前终端发送 Alt+S 打开原生 TUI Swarm Board",
     });
 
     const headerEl = el(doc, "div", { className: "sw-header" }, [
-      el(doc, "div", { className: "sw-header-row" }, [selectWrapEl, statusPillEl]),
+      el(doc, "div", { className: "sw-header-row" }, [switcherWrapEl, statusPillEl]),
       el(doc, "div", { className: "sw-header-meta" }, [
         quotaBtnEl,
-        el(doc, "div", { className: "sw-header-actions" }, [newBtnEl, tuiBtnEl]),
+        el(doc, "div", { className: "sw-header-actions" }, [
+          cleanupStaleBtnEl,
+          stopSwarmBtnEl,
+          refreshBtnEl,
+          newBtnEl,
+          tuiBtnEl,
+        ]),
       ]),
     ]);
+
+    // 1b. Non-modal Inline Stop Confirm Bar (right below header)
+    const stopConfirmEl = el(doc, "div", { className: "sw-stop-confirm hidden" });
 
     // 2. Subtabs
     const tabOverviewBtn = el(doc, "button", {
@@ -1087,39 +1280,25 @@
       launcherPanelEl,
     ]);
 
-    // 4a. Sticky Steering Footer (for Overview & Board)
+    // 4a. Sticky Steering Footer (for Overview & Board — calm 2-3 lightweight pills)
     const steerStatusBtn = el(doc, "button", { type: "button", className: "sw-steer-chip", textContent: "查状态", dataset: { steer: "status" } });
-    const steerModelBtn = el(doc, "button", { type: "button", className: "sw-steer-chip", textContent: "切模型", dataset: { steer: "switch-model" } });
-    const steerUnblockBtn = el(doc, "button", { type: "button", className: "sw-steer-chip", textContent: "催促解阻", dataset: { steer: "unblock" } });
-    const steerFinishBtn = el(doc, "button", { type: "button", className: "sw-steer-chip", textContent: "汇总收尾", dataset: { steer: "finish" } });
-
-    const switchMemberSelect = el(doc, "select", { "aria-label": "选择目标成员" });
-    const switchModelSelect = el(doc, "select", { "aria-label": "选择切换后的模型" });
-    const switchApplyBtn = el(doc, "button", { type: "button", className: "sw-btn-xs is-accent", textContent: "发送切换" });
-    const switchCancelBtn = el(doc, "button", { type: "button", className: "sw-btn-xs", textContent: "取消" });
-    const modelSwitcherEl = el(doc, "div", { className: "sw-model-switcher hidden" }, [
-      switchMemberSelect,
-      switchModelSelect,
-      switchApplyBtn,
-      switchCancelBtn,
-    ]);
+    const steerCleanupIdleBtn = el(doc, "button", { type: "button", className: "sw-steer-chip", textContent: "清理空闲", dataset: { steer: "cleanup-idle" } });
+    const steerUnblockBtn = el(doc, "button", { type: "button", className: "sw-steer-chip is-warn hidden", textContent: "一键催办", dataset: { steer: "unblock" } });
 
     const steerInputEl = el(doc, "input", {
       type: "text",
       className: "sw-steer-input",
-      placeholder: "向 coordinator 发送引导指令 (Enter 注入 PTY)...",
-      "aria-label": "向 coordinator 发送引导指令",
+      placeholder: "输入指令发送给蜂群 (Enter 发送)...",
+      "aria-label": "向蜂群发送引导指令",
     });
     const steerSendBtn = el(doc, "button", { type: "button", className: "sw-btn-primary", textContent: "发送" });
 
     const steeringFooterEl = el(doc, "div", { className: "sw-footer sw-footer-steering" }, [
       el(doc, "div", { className: "sw-steering-chips" }, [
         steerStatusBtn,
-        steerModelBtn,
+        steerCleanupIdleBtn,
         steerUnblockBtn,
-        steerFinishBtn,
       ]),
-      modelSwitcherEl,
       el(doc, "div", { className: "sw-steer-form" }, [steerInputEl, steerSendBtn]),
     ]);
 
@@ -1156,6 +1335,7 @@
     ]);
 
     rootEl.appendChild(headerEl);
+    rootEl.appendChild(stopConfirmEl);
     rootEl.appendChild(subtabsEl);
     rootEl.appendChild(bodyEl);
     rootEl.appendChild(steeringFooterEl);
@@ -1352,18 +1532,325 @@
       renderTranscriptOverlay();
     }
 
+    function clearPendingCleanup() {
+      if (state.pendingCleanupTimer) {
+        clearTimeout(state.pendingCleanupTimer);
+        state.pendingCleanupTimer = null;
+      }
+      state.pendingCleanupSwarmId = "";
+    }
+
+    function armPendingCleanup(swarmId) {
+      clearPendingCleanup();
+      state.pendingCleanupSwarmId = String(swarmId || "");
+      state.pendingCleanupTimer = setTimeout(() => {
+        state.pendingCleanupTimer = null;
+        state.pendingCleanupSwarmId = "";
+        if (!state.disposed && state.switcherOpen) renderSwitcherPopover();
+      }, 5000);
+      renderSwitcherPopover();
+    }
+
+    function clearPendingKill() {
+      if (state.pendingKillTimer) {
+        clearTimeout(state.pendingKillTimer);
+        state.pendingKillTimer = null;
+      }
+      state.pendingKillMember = "";
+    }
+
+    function armPendingKill(memberName) {
+      clearPendingKill();
+      state.memberMenuOpen = "";
+      state.memberModelPopover = "";
+      state.pendingKillMember = String(memberName || "");
+      state.pendingKillTimer = setTimeout(() => {
+        state.pendingKillTimer = null;
+        state.pendingKillMember = "";
+        if (!state.disposed) renderOverview();
+      }, 5000);
+      renderOverview();
+    }
+
+    function isNodeInside(container, target) {
+      if (!container || !target) return false;
+      if (typeof container.contains === "function") {
+        try {
+          return container.contains(target);
+        } catch {
+          // 回退到父节点链遍历
+        }
+      }
+      let cur = target;
+      while (cur) {
+        if (cur === container) return true;
+        cur = cur.parentNode || null;
+      }
+      return false;
+    }
+
+    function setSwitcherOpen(open) {
+      const next = Boolean(open);
+      if (state.switcherOpen === next) return;
+      state.switcherOpen = next;
+      if (!next) clearPendingCleanup();
+      switcherBtnEl.setAttribute("aria-expanded", next ? "true" : "false");
+      switcherBtnEl.classList.toggle("is-open", next);
+      switcherPopoverEl.classList.toggle("hidden", !next);
+      if (next) renderSwitcherPopover();
+    }
+
+    function prefillMention(memberName) {
+      const clean = String(memberName || "").trim().replace(/^@+/, "");
+      if (!clean) return;
+      state.selectedMember = clean;
+      state.memberMenuOpen = "";
+      if (state.activeTab === "launcher") setActiveTab("overview", true);
+      steerInputEl.value = `@${clean} `;
+      if (typeof steerInputEl.focus === "function") steerInputEl.focus();
+      renderSteeringBar();
+      renderOverview();
+    }
+
+    async function focusOrOpenMemberTerminal(member) {
+      if (!member) return false;
+      const snap = currentSnapshot();
+      const targetTerminalId = member.terminalId || (member.role === "coordinator" ? snap?.boundTerminalId : "") || "";
+      if (targetTerminalId && typeof hooks.focusTerminal === "function") {
+        const focused = hooks.focusTerminal(targetTerminalId);
+        if (focused !== false) {
+          notifyToast(`已定位到 ${member.name} 所在终端`, "info");
+          return true;
+        }
+      }
+      await openMemberInNewTab(member);
+      return true;
+    }
+
+    async function jumpToSwarmTerminal(item) {
+      if (!item) return false;
+      setSwitcherOpen(false);
+      if (item.boundTerminalId && typeof hooks.focusTerminal === "function") {
+        const focused = hooks.focusTerminal(item.boundTerminalId);
+        if (focused !== false) {
+          notifyToast("已定位至蜂群终端", "info");
+          return true;
+        }
+      }
+      await openMemberInNewTab({
+        name: item.title || String(item.id || "").slice(0, 8),
+        conversationId: item.id,
+      });
+      return true;
+    }
+
+    function setCleanupBusy(busy) {
+      state.cleanupBusy = Boolean(busy);
+      cleanupStaleBtnEl.disabled = state.cleanupBusy;
+      if (typeof rootEl.querySelectorAll === "function") {
+        for (const btn of rootEl.querySelectorAll(".sw-stale-cta")) {
+          btn.disabled = state.cleanupBusy;
+        }
+      }
+      if (state.switcherOpen) renderSwitcherPopover();
+    }
+
+    async function cleanupSwarm(swarmId, { mode = "archive", removeLocks = true } = {}) {
+      if (state.cleanupBusy) return false;
+      const targetId = String(swarmId || "").trim();
+      if (!targetId) return false;
+      const api = getApi();
+      if (!api || typeof api.terminalSwarmCleanupSwarm !== "function") {
+        notifyToast("当前环境暂不支持清理接口", "warn");
+        return false;
+      }
+      setCleanupBusy(true);
+      try {
+        const res = await api.terminalSwarmCleanupSwarm({
+          swarmId: targetId,
+          mode,
+          removeLocks,
+        });
+        if (state.disposed) return false;
+        clearPendingCleanup();
+        if (!res || res.ok === false) {
+          notifyToast(res?.error || "清理蜂群失败", "warn");
+          return false;
+        }
+        if (res.skippedLive) {
+          notifyToast("该蜂群仍在运行中，已跳过清理", "warn");
+          return false;
+        }
+        if (state.manualSwarmId === targetId) {
+          state.manualSwarmId = "";
+        }
+        state.stopConfirmOpen = false;
+        renderStopConfirmBar();
+        setSwitcherOpen(false);
+        notifyToast("已清理该蜂群", "success");
+        await startWatch();
+        return true;
+      } catch (err) {
+        if (!state.disposed) notifyToast(err?.message || "清理蜂群失败", "warn");
+        return false;
+      } finally {
+        setCleanupBusy(false);
+      }
+    }
+
+    async function cleanupAllStale({ dryRun = false, mode = "archive", excludeSwarmIds = [] } = {}) {
+      if (state.cleanupBusy) return false;
+      const api = getApi();
+      if (!api || typeof api.terminalSwarmCleanupStale !== "function") {
+        notifyToast("当前环境暂不支持一键清理", "warn");
+        return false;
+      }
+      setCleanupBusy(true);
+      try {
+        const payload = { dryRun, mode };
+        if (Array.isArray(excludeSwarmIds) && excludeSwarmIds.length) {
+          payload.excludeSwarmIds = excludeSwarmIds;
+        }
+        const res = await api.terminalSwarmCleanupStale(payload);
+        if (state.disposed) return false;
+        clearPendingCleanup();
+        setSwitcherOpen(false);
+        if (!res || res.ok === false) {
+          notifyToast(res?.error || "清理残留蜂群失败", "warn");
+          return false;
+        }
+        const cleaned = Array.isArray(res.cleaned) ? res.cleaned : [];
+        const skipped = Array.isArray(res.skipped) ? res.skipped : [];
+        if (cleaned.some((c) => c && c.id === state.manualSwarmId)) {
+          state.manualSwarmId = "";
+        }
+        if (cleaned.length > 0) {
+          const skipSuffix = skipped.length ? `（跳过 ${skipped.length} 个运行中蜂群）` : "";
+          notifyToast(`已清理 ${cleaned.length} 个已完工蜂群${skipSuffix}`, "success");
+          await startWatch();
+        } else if (skipped.length > 0) {
+          notifyToast(`跳过 ${skipped.length} 个运行中蜂群，无需清理`, "info");
+        } else {
+          notifyToast("当前没有可清理的已完工蜂群", "info");
+        }
+        return true;
+      } catch (err) {
+        if (!state.disposed) notifyToast(err?.message || "清理残留蜂群失败", "warn");
+        return false;
+      } finally {
+        setCleanupBusy(false);
+      }
+    }
+
+    async function dispatchMemberAction(member, action, { model = "", text = "" } = {}) {
+      const memberName = typeof member === "string" ? member : String(member?.name || "");
+      if (!memberName) return false;
+      const snap = currentSnapshot();
+      const swarmId = snap?.id || state.watchPayload?.boundSwarmId || "";
+      const terminalId = snap?.boundTerminalId || state.context.terminalId || "";
+      const fallbackAction = action === "nudge" ? "unblock" : action;
+      const fallbackPrompt = buildSteeringPrompt(fallbackAction, { member: memberName, model, text });
+
+      const toastByAction = {
+        "switch-model": model ? `已请求切换 @${memberName} 至 ${shortModelName(model)}` : `已发送切换 @${memberName} 模型指令`,
+        kill: `已发送移除 @${memberName} 指令`,
+        nudge: `已发送催办 @${memberName} 指令`,
+        mention: `已发送 @${memberName} 点名指令`,
+      };
+      const toastLabel = toastByAction[action] || "已发送指令";
+
+      const api = getApi();
+      if (api && typeof api.terminalSwarmMemberAction === "function" && swarmId) {
+        try {
+          const req = { swarmId, memberName, action };
+          if (model) req.model = model;
+          if (text) req.text = text;
+          if (terminalId) req.terminalId = terminalId;
+          const res = await api.terminalSwarmMemberAction(req);
+          if (state.disposed) return false;
+          if (!res || res.ok === false) {
+            notifyToast(res?.error || "执行成员操作失败", "warn");
+            return false;
+          }
+          if (res.dispatched) {
+            notifyToast(toastLabel, "success");
+            return true;
+          }
+          return sendPromptToPty(res.prompt || fallbackPrompt, { toastLabel });
+        } catch {
+          // IPC 异常时优雅回退到当前活跃终端
+        }
+      }
+      return sendPromptToPty(fallbackPrompt, { toastLabel });
+    }
+
+    async function stopCurrentSwarm(mode = "graceful") {
+      const snap = currentSnapshot();
+      const swarmId = snap?.id || state.watchPayload?.boundSwarmId || "";
+      const terminalId = snap?.boundTerminalId || state.context.terminalId || "";
+      state.stopConfirmOpen = false;
+      renderStopConfirmBar();
+
+      const api = getApi();
+      if (mode === "cleanup") {
+        if (api && typeof api.terminalSwarmStopSwarm === "function" && swarmId) {
+          if (state.cleanupBusy) return false;
+          setCleanupBusy(true);
+          try {
+            const res = await api.terminalSwarmStopSwarm({ swarmId, mode: "cleanup", terminalId });
+            if (state.disposed) return false;
+            if (!res || res.ok === false) {
+              notifyToast(res?.error || "清理当前蜂群失败", "warn");
+              return false;
+            }
+            if (res.cleanup?.skippedLive) {
+              notifyToast("蜂群仍在运行，请先点「结束蜂群」", "warn");
+              return false;
+            }
+            if (state.manualSwarmId === swarmId) state.manualSwarmId = "";
+            notifyToast("已清理该蜂群", "success");
+            await startWatch();
+            return true;
+          } catch (err) {
+            if (!state.disposed) notifyToast(err?.message || "清理当前蜂群失败", "warn");
+            return false;
+          } finally {
+            setCleanupBusy(false);
+          }
+        }
+        return cleanupSwarm(swarmId);
+      }
+
+      const fallbackPrompt = buildSteeringPrompt("finish");
+      if (api && typeof api.terminalSwarmStopSwarm === "function" && swarmId) {
+        try {
+          const res = await api.terminalSwarmStopSwarm({ swarmId, mode: "graceful", terminalId });
+          if (state.disposed) return false;
+          if (!res || res.ok === false) {
+            notifyToast(res?.error || "结束蜂群失败", "warn");
+            return false;
+          }
+          if (res.dispatched) {
+            notifyToast("已通知蜂群汇总收尾", "success");
+            return true;
+          }
+          return sendPromptToPty(res.prompt || fallbackPrompt, { toastLabel: "已通知蜂群汇总收尾" });
+        } catch {
+          // 回退到活跃终端发送
+        }
+      }
+      return sendPromptToPty(fallbackPrompt, { toastLabel: "已通知蜂群汇总收尾" });
+    }
+
     function triggerAlertRecovery(alert) {
       const snap = currentSnapshot();
-      const memberObj = snap?.members?.find((m) => m.name === alert.member) || null;
+      const memberObj = snap?.members?.find((m) => m.name === alert.member) || { name: alert.member };
+      if (alert.kind === "stuck") {
+        dispatchMemberAction(memberObj, "nudge");
+        return;
+      }
       const fallbackModel = pickFallbackModel(memberObj?.model || "", state.env.models);
-      const prompt = alert.kind === "stuck"
-        ? buildSteeringPrompt("unblock", { member: alert.member })
-        : buildSteeringPrompt("switch-model", { member: alert.member, model: fallbackModel });
-      sendPromptToPty(prompt, {
-        toastLabel: alert.kind === "stuck"
-          ? `已发送解阻指令给 coordinator（@${alert.member}）`
-          : `已请求切换 ${alert.member} 至 ${fallbackModel} 并恢复`,
-      });
+      dispatchMemberAction(memberObj, "switch-model", { model: fallbackModel });
     }
 
     function jumpToSeq(seqNum) {
@@ -1428,32 +1915,252 @@
     // 渲染函数群（按区块增量重绘）
     // ------------------------------------------------------------------------
 
-    function renderHeader() {
+    function getSwarmItems() {
       const list = Array.isArray(state.watchPayload?.list) ? state.watchPayload.list : [];
+      const snap = currentSnapshot();
+      if (list.length) return list;
+      if (!snap) return [];
+      return [{
+        id: snap.id,
+        title: snap.title,
+        active: Boolean(snap.active),
+        lifecycle: snap.lifecycle || (state.summary.hasActive ? "active" : "finished"),
+        cleanable: Boolean(snap.cleanable),
+        cleanableReason: snap.cleanableReason || "",
+        boundTerminalId: snap.boundTerminalId || null,
+        workingCount: state.summary.workingCount,
+        memberCount: state.summary.totalMembers,
+      }];
+    }
+
+    function renderSwitcherPopover() {
+      clearNode(switcherPopoverEl);
+      if (!state.switcherOpen) return;
+
+      const items = getSwarmItems();
+      const snap = currentSnapshot();
+      const boundId = state.watchPayload?.boundSwarmId || snap?.id || "";
+      const cleanableCount = state.summary.cleanableCount || 0;
+
+      const listEl = el(doc, "div", { className: "sw-switcher-list" });
+      if (!items.length) {
+        listEl.appendChild(el(doc, "div", { className: "sw-switcher-empty", textContent: "暂无蜂群会话" }));
+      } else {
+        for (const item of items) {
+          const isCurrent = Boolean(boundId && item.id === boundId);
+          const isActive = Boolean(item.active && item.lifecycle !== "finished" && item.lifecycle !== "stale");
+          const isCleanable = Boolean(item.cleanable);
+          const isConfirming = state.pendingCleanupSwarmId === item.id;
+
+          const dotClass = isActive
+            ? "is-running"
+            : (isCleanable ? "is-warn" : "is-ended");
+          const tagText = isActive
+            ? `运行中 ${item.workingCount || 0}/${item.memberCount || 0}`
+            : (isCleanable ? "已完工" : "已结束");
+          const tagClass = isActive ? "is-running" : (isCleanable ? "is-warn" : "is-ended");
+
+          const actChildren = [];
+          if (isActive) {
+            const jumpBtn = el(doc, "button", {
+              type: "button",
+              className: "sw-mini-btn is-accent",
+              textContent: "跳终端",
+              dataset: { swAction: "jump-terminal" },
+            });
+            jumpBtn.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              jumpToSwarmTerminal(item);
+            });
+            actChildren.push(jumpBtn);
+          } else if (isCleanable) {
+            if (isConfirming) {
+              const confirmBtn = el(doc, "button", {
+                type: "button",
+                className: "sw-mini-btn is-danger-solid",
+                textContent: "确认清理?",
+                disabled: state.cleanupBusy,
+                dataset: { swAction: "cleanup-confirm" },
+              });
+              confirmBtn.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                cleanupSwarm(item.id, { mode: "archive", removeLocks: true });
+              });
+              const cancelBtn = el(doc, "button", {
+                type: "button",
+                className: "sw-mini-btn",
+                textContent: "取消",
+                dataset: { swAction: "cleanup-cancel" },
+              });
+              cancelBtn.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                clearPendingCleanup();
+                renderSwitcherPopover();
+              });
+              actChildren.push(confirmBtn, cancelBtn);
+            } else {
+              const cleanBtn = el(doc, "button", {
+                type: "button",
+                className: "sw-mini-btn is-warn",
+                textContent: "清理",
+                dataset: { swAction: "cleanup" },
+              });
+              cleanBtn.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                armPendingCleanup(item.id);
+              });
+              actChildren.push(cleanBtn);
+            }
+          }
+
+          const row = el(doc, "div", {
+            className: `sw-switcher-item${isCurrent ? " is-current" : ""}${isCleanable ? " is-cleanable" : ""}`,
+            role: "option",
+            "aria-selected": isCurrent ? "true" : "false",
+            dataset: { swarmId: item.id },
+          }, [
+            el(doc, "span", { className: `sw-switcher-dot ${dotClass}` }),
+            el(doc, "div", { className: "sw-switcher-item-main" }, [
+              el(doc, "div", {
+                className: "sw-switcher-item-title",
+                textContent: item.title || String(item.id || "").slice(0, 8),
+                title: item.title || item.id,
+              }),
+              el(doc, "span", { className: `sw-switcher-tag ${tagClass}`, textContent: tagText }),
+            ]),
+            actChildren.length ? el(doc, "div", { className: "sw-switcher-item-acts" }, actChildren) : null,
+          ]);
+
+          row.addEventListener("click", () => {
+            state.manualSwarmId = item.id || "";
+            setSwitcherOpen(false);
+            startWatch();
+          });
+          listEl.appendChild(row);
+        }
+      }
+      switcherPopoverEl.appendChild(listEl);
+
+      // Popover Footer: only show 清理全部残留 (N) when cleanableCount > 0, plus + 新建蜂群
+      const footerChildren = [];
+      if (cleanableCount > 0) {
+        const cleanAllBtn = el(doc, "button", {
+          type: "button",
+          className: "sw-btn-xs is-warn",
+          textContent: `清理全部残留 (${cleanableCount})`,
+          disabled: state.cleanupBusy,
+          dataset: { swAction: "cleanup-all" },
+        });
+        cleanAllBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          cleanupAllStale();
+        });
+        footerChildren.push(cleanAllBtn);
+      }
+      const newSwarmBtn = el(doc, "button", {
+        type: "button",
+        className: "sw-btn-xs",
+        textContent: "+ 新建蜂群",
+        dataset: { swAction: "new-swarm" },
+      });
+      newSwarmBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        setSwitcherOpen(false);
+        openLauncher();
+      });
+      footerChildren.push(newSwarmBtn);
+      switcherPopoverEl.appendChild(el(doc, "div", { className: "sw-switcher-footer" }, footerChildren));
+    }
+
+    function renderStopConfirmBar() {
+      const snap = currentSnapshot();
+      const shouldShow = Boolean(state.stopConfirmOpen && snap);
+      stopSwarmBtnEl.classList.toggle("is-active", shouldShow);
+      stopConfirmEl.classList.toggle("hidden", !shouldShow);
+      clearNode(stopConfirmEl);
+      if (!shouldShow) return;
+
+      const isStale = Boolean(snap.cleanable || !state.summary.hasActive);
+      const labelText = isStale ? "清理该蜂群？" : "停止当前蜂群？";
+
+      const actionBtns = [];
+      if (isStale) {
+        const cleanBtn = el(doc, "button", {
+          type: "button",
+          className: "sw-btn-xs is-danger-solid",
+          textContent: "清理",
+          dataset: { stopMode: "cleanup" },
+        });
+        cleanBtn.addEventListener("click", () => stopCurrentSwarm("cleanup"));
+        actionBtns.push(cleanBtn);
+      } else {
+        const gracefulBtn = el(doc, "button", {
+          type: "button",
+          className: "sw-btn-xs is-danger-solid",
+          textContent: "结束蜂群",
+          dataset: { stopMode: "graceful" },
+        });
+        gracefulBtn.addEventListener("click", () => stopCurrentSwarm("graceful"));
+        actionBtns.push(gracefulBtn);
+      }
+
+      const cancelBtn = el(doc, "button", {
+        type: "button",
+        className: "sw-btn-xs",
+        textContent: "取消",
+        dataset: { stopMode: "cancel" },
+      });
+      cancelBtn.addEventListener("click", () => {
+        state.stopConfirmOpen = false;
+        renderStopConfirmBar();
+      });
+      actionBtns.push(cancelBtn);
+
+      stopConfirmEl.appendChild(el(doc, "span", { className: "sw-stop-confirm-text", textContent: labelText }));
+      stopConfirmEl.appendChild(el(doc, "div", { className: "sw-stop-confirm-acts" }, actionBtns));
+    }
+
+    function renderSteeringBar() {
+      const snap = currentSnapshot();
+      const hasAlert = Boolean(
+        state.summary.alertCount > 0
+        || (Array.isArray(snap?.members) && snap.members.some((m) => m && (m.alert || m.state === "stuck")))
+      );
+      steerUnblockBtn.classList.toggle("hidden", !hasAlert);
+      steerInputEl.placeholder = state.selectedMember
+        ? `@${state.selectedMember} 输入指令 (Enter 发送)...`
+        : "输入指令发送给蜂群 (Enter 发送)...";
+    }
+
+    function renderHeader() {
+      const items = getSwarmItems();
       const snap = currentSnapshot();
       const boundId = state.watchPayload?.boundSwarmId || snap?.id || "";
       const bindingSource = state.watchPayload?.bindingSource || "none";
+      const cleanableCount = state.summary.cleanableCount || 0;
 
-      clearNode(swarmSelectEl);
-      if (!list.length && !snap) {
-        swarmSelectEl.appendChild(el(doc, "option", { value: "", textContent: "Antigravity 蜂群（暂无会话）" }));
-        swarmSelectEl.disabled = true;
+      // Custom switcher button state
+      const activeItem = items.find((it) => it.id === boundId) || items[0] || null;
+      switcherDotEl.className = "sw-switcher-dot";
+      if (!activeItem && !snap) {
+        switcherTitleEl.textContent = "Antigravity 蜂群（暂无会话）";
+        switcherCountEl.textContent = "";
+        switcherBtnEl.disabled = true;
+        if (state.switcherOpen) setSwitcherOpen(false);
       } else {
-        swarmSelectEl.disabled = false;
-        const items = list.length
-          ? list
-          : [{ id: snap.id, title: snap.title, active: snap.active, workingCount: state.summary.workingCount, memberCount: state.summary.totalMembers }];
-        for (const item of items) {
-          const suffix = item.active ? ` · ${item.workingCount || 0}/${item.memberCount || 0}` : " · 已结束";
-          const prefix = item.id === boundId && bindingSource === "pid" ? "● " : "";
-          const opt = el(doc, "option", {
-            value: item.id,
-            textContent: `${prefix}${item.title || item.id.slice(0, 8)}${suffix}`,
-          });
-          swarmSelectEl.appendChild(opt);
-        }
-        swarmSelectEl.value = boundId || items[0].id;
+        switcherBtnEl.disabled = false;
+        const title = snap?.title || activeItem?.title || String(boundId || "").slice(0, 8) || "Antigravity 蜂群";
+        const isCurrentActive = Boolean(state.summary.hasActive);
+        const isCurrentCleanable = Boolean(snap?.cleanable || activeItem?.cleanable);
+        switcherDotEl.classList.add(isCurrentActive ? "is-running" : (isCurrentCleanable ? "is-warn" : "is-ended"));
+        switcherTitleEl.textContent = title;
+        switcherTitleEl.title = title;
+        switcherCountEl.textContent = isCurrentActive
+          ? `${state.summary.workingCount}/${state.summary.totalMembers}`
+          : (isCurrentCleanable ? "已完工" : "已结束");
       }
+
+      if (state.switcherOpen) renderSwitcherPopover();
 
       // 状态 pill
       statusPillEl.className = "sw-status-pill";
@@ -1462,20 +2169,35 @@
       } else if (state.summary.alertCount > 0) {
         statusPillEl.classList.add("is-alert");
         statusTextEl.textContent = `告警 ${state.summary.alertCount}`;
-      } else if (state.summary.workingCount > 0) {
+      } else if (state.summary.hasActive && state.summary.workingCount > 0) {
         statusPillEl.classList.add("is-running");
         statusTextEl.textContent = "运行中";
-      } else if (state.summary.waitingCount > 0) {
+      } else if (state.summary.hasActive && state.summary.waitingCount > 0) {
         statusPillEl.classList.add("is-waiting");
         statusTextEl.textContent = "待命";
+      } else if (snap.cleanable) {
+        statusPillEl.classList.add("is-alert");
+        statusTextEl.textContent = "已完工";
       } else {
         statusPillEl.classList.add("is-ended");
         statusTextEl.textContent = "已结束";
       }
 
+      // Header Row 2: 清理残留 (N) only when cleanableCount > 0; 停止 only when current swarm is active
+      cleanupStaleBtnEl.classList.toggle("hidden", cleanableCount <= 0);
+      if (cleanableCount > 0) {
+        cleanupStaleBtnEl.textContent = `清理残留 (${cleanableCount})`;
+      }
+      const canStop = Boolean(snap && state.summary.hasActive);
+      stopSwarmBtnEl.classList.toggle("hidden", !canStop);
+      if (!canStop && state.stopConfirmOpen) {
+        state.stopConfirmOpen = false;
+      }
+      renderStopConfirmBar();
+
       // 绑定来源标记
       const sourceLabels = {
-        pid: "PTY 进程已绑定",
+        pid: "已绑定",
         cwd: "目录匹配",
         manual: "手动切换",
         recent: "最近会话",
@@ -1499,17 +2221,49 @@
 
       // 消息数徽标
       boardCountBadge.textContent = String(state.summary.messageCount || 0);
+      renderSteeringBar();
     }
 
     function renderAlertBanners(targetEl) {
       const snap = currentSnapshot();
       const alerts = Array.isArray(snap?.alerts) ? snap.alerts : [];
+      const cleanableCount = state.summary.cleanableCount || 0;
+      const isViewingCleanable = Boolean(snap && snap.cleanable);
+      const showStaleStrip = isViewingCleanable || cleanableCount > 0;
+
       clearNode(targetEl);
-      if (!alerts.length) {
+      if (!alerts.length && !showStaleStrip) {
         targetEl.classList.add("hidden");
         return;
       }
       targetEl.classList.remove("hidden");
+
+      // 1. Slim 1-line stale / finished notice (no jargon, no tall card)
+      if (showStaleStrip) {
+        const text = isViewingCleanable
+          ? describeCleanableReason(snap)
+          : `有 ${cleanableCount} 个已完工蜂群可清理`;
+        const cleanCta = el(doc, "button", {
+          type: "button",
+          className: "sw-stale-cta",
+          textContent: "一键清理",
+          disabled: state.cleanupBusy,
+          dataset: { staleAction: isViewingCleanable ? "cleanup-current" : "cleanup-all" },
+        });
+        cleanCta.addEventListener("click", () => {
+          if (isViewingCleanable) cleanupSwarm(snap.id, { mode: "archive", removeLocks: true });
+          else cleanupAllStale();
+        });
+        targetEl.appendChild(el(doc, "div", {
+          className: `sw-stale-banner${isViewingCleanable ? " is-current-cleanable" : " is-summary"}`,
+        }, [
+          el(doc, "span", { className: "sw-stale-dot" }),
+          el(doc, "span", { className: "sw-stale-text", textContent: text }),
+          cleanCta,
+        ]));
+      }
+
+      // 2. Active member alerts (quota / stuck / error)
       const nowMs = Date.now();
       for (const alert of alerts) {
         const isError = alert.kind === "error";
@@ -1518,23 +2272,23 @@
         const age = alert.since ? formatDurationShort(nowMs - Number(alert.since)) : "";
 
         const titleText = alert.kind === "quota"
-          ? `⚠ ${alert.member} 触发配额限流`
+          ? `${alert.member} 配额受限`
           : alert.kind === "stuck"
-            ? `⚠ ${alert.member} 长时间无进展`
-            : `⚠ ${alert.member} 执行异常`;
+            ? `${alert.member} 长时间无进展`
+            : `${alert.member} 执行异常`;
 
         const subParts = [];
         if (age) subParts.push(`已持续 ${age}`);
         if (alert.kind === "stuck") {
           subParts.push(alert.message || "超过 10 分钟未更新");
         } else {
-          subParts.push(`可一键切换至 ${fallbackModel} 恢复执行`);
+          subParts.push(`可切换至 ${shortModelName(fallbackModel)} 恢复`);
         }
 
         const ctaBtn = el(doc, "button", {
           type: "button",
           className: "sw-alert-cta",
-          textContent: alert.kind === "stuck" ? "催促解阻" : "切模型并恢复",
+          textContent: alert.kind === "stuck" ? "催办" : "切模型恢复",
         });
         ctaBtn.addEventListener("click", () => triggerAlertRecovery(alert));
 
@@ -1713,7 +2467,14 @@
             renderBoard();
           } else {
             state.selectedMember = node.name;
+            renderSteeringBar();
             renderOverview();
+            if (typeof overviewRosterEl.querySelector === "function") {
+              const targetCard = overviewRosterEl.querySelector(`[data-member="${node.name}"]`);
+              if (targetCard && typeof targetCard.scrollIntoView === "function") {
+                targetCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+              }
+            }
           }
         });
         nodesGroup.appendChild(g);
@@ -1723,6 +2484,7 @@
       svg.addEventListener("click", () => {
         if (state.selectedMember) {
           state.selectedMember = "";
+          renderSteeringBar();
           renderOverview();
         }
       });
@@ -1814,73 +2576,288 @@
       const topoStage = el(doc, "div", { className: "sw-topo-stage" }, [renderTopologySvg(snap)]);
       overviewTopoEl.appendChild(el(doc, "div", { className: "sw-topo-card" }, [topoHead, topoStage]));
 
-      // 3. Live Member Roster Cards
+      // 3. Calm Member Roster Cards (progressive disclosure: clickable model pill + max 2 primary btns + ··· menu)
       const sortedMembers = sortMembersForRoster(snap.members || []);
       const rosterHeadHint = state.selectedMember
-        ? `已高亮 ${state.selectedMember}（再点打开消息板）`
-        : "点击节点或卡片可筛选";
+        ? `已选中 ${state.selectedMember}（再点打开消息板）`
+        : "点击模型可切换";
       const rosterSection = el(doc, "div", { className: "sw-roster" }, [
         el(doc, "div", { className: "sw-section-head" }, [
-          el(doc, "span", { className: "sw-section-title", textContent: `活跃成员名册 (${sortedMembers.length})` }),
+          el(doc, "span", { className: "sw-section-title", textContent: `成员 (${sortedMembers.length})` }),
           el(doc, "span", { className: "sw-section-hint", textContent: rosterHeadHint }),
         ]),
       ]);
 
       for (const m of sortedMembers) {
+        const isKilled = m.state === "killed";
+        const isCoordinator = m.role === "coordinator";
+        const isAlerted = Boolean(m.alert || m.state === "stuck");
+        const isConfirmingKill = state.pendingKillMember === m.name;
+        const isModelOpen = state.memberModelPopover === m.name && !isKilled;
+        const isMenuOpen = state.memberMenuOpen === m.name;
+
         const cardClasses = ["sw-member-card"];
-        if (m.state === "killed") cardClasses.push("is-killed");
+        if (isKilled) cardClasses.push("is-killed");
         else if (m.alert) cardClasses.push(m.alert.kind === "error" ? "is-error" : "is-alert");
         else if (m.state === "working") cardClasses.push("is-working");
         if (state.selectedMember === m.name) cardClasses.push("is-selected");
+        if (isModelOpen || isMenuOpen) cardClasses.push("has-popover-open");
 
         const topRowChildren = [
           el(doc, "span", { className: "sw-member-dot" }),
           el(doc, "span", { className: "sw-member-name", textContent: m.name, title: m.name }),
         ];
+
+        // Clickable model pill (opens inline model picker popover; no separate "切模型" button)
         if (m.model) {
-          topRowChildren.push(el(doc, "span", {
-            className: "sw-pill is-model",
-            textContent: shortModelName(m.model),
-            title: m.model,
-          }));
+          const pillClasses = ["sw-pill", "is-model"];
+          if (!isKilled) pillClasses.push("is-clickable");
+          if (m.alert && (m.alert.kind === "quota" || m.alert.kind === "error")) pillClasses.push("is-alert-ring");
+          if (isModelOpen) pillClasses.push("is-open");
+          const modelBtn = el(doc, "button", {
+            type: "button",
+            className: pillClasses.join(" "),
+            textContent: isKilled ? shortModelName(m.model) : `${shortModelName(m.model)} ▾`,
+            title: isKilled ? m.model : `${m.model}（点击切换模型）`,
+            disabled: isKilled,
+            "aria-expanded": isModelOpen ? "true" : "false",
+            dataset: { memberAction: "pick-model" },
+          });
+          modelBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            state.memberMenuOpen = "";
+            state.memberModelPopover = state.memberModelPopover === m.name ? "" : m.name;
+            renderOverview();
+          });
+          topRowChildren.push(modelBtn);
         } else if (m.role) {
           topRowChildren.push(el(doc, "span", { className: "sw-pill is-role", textContent: m.role }));
         }
-        if (m.workspaceMode && m.role !== "coordinator") {
-          topRowChildren.push(el(doc, "span", { className: "sw-pill is-ws", textContent: m.workspaceMode }));
+
+        // Bare-minimum visible action cluster: inline 2-step kill confirm OR [催办(alert only), 日志, ···]
+        const actChildren = [];
+        if (isConfirmingKill) {
+          const confirmKillBtn = el(doc, "button", {
+            type: "button",
+            className: "sw-mini-btn is-danger-solid",
+            textContent: "确认移除",
+            dataset: { memberAction: "kill-confirm" },
+          });
+          confirmKillBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            clearPendingKill();
+            dispatchMemberAction(m, "kill");
+            renderOverview();
+          });
+          const cancelKillBtn = el(doc, "button", {
+            type: "button",
+            className: "sw-mini-btn",
+            textContent: "取消",
+            dataset: { memberAction: "kill-cancel" },
+          });
+          cancelKillBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            clearPendingKill();
+            renderOverview();
+          });
+          actChildren.push(confirmKillBtn, cancelKillBtn);
+        } else {
+          if (isAlerted && !isKilled) {
+            const nudgeBtn = el(doc, "button", {
+              type: "button",
+              className: "sw-mini-btn is-warn",
+              textContent: "催办",
+              dataset: { memberAction: "nudge" },
+            });
+            nudgeBtn.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              dispatchMemberAction(m, "nudge");
+            });
+            actChildren.push(nudgeBtn);
+          }
+
+          const logBtn = el(doc, "button", {
+            type: "button",
+            className: "sw-mini-btn",
+            textContent: "日志",
+            dataset: { memberAction: "transcript" },
+          });
+          logBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            loadTranscript(m.name, m.conversationId);
+          });
+          actChildren.push(logBtn);
+
+          // Compact ··· progressive menu (@点名 / 打开终端 / 移除)
+          const moreBtn = el(doc, "button", {
+            type: "button",
+            className: `sw-mini-btn is-more${isMenuOpen ? " is-active" : ""}`,
+            textContent: "···",
+            title: "更多操作",
+            "aria-label": `${m.name} 更多操作`,
+            "aria-haspopup": "menu",
+            "aria-expanded": isMenuOpen ? "true" : "false",
+            dataset: { memberAction: "more" },
+          });
+          moreBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            state.memberModelPopover = "";
+            state.memberMenuOpen = state.memberMenuOpen === m.name ? "" : m.name;
+            renderOverview();
+          });
+
+          const menuWrapChildren = [moreBtn];
+          if (isMenuOpen) {
+            const menuItems = [];
+            if (!isKilled) {
+              const mentionItem = el(doc, "button", {
+                type: "button",
+                className: "sw-member-menu-item",
+                role: "menuitem",
+                textContent: "@点名",
+                dataset: { memberAction: "mention" },
+              });
+              mentionItem.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                prefillMention(m.name);
+              });
+              menuItems.push(mentionItem);
+            }
+            if (!isAlerted && !isKilled && !isCoordinator) {
+              const menuNudgeItem = el(doc, "button", {
+                type: "button",
+                className: "sw-member-menu-item",
+                role: "menuitem",
+                textContent: "催办",
+                dataset: { memberAction: "nudge" },
+              });
+              menuNudgeItem.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                state.memberMenuOpen = "";
+                dispatchMemberAction(m, "nudge");
+                renderOverview();
+              });
+              menuItems.push(menuNudgeItem);
+            }
+            const termItem = el(doc, "button", {
+              type: "button",
+              className: "sw-member-menu-item",
+              role: "menuitem",
+              textContent: "打开终端",
+              dataset: { memberAction: "terminal" },
+            });
+            termItem.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              state.memberMenuOpen = "";
+              focusOrOpenMemberTerminal(m);
+              renderOverview();
+            });
+            menuItems.push(termItem);
+
+            if (!isCoordinator && !isKilled) {
+              const killItem = el(doc, "button", {
+                type: "button",
+                className: "sw-member-menu-item is-danger",
+                role: "menuitem",
+                textContent: "移除",
+                dataset: { memberAction: "kill" },
+              });
+              killItem.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                armPendingKill(m.name);
+              });
+              menuItems.push(killItem);
+            }
+
+            const menuEl = el(doc, "div", { className: "sw-member-menu", role: "menu" }, menuItems);
+            menuEl.addEventListener("click", (ev) => ev.stopPropagation());
+            menuWrapChildren.push(menuEl);
+          }
+
+          actChildren.push(el(doc, "div", { className: "sw-member-more-wrap" }, menuWrapChildren));
         }
 
-        const logBtn = el(doc, "button", { type: "button", className: "sw-mini-btn", textContent: "日志" });
-        logBtn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          loadTranscript(m.name, m.conversationId);
-        });
-        const newTabBtn = el(doc, "button", { type: "button", className: "sw-mini-btn", textContent: "新标签" });
-        newTabBtn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          openMemberInNewTab(m);
-        });
-
-        topRowChildren.push(el(doc, "div", { className: "sw-member-acts" }, [logBtn, newTabBtn]));
+        topRowChildren.push(el(doc, "div", { className: "sw-member-acts" }, actChildren));
 
         const activityText = m.alert
           ? m.alert.message
           : (m.activity || (m.state === "waiting"
-            ? `Waiting for @mention${m.lastReadSeq ? ` (last read #${m.lastReadSeq})` : ""}`
-            : (m.state === "killed" ? "已结束并清理" : "就绪")));
+            ? `等待消息${m.lastReadSeq ? ` (#${m.lastReadSeq})` : ""}`
+            : (isKilled ? "已移除" : "就绪")));
 
         const statsText = `step ${m.stepCount || 0} · ${m.postCount || 0} posts`;
-        const card = el(doc, "div", { className: cardClasses.join(" "), dataset: { member: m.name } }, [
+        const cardChildren = [
           el(doc, "div", { className: "sw-member-top" }, topRowChildren),
           el(doc, "div", { className: "sw-member-bottom" }, [
             el(doc, "span", { className: "sw-member-activity", textContent: activityText, title: activityText }),
             el(doc, "span", { className: "sw-member-stats", textContent: statsText }),
           ]),
-        ]);
+        ];
+
+        // Inline Model Picker Popover (anchored cleanly inside card below content)
+        if (isModelOpen) {
+          const isQuotaAlert = Boolean(m.alert && (m.alert.kind === "quota" || m.alert.kind === "error"));
+          const pickerModels = sortModelsForPicker(state.env.models, m.model || "", isQuotaAlert);
+          const closeModelBtn = el(doc, "button", {
+            type: "button",
+            className: "sw-model-popover-close",
+            textContent: "关闭",
+          });
+          closeModelBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            state.memberModelPopover = "";
+            renderOverview();
+          });
+
+          const popoverChildren = [
+            el(doc, "div", { className: "sw-model-popover-head" }, [
+              el(doc, "span", {
+                className: "sw-model-popover-title",
+                textContent: isQuotaAlert ? `切换 ${m.name} 模型并恢复` : `切换 ${m.name} 模型`,
+              }),
+              closeModelBtn,
+            ]),
+          ];
+
+          for (const opt of pickerModels) {
+            const optClasses = ["sw-model-opt"];
+            if (opt.recommended) optClasses.push("is-recommended");
+            if (opt.isCurrent) optClasses.push("is-current");
+            const optChildren = [
+              el(doc, "span", { className: "sw-model-opt-name", textContent: opt.name }),
+            ];
+            if (opt.badge) {
+              optChildren.push(el(doc, "span", {
+                className: `sw-model-badge is-${opt.badgeKind}`,
+                textContent: opt.badge,
+              }));
+            }
+            const optBtn = el(doc, "button", {
+              type: "button",
+              className: optClasses.join(" "),
+              disabled: opt.isCurrent,
+              dataset: { modelId: opt.id },
+            }, optChildren);
+            optBtn.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              state.memberModelPopover = "";
+              dispatchMemberAction(m, "switch-model", { model: opt.id });
+              renderOverview();
+            });
+            popoverChildren.push(optBtn);
+          }
+
+          const popoverEl = el(doc, "div", { className: "sw-model-popover" }, popoverChildren);
+          popoverEl.addEventListener("click", (ev) => ev.stopPropagation());
+          cardChildren.push(popoverEl);
+        }
+
+        const card = el(doc, "div", { className: cardClasses.join(" "), dataset: { member: m.name } }, cardChildren);
 
         card.addEventListener("click", () => {
           state.selectedMember = m.name;
           state.boardFilter.member = m.name;
+          renderSteeringBar();
           setActiveTab("board", true);
           renderBoard();
         });
@@ -2175,42 +3152,6 @@
       updateLauncherCommandPreview(false);
     }
 
-    function renderModelSwitcher() {
-      steerModelBtn.classList.toggle("is-active", state.modelSwitcherOpen);
-      modelSwitcherEl.classList.toggle("hidden", !state.modelSwitcherOpen);
-      if (!state.modelSwitcherOpen) return;
-
-      const snap = currentSnapshot();
-      const members = (snap?.members || []).filter((m) => m.state !== "killed");
-      clearNode(switchMemberSelect);
-      if (!members.length) {
-        switchMemberSelect.appendChild(el(doc, "option", { value: "coordinator", textContent: "coordinator" }));
-      } else {
-        for (const m of members) {
-          switchMemberSelect.appendChild(el(doc, "option", {
-            value: m.name,
-            textContent: m.alert ? `⚠ ${m.name}` : m.name,
-          }));
-        }
-      }
-      if (!state.modelSwitchMember || !members.some((m) => m.name === state.modelSwitchMember)) {
-        const alertMember = members.find((m) => m.alert);
-        state.modelSwitchMember = alertMember ? alertMember.name : (members[0]?.name || "coordinator");
-      }
-      switchMemberSelect.value = state.modelSwitchMember;
-
-      const models = Array.isArray(state.env.models) && state.env.models.length ? state.env.models : FALLBACK_MODELS;
-      clearNode(switchModelSelect);
-      for (const m of models) {
-        switchModelSelect.appendChild(el(doc, "option", { value: m.id, textContent: m.name || m.id }));
-      }
-      if (!state.modelSwitchModel || !models.some((m) => m.id === state.modelSwitchModel)) {
-        const targetObj = members.find((m) => m.name === state.modelSwitchMember);
-        state.modelSwitchModel = pickFallbackModel(targetObj?.model || "", models);
-      }
-      switchModelSelect.value = state.modelSwitchModel;
-    }
-
     function renderTranscriptOverlay() {
       transcriptOverlayEl.classList.toggle("hidden", !state.transcript.open);
       if (!state.transcript.open) return;
@@ -2288,6 +3229,7 @@
         boundSwarmId: payload.boundSwarmId || payload.snapshot?.id || null,
         bindingSource: payload.bindingSource || "none",
         snapshot: payload.snapshot || null,
+        cleanableCount: getCleanableCount(payload),
       };
       state.summary = extractSwarmSummary(state.watchPayload);
 
@@ -2297,6 +3239,10 @@
 
       if (snap && snap.id && prevBoundId !== snap.id) {
         state.selectedMember = "";
+        state.memberModelPopover = "";
+        state.memberMenuOpen = "";
+        state.stopConfirmOpen = false;
+        clearPendingKill();
         state.boardFilter.member = "all";
         state.boardFilter.tag = "all";
         state.boardFilter.channel = "all";
@@ -2318,7 +3264,6 @@
       renderHeader();
       renderOverview();
       renderBoard();
-      renderModelSwitcher();
 
       if (state.activeTab === "board" && state.autoFollow && nextHeadSeq > prevHeadSeq) {
         boardPanelEl.scrollTop = 0;
@@ -2345,7 +3290,7 @@
         if (res.usage !== undefined) state.env.usage = res.usage;
         renderHeader();
         renderLauncherStaticControls();
-        renderModelSwitcher();
+        if (state.memberModelPopover) renderOverview();
       } catch {
         // 静默容错，保留默认模型清单
       }
@@ -2376,9 +3321,11 @@
     function updateResponsiveClasses(width) {
       if (!Number.isFinite(width) || width <= 0) return;
       const wasWide = rootEl.classList.contains("is-wide");
+      const isWide = width >= 480;
       rootEl.classList.toggle("is-narrow", width < 360);
-      rootEl.classList.toggle("is-wide", width >= 480);
-      if (wasWide !== rootEl.classList.contains("is-wide") && currentSnapshot()) {
+      rootEl.classList.toggle("is-wide", isWide);
+      tuiBtnEl.textContent = isWide ? "TUI 看板 (Alt+S)" : "TUI";
+      if (wasWide !== isWide && currentSnapshot()) {
         renderOverview();
       }
     }
@@ -2387,9 +3334,25 @@
     // 事件绑定
     // ------------------------------------------------------------------------
 
-    swarmSelectEl.addEventListener("change", () => {
-      state.manualSwarmId = swarmSelectEl.value || "";
-      startWatch();
+    switcherBtnEl.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (switcherBtnEl.disabled) return;
+      setSwitcherOpen(!state.switcherOpen);
+    });
+
+    cleanupStaleBtnEl.addEventListener("click", () => {
+      cleanupAllStale();
+    });
+
+    stopSwarmBtnEl.addEventListener("click", () => {
+      state.stopConfirmOpen = !state.stopConfirmOpen;
+      renderStopConfirmBar();
+    });
+
+    refreshBtnEl.addEventListener("click", () => {
+      refresh().then(() => {
+        notifyToast("已刷新蜂群状态", "info");
+      });
     });
 
     quotaBtnEl.addEventListener("click", () => {
@@ -2470,39 +3433,19 @@
     launchActivePaneBtn.addEventListener("click", () => launchSwarm("active-pane"));
 
     steerStatusBtn.addEventListener("click", () => {
-      sendPromptToPty(buildSteeringPrompt("status"), { toastLabel: "已向 coordinator 发送状态查询" });
+      sendPromptToPty(buildSteeringPrompt("status"), { toastLabel: "已发送状态查询" });
     });
-    steerModelBtn.addEventListener("click", () => {
-      state.modelSwitcherOpen = !state.modelSwitcherOpen;
-      renderModelSwitcher();
+    steerCleanupIdleBtn.addEventListener("click", () => {
+      sendPromptToPty(buildSteeringPrompt("cleanup-idle"), { toastLabel: "已发送清理空闲成员指令" });
     });
     steerUnblockBtn.addEventListener("click", () => {
       const snap = currentSnapshot();
       const firstAlert = snap?.alerts?.[0]?.member || "";
-      sendPromptToPty(buildSteeringPrompt("unblock", { member: firstAlert }), { toastLabel: "已发送催促解阻指令" });
-    });
-    steerFinishBtn.addEventListener("click", () => {
-      sendPromptToPty(buildSteeringPrompt("finish"), { toastLabel: "已发送汇总收尾指令" });
-    });
-
-    switchMemberSelect.addEventListener("change", () => {
-      state.modelSwitchMember = switchMemberSelect.value || "";
-    });
-    switchModelSelect.addEventListener("change", () => {
-      state.modelSwitchModel = switchModelSelect.value || "";
-    });
-    switchApplyBtn.addEventListener("click", () => {
-      const member = switchMemberSelect.value || state.modelSwitchMember || "coordinator";
-      const model = switchModelSelect.value || state.modelSwitchModel || "";
-      const prompt = buildSteeringPrompt("switch-model", { member, model });
-      if (sendPromptToPty(prompt, { toastLabel: `已请求切换 ${member} 模型至 ${model}` })) {
-        state.modelSwitcherOpen = false;
-        renderModelSwitcher();
+      if (firstAlert) {
+        dispatchMemberAction({ name: firstAlert }, "nudge");
+      } else {
+        sendPromptToPty(buildSteeringPrompt("unblock"), { toastLabel: "已发送催办指令" });
       }
-    });
-    switchCancelBtn.addEventListener("click", () => {
-      state.modelSwitcherOpen = false;
-      renderModelSwitcher();
     });
 
     const submitSteeringInput = () => {
@@ -2538,11 +3481,50 @@
       }
     });
     rootEl.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape" && state.transcript.open) {
+      if (ev.key !== "Escape") return;
+      if (state.transcript.open) {
         ev.preventDefault();
         closeTranscript();
+      } else if (state.switcherOpen) {
+        ev.preventDefault();
+        setSwitcherOpen(false);
+      } else if (state.memberMenuOpen) {
+        ev.preventDefault();
+        state.memberMenuOpen = "";
+        renderOverview();
+      } else if (state.memberModelPopover) {
+        ev.preventDefault();
+        state.memberModelPopover = "";
+        renderOverview();
+      } else if (state.stopConfirmOpen) {
+        ev.preventDefault();
+        state.stopConfirmOpen = false;
+        renderStopConfirmBar();
       }
     });
+
+    function hasAncestorClass(target, className) {
+      let cur = target || null;
+      while (cur) {
+        if (cur.classList && typeof cur.classList.contains === "function" && cur.classList.contains(className)) {
+          return true;
+        }
+        cur = cur.parentNode || null;
+      }
+      return false;
+    }
+
+    const handleDocClick = (ev) => {
+      if (state.disposed) return;
+      const target = ev?.target || null;
+      if (state.switcherOpen && !isNodeInside(switcherWrapEl, target)) {
+        setSwitcherOpen(false);
+      }
+      if (state.memberMenuOpen && !hasAncestorClass(target, "sw-member-more-wrap")) {
+        state.memberMenuOpen = "";
+        renderOverview();
+      }
+    };
 
     // ------------------------------------------------------------------------
     // 公开控制器 API
@@ -2556,6 +3538,11 @@
       state.mountedEl = containerEl;
       if (rootEl.parentNode !== containerEl) {
         containerEl.appendChild(rootEl);
+      }
+
+      if (!state.docClickListener && typeof doc.addEventListener === "function") {
+        state.docClickListener = handleDocClick;
+        doc.addEventListener("click", handleDocClick);
       }
 
       if (typeof ResizeObserver === "function" && !state.resizeObserver) {
@@ -2578,6 +3565,10 @@
     }
 
     function unmount() {
+      if (state.docClickListener && typeof doc.removeEventListener === "function") {
+        doc.removeEventListener("click", state.docClickListener);
+        state.docClickListener = null;
+      }
       if (state.resizeObserver) {
         state.resizeObserver.disconnect();
         state.resizeObserver = null;
@@ -2688,6 +3679,8 @@
       state.disposed = true;
       if (state.previewTimer) clearTimeout(state.previewTimer);
       if (state.highlightTimer) clearTimeout(state.highlightTimer);
+      clearPendingCleanup();
+      clearPendingKill();
       if (typeof state.unsubscribeUpdate === "function") {
         try {
           state.unsubscribeUpdate();
@@ -2728,6 +3721,10 @@
     TEAM_HINTS,
     computeTopologyLayout,
     buildSteeringPrompt,
+    describeCleanableReason,
+    getCleanableCount,
+    sortModelsForPicker,
+    pickFallbackModel,
     filterBoardMessages,
     formatQuotaSummary,
     extractSwarmSummary,

@@ -139,6 +139,10 @@ contextBridge.exposeInMainWorld("piDesktop", {
   terminalSwarmUnwatch: () => ipcRenderer.invoke("terminalSwarm:unwatch"),
   terminalSwarmBuildLaunchCommand: (payload) => ipcRenderer.invoke("terminalSwarm:buildLaunchCommand", payload || {}),
   terminalSwarmBuildResumeCommand: (payload) => ipcRenderer.invoke("terminalSwarm:buildResumeCommand", payload || {}),
+  terminalSwarmCleanupSwarm: (payload) => ipcRenderer.invoke("terminalSwarm:cleanupSwarm", payload || {}),
+  terminalSwarmCleanupStale: (payload) => ipcRenderer.invoke("terminalSwarm:cleanupStale", payload || {}),
+  terminalSwarmMemberAction: (payload) => ipcRenderer.invoke("terminalSwarm:memberAction", payload || {}),
+  terminalSwarmStopSwarm: (payload) => ipcRenderer.invoke("terminalSwarm:stopSwarm", payload || {}),
   onTerminalSwarmUpdate: (callback) => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on("terminalSwarm:update", listener);

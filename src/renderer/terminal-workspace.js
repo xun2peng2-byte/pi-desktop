@@ -4341,6 +4341,29 @@ window.TerminalWorkspace = (() => {
       },
       isDrawerVisible: () => visible && rightDrawerTab === "swarm",
       openDrawerTab: (tab) => openRightDrawer(tab),
+      focusTerminal: (terminalId) => {
+        const targetId = String(terminalId || "").trim();
+        if (!targetId) return false;
+        let targetPane = null;
+        for (const p of panes.values()) {
+          if (!p || p.disposed) continue;
+          if (p.sessionId === targetId || p.id === targetId) {
+            targetPane = p;
+            break;
+          }
+        }
+        if (!targetPane) return false;
+        const tab = tabs.find((t) => t.id === targetPane.tabId);
+        if (!tab) return false;
+        if (activeTabId !== tab.id) {
+          tab.activePaneId = targetPane.id;
+          activateTab(tab.id);
+        } else {
+          setActivePane(targetPane.id);
+          focusPane(targetPane);
+        }
+        return true;
+      },
       sendToActivePane: (text, options = {}) => sendTextToPane(activePane(), text, options),
       launchInNewTab: (command, options = {}) => launchCommandInNewTab(command, options),
       launchInActivePane: (command, slashCommand, options = {}) => launchCommandInActivePane(command, slashCommand, options),
