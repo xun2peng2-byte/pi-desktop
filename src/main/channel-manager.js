@@ -53,6 +53,7 @@ function createChannelManager(deps) {
     getRuntimeReady,
     smokeLog,
     onChannelEvent,
+    onUserMessageSent = null,
     dev,
     historyCacheDir,
     emptyProjectCwd,
@@ -300,6 +301,7 @@ function createChannelManager(deps) {
     sendToRenderer,
     smokeLog,
     onChannelEvent,
+    onUserMessageSent,
     onTurnSettled: (channel) => {
       if (!channel || channel.backend !== ANTIGRAVITY_PROVIDER_ID || !antigravityAcp) return;
       const liveSnap = extractLiveAntigravityChannelSnapshot(channel);

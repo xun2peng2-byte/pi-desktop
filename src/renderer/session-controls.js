@@ -612,11 +612,29 @@ UiMenu.bind(els.btnTopbarMore, els.topbarMoreMenu, {
   onOpen() {
     closeAllPopovers();
     const ready = sessionHasHistory();
+    const saved = !!(state.activeFile && !String(state.activeFile).startsWith("ephemeral-"));
+    const canToggle = saved && (ready || (state.activeMsgCount || 0) > 0 || state.sessions.some((s) => s.file === state.activeFile));
+    const pinned = !!(state.activeFile && state.pinned?.has(state.activeFile));
+    const archived = !!(state.activeFile && state.archived?.has(state.activeFile));
+    const pinBtn = document.getElementById("topbar-act-pin");
+    const pinLabel = document.getElementById("topbar-act-pin-label");
+    const pinHint = document.getElementById("topbar-act-pin-hint");
+    if (pinBtn) pinBtn.disabled = !canToggle;
+    if (pinLabel) pinLabel.textContent = pinned ? "取消置顶" : "置顶会话";
+    if (pinHint) pinHint.textContent = PiPlatform.shortcut("Ctrl+Alt+P");
+    const archiveBtn = document.getElementById("topbar-act-archive");
+    const archiveLabel = document.getElementById("topbar-act-archive-label");
+    const archiveHint = document.getElementById("topbar-act-archive-hint");
+    if (archiveBtn) archiveBtn.disabled = !canToggle;
+    if (archiveLabel) archiveLabel.textContent = archived ? "取消归档" : "归档会话";
+    if (archiveHint) archiveHint.textContent = PiPlatform.shortcut("Ctrl+Alt+A");
     els.topbarMoreMenu.querySelectorAll('[data-act="branches"], [data-act="html"], [data-act="markdown"]').forEach((item) => {
       item.disabled = !ready;
     });
   },
   onSelect(act) {
+    if (act === "pin") return typeof togglePinActiveSession === "function" && togglePinActiveSession();
+    if (act === "archive") return typeof archiveActiveSession === "function" && archiveActiveSession();
     if (act === "branches") return openSessionBranches();
     if (act === "html") return exportSessionHtml();
     if (act === "markdown") return exportSessionMarkdown();

@@ -190,6 +190,7 @@ window.LazyPanels = (() => {
               DbPanel: "db-panel",
               SshWorkspace: "ssh-panel",
               TerminalWorkspace: "terminal-workspace-panel",
+              EditorPanel: "editor-panel",
               UsagePanel: "usage-panel",
               ArtifactsPanel: "artifacts-panel",
             }[name] || "";
@@ -242,6 +243,9 @@ window.LazyPanels = (() => {
       isOpen() {
         return actual && actual.isOpen ? actual.isOpen() : requestedOpen;
       },
+      hasToken(token) {
+        return actual && typeof actual.hasToken === "function" ? actual.hasToken(token) : false;
+      },
       close(...args) {
         requestedOpen = false;
         active = false;
@@ -287,6 +291,7 @@ window.DbPanel = LazyPanels.create("DbPanel", [
 window.UsagePanel = LazyPanels.create("UsagePanel", ["styles-usage.css", "usage-panel.js"], "用量看板");
 window.SshWorkspace = LazyPanels.create("SshWorkspace", ["styles-ssh.css", "styles-ssh-workspace.css", "styles-ssh-monitor.css", "terminal-unicode.js", "terminal-xterm.js", "terminal-clipboard.js", "ssh-monitor.js", "ssh-suggest.js", "ssh-workspace.js"], "SSH 工作区");
 window.TerminalWorkspace = LazyPanels.create("TerminalWorkspace", ["styles-file-preview.css", "styles-terminal-workspace.css", "styles-terminal-swarm.css", "terminal-unicode.js", "terminal-xterm.js", "terminal-clipboard.js", "terminal-blocks.js", "terminal-file-preview.js", "terminal-swarm.js", "terminal-workspace.js"], "终端模式");
+window.EditorPanel = LazyPanels.create("EditorPanel", ["styles-file-preview.css", "styles-editor.css", "editor-panel.js"], "编辑器");
 window.ArtifactsPanel = LazyPanels.create("ArtifactsPanel", ["styles-artifact-viewer.css", "styles-artifacts.css", "artifact-viewer.js", "artifacts-panel.js"], "Artifacts");
 window.openProviderManager = LazyPanels.createAction("openProviderManager", "provider-manager.js", "供应商管理");
 window.openExtensionManager = LazyPanels.createAction("openExtensionManager", "extension-manager.js", "扩展管理");

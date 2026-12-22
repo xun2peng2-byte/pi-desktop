@@ -40,8 +40,15 @@ window.PlanMode = (() => {
     el.setAttribute("data-tip", active ? "计划模式：只调研、出方案，批准后再动手（Shift+Tab 退出）" : "计划模式：先出方案再动手（Shift+Tab）");
     document.getElementById("composer")?.classList.toggle("composer-plan-mode", active);
     if (els.input) {
-      els.input.dataset.placeholder = active ? PLAN_PLACEHOLDER : defaultPlaceholder;
-      els.input.setAttribute("aria-placeholder", els.input.dataset.placeholder);
+      if (active) {
+        els.input.dataset.placeholder = PLAN_PLACEHOLDER;
+        els.input.setAttribute("aria-placeholder", PLAN_PLACEHOLDER);
+      } else if (typeof updateSendButtonTip === "function") {
+        updateSendButtonTip();
+      } else {
+        els.input.dataset.placeholder = defaultPlaceholder;
+        els.input.setAttribute("aria-placeholder", els.input.dataset.placeholder);
+      }
     }
   }
 

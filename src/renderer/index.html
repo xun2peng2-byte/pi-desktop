@@ -35,24 +35,36 @@
       <div id="sidebar-scroll">
       <!-- 置顶会话：跨工作区，位于工作区之上 -->
       <div class="side-section pinned-section" id="pinned-section" hidden>
-        <div class="side-section-head"><span>置顶</span></div>
+        <div class="side-section-head">
+          <span class="side-section-title">置顶<span id="pinned-section-count" class="side-section-count"></span></span>
+          <button id="btn-unpin-all" class="side-section-clear" type="button" data-tip="取消全部置顶" aria-label="取消全部置顶" hidden>清空</button>
+        </div>
         <div id="pinned-list" class="pinned-list" role="listbox" aria-label="置顶会话"></div>
       </div>
 
       <div class="side-section projects-section" id="projects-section">
         <div class="side-section-head">
-          <span>工作区</span>
+          <span id="projects-section-title" class="side-section-title">工作区</span>
           <span class="head-actions">
             <button id="btn-sidebar-search" class="icon-btn" type="button" data-tip="搜索会话（Ctrl+Shift+F）" aria-label="搜索会话" aria-expanded="false" aria-controls="sidebar-search">
               <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.4"/><path d="M10.3 10.3l3.2 3.2"/></svg>
             </button>
-            <button id="btn-active-sessions" class="icon-btn" type="button" data-tip="只看运行中 / 待查看" aria-label="只看运行中和待查看会话">
+            <button id="btn-archived-sessions" class="icon-btn sidebar-archive-btn" type="button" data-tip="查看已归档会话" aria-label="查看已归档会话" aria-pressed="false">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.6" width="12" height="3" rx="1" stroke-linejoin="round"/><path d="M3.2 5.6v6.8a1.2 1.2 0 001.2 1.2h7.2a1.2 1.2 0 001.2-1.2V5.6" stroke-linejoin="round"/><path d="M6.4 8.8h3.2" stroke-linecap="round"/></svg>
+              <span id="archived-sessions-badge" class="sidebar-btn-badge" hidden>0</span>
+            </button>
+            <button id="btn-active-sessions" class="icon-btn" type="button" data-tip="显示与筛选选项" aria-label="显示与筛选选项" aria-haspopup="menu" aria-expanded="false" aria-controls="sidebar-options-menu">
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6"/><circle cx="10" cy="4.5" r="1.5"/><circle cx="6" cy="11.5" r="1.5"/></svg>
             </button>
             <button id="btn-add-project" class="icon-btn" type="button" data-tip="添加工作区（项目文件夹）" aria-label="添加工作区">
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8.4 13.2H3.6a1.1 1.1 0 01-1.1-1.1V4.4a1.1 1.1 0 011.1-1.1h2.5l1.4 1.5h4.9a1.1 1.1 0 011.1 1.1v2"/><path d="M12 9.6v4M10 11.6h4"/></svg>
             </button>
           </span>
+        </div>
+        <div id="sidebar-filter-banner" class="sidebar-filter-banner" role="status" hidden>
+          <span id="sidebar-filter-banner-icon" class="sidebar-filter-banner-icon" aria-hidden="true"></span>
+          <span id="sidebar-filter-banner-label" class="sidebar-filter-banner-label"></span>
+          <button id="btn-clear-sidebar-filter" class="sidebar-filter-banner-exit" type="button">返回全部</button>
         </div>
         <div id="sidebar-search" class="session-filter-wrap sidebar-search" hidden>
           <svg class="filter-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4"/><path d="M10.2 10.2L13.5 13.5"/></svg>
@@ -100,6 +112,10 @@
         <button class="sidebar-nav-item" type="button" data-nav-view="terminal" data-tip="终端模式（Warp 风格 · Ctrl+Shift+`）" aria-label="终端模式">
           <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.6" width="12" height="10.8" rx="2"/><path d="M4.5 6.2L6.8 8.2 4.5 10.2M8.2 10.2h3.3" stroke-linecap="round" stroke-linejoin="round"/><path d="M2 5.4h12" opacity=".45"/></svg>
           <span class="sidebar-label">终端模式</span>
+        </button>
+        <button id="btn-sidebar-editor" class="sidebar-nav-item" type="button" data-nav-view="editor" data-tip="编辑器（Ctrl+Shift+E）" aria-label="编辑器">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.4 4.5L2 8l3.4 3.5M10.6 4.5L14 8l-3.4 3.5M9.1 3.2L6.9 12.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span class="sidebar-label">编辑器</span>
         </button>
       </nav>
 
@@ -170,6 +186,10 @@
           </div>
         </div>
         <div class="topbar-right">
+          <button id="btn-editor" class="topbar-action" type="button" data-tip="在内置编辑器中打开当前项目（Ctrl+Shift+E）" aria-label="在内置编辑器中打开当前项目">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.4 4.5L2 8l3.4 3.5M10.6 4.5L14 8l-3.4 3.5M9.1 3.2L6.9 12.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span id="btn-editor-label">编辑器</span>
+          </button>
           <button id="btn-git" class="topbar-action" type="button" data-tip="当前项目 Git 分支与变更" aria-label="当前项目 Git 分支与变更">
             <svg viewBox="0 0 16 16"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2"/></svg>
             <span id="btn-git-label">Git</span>
@@ -179,6 +199,17 @@
               <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.6" cy="8" r="1.1" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1.1" fill="currentColor" stroke="none"/><circle cx="12.4" cy="8" r="1.1" fill="currentColor" stroke="none"/></svg>
             </button>
             <div id="topbar-more-menu" class="ui-menu topbar-more-menu hidden" role="menu" aria-label="更多操作">
+              <button id="topbar-act-pin" class="ui-menu-item" type="button" role="menuitem" data-act="pin">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.6 2.2l4.2 4.2-1.1 1.1-1.7-.4-2.3 2.3.4 1.7-1.1 1.1-4.2-4.2 1.1-1.1 1.7.4 2.3-2.3-.4-1.7z" stroke-linejoin="round"/><path d="M5.2 10.8L2.4 13.6" stroke-linecap="round"/></svg>
+                <span class="ui-menu-text" id="topbar-act-pin-label">置顶会话</span>
+                <span class="ui-menu-hint" id="topbar-act-pin-hint" aria-hidden="true"></span>
+              </button>
+              <button id="topbar-act-archive" class="ui-menu-item" type="button" role="menuitem" data-act="archive">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.6" width="12" height="3" rx="1" stroke-linejoin="round"/><path d="M3.2 5.6v6.8a1.2 1.2 0 001.2 1.2h7.2a1.2 1.2 0 001.2-1.2V5.6" stroke-linejoin="round"/><path d="M6.4 8.8h3.2" stroke-linecap="round"/></svg>
+                <span class="ui-menu-text" id="topbar-act-archive-label">归档会话</span>
+                <span class="ui-menu-hint" id="topbar-act-archive-hint" aria-hidden="true"></span>
+              </button>
+              <div class="ui-menu-sep" role="separator"></div>
               <button class="ui-menu-item" type="button" role="menuitem" data-act="branches">
                 <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.8" r="1.6"/><circle cx="4.5" cy="12.2" r="1.6"/><circle cx="11.5" cy="6.4" r="1.6"/><path d="M4.5 5.4v5.2M11.5 8c0 2.3-2.4 2.8-5.4 2.6"/></svg>
                 <span class="ui-menu-text">浏览会话分支<small>切换分支，不生成摘要</small></span>
@@ -208,6 +239,16 @@
           </button>
         </div>
       </header>
+      <div id="archived-session-bar" class="archived-session-bar" role="region" aria-label="已归档会话提示" hidden>
+        <span class="archived-bar-icon" aria-hidden="true">
+          <svg viewBox="0 0 16 16"><rect x="2" y="2.6" width="12" height="3" rx="1" stroke-linejoin="round"/><path d="M3.2 5.6v6.8a1.2 1.2 0 001.2 1.2h7.2a1.2 1.2 0 001.2-1.2V5.6" stroke-linejoin="round"/><path d="M6.4 8.8h3.2" stroke-linecap="round"/></svg>
+        </span>
+        <span class="archived-bar-text">此会话已归档 · 发送新消息将自动恢复</span>
+        <button id="btn-unarchive-active" class="btn archived-bar-btn" type="button">
+          <span>取消归档</span>
+          <kbd id="btn-unarchive-active-kbd" class="archived-bar-kbd"></kbd>
+        </button>
+      </div>
       <div id="worktree-bar" class="worktree-bar" role="region" aria-label="工作树" hidden></div>
       <div class="chat-scroll-region">
         <div id="chat" class="chat" role="log" aria-label="对话消息" aria-live="off" aria-relevant="additions"></div>
@@ -361,6 +402,9 @@
                   <button class="ui-menu-item" type="button" role="menuitem" data-act="copy">复制绝对路径</button>
                   <button class="ui-menu-item" type="button" role="menuitem" data-act="reveal">显示文件位置</button>
                   <button class="ui-menu-item" type="button" role="menuitem" data-act="open">用默认应用打开</button>
+                  <button class="ui-menu-item" type="button" role="menuitem" data-act="open-editor">在内置编辑器中打开</button>
+                  <button class="ui-menu-item" type="button" role="menuitem" data-act="open-winc">在 Winc 中打开</button>
+                  <button class="ui-menu-item" type="button" role="menuitem" data-act="diff-winc" hidden>在 Winc 中对比 HEAD</button>
                 </div>
               </div>
             </div>
@@ -382,6 +426,9 @@
 
       <!-- Warp 风格全屏终端管理器（多标签 / 分屏 / 命令块 / CodeMirror 输入区 / 工作流） -->
       <section id="terminal-workspace-panel" class="terminal-workspace-panel hidden"></section>
+
+      <!-- 内置代码编辑器面板（左项目文件树 + 右多标签 CodeMirror 6 编辑 / Git Diff / 预览） -->
+      <section id="editor-panel" class="editor-panel hidden"></section>
 
       <!-- Token 使用看板（标签页） -->
       <section id="usage-panel" class="usage-panel hidden"></section>
@@ -445,6 +492,33 @@
       <span>自定义外观</span>
       <svg class="theme-manage-arrow" viewBox="0 0 16 16"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
     </button>
+  </div>
+
+  <!-- 侧边栏显示与筛选选项弹层（挂在 body 下，避免被 #sidebar-scroll 裁切） -->
+  <div id="sidebar-options-menu" class="ui-menu sidebar-options-menu hidden" role="menu" aria-label="显示与筛选选项">
+    <div id="sidebar-auto-pin-tip" class="sidebar-option-tip" role="tooltip">发送消息时自动置顶会话。可随时取消置顶，保持置顶列表精简。</div>
+    <div class="sidebar-option-filter-block">
+      <span class="sidebar-option-filter-title">筛选</span>
+      <div class="ui-seg sidebar-filter-seg" role="group" aria-label="会话筛选">
+        <button id="sidebar-filter-all" type="button" data-sidebar-filter="all" aria-pressed="true">全部</button>
+        <button id="sidebar-filter-active" type="button" data-sidebar-filter="active" aria-pressed="false">进行中</button>
+        <button id="sidebar-filter-archived" type="button" data-sidebar-filter="archived" aria-pressed="false">已归档<span id="sidebar-archived-count" class="sidebar-seg-count" hidden>0</span></button>
+      </div>
+    </div>
+    <div id="sidebar-option-group-by-project" class="sidebar-option-row" role="menuitemcheckbox" aria-checked="true" tabindex="-1">
+      <span class="sidebar-option-label">按项目分组</span>
+      <span class="ui-switch sidebar-option-switch" aria-hidden="true"></span>
+    </div>
+    <div class="ui-menu-sep" role="separator"></div>
+    <div id="sidebar-option-auto-pin" class="sidebar-option-row" role="menuitemcheckbox" aria-checked="false" aria-describedby="sidebar-auto-pin-tip" tabindex="-1">
+      <span class="sidebar-option-label">
+        <span>自动置顶</span>
+        <button id="sidebar-auto-pin-info" class="sidebar-option-info" type="button" aria-label="自动置顶说明" aria-describedby="sidebar-auto-pin-tip">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><path d="M8 7.3v3.3"/><circle cx="8" cy="5.1" r=".65" fill="currentColor" stroke="none"/></svg>
+        </button>
+      </span>
+      <span class="ui-switch sidebar-option-switch" aria-hidden="true"></span>
+    </div>
   </div>
 
   <!-- 拖拽文件遮罩 -->
@@ -512,6 +586,7 @@
           </div>
           <div class="general-settings-row"><div><span>更多主题与背景</span><p>其他内置主题、导入的主题、强调色、背景图片和沉浸模式。</p></div><div class="general-settings-control"><button id="btn-theme" class="btn" type="button" data-general-panel="appearance" aria-label="主题与外观">自定义外观</button></div></div>
           <div class="general-settings-row"><div><span>完成提示音</span><p>智能体完成任务时播放提示音，开启时可试听。</p></div><div class="general-settings-control"><button id="btn-sound" class="btn general-settings-toggle" type="button" aria-label="完成提示音" aria-pressed="true">已开启</button></div></div>
+          <div class="general-settings-row"><div><span>发送消息时自动置顶会话</span><p>发送消息时自动将当前会话加入侧边栏置顶区；可按需取消置顶，让置顶列表保持精简。</p></div><div class="general-settings-control"><button id="btn-auto-pin" class="btn general-settings-toggle" type="button" aria-label="发送消息时自动置顶会话" aria-pressed="false">已关闭</button></div></div>
           <div class="general-settings-row"><div><span>工作步骤展示</span><p id="general-transcript-desc">选择对话里显示多少思考与工具调用细节，最终答复始终可见。</p></div><div class="general-settings-control" id="general-transcript-control"></div></div>
           <div class="general-settings-row"><div><span>工作步骤收起时机</span><p id="general-collapse-desc">选择何时自动收起已完成一轮的分析与执行过程。</p></div><div class="general-settings-control" id="general-collapse-control"></div></div>
           <div class="general-settings-row"><div><span>繁忙时的发送行为</span><p id="general-busy-enter-desc">智能体运行时 Enter 键和发送按钮的行为；Ctrl+Enter 使用另一种。插话仅 Pi 内核可用。</p></div><div class="general-settings-control" id="general-busy-enter-control"></div></div>

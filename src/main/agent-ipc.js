@@ -81,7 +81,7 @@ function assertForkSource(sourceFile, selector) {
   throw error;
 }
 
-async function forkUserMessage(channelManager, fs, shell, configStore, selector, workspaceCheckpoints) {
+async function forkUserMessage(channelManager, fs, shell, configStore, selector, workspaceCheckpoints, sendToRenderer) {
   const request = selector || {};
   const sourceChannel = channelManager.activeChannel();
   const sourceFile = sourceChannel && sourceChannel.sessionFile;
@@ -123,7 +123,17 @@ async function forkUserMessage(channelManager, fs, shell, configStore, selector,
   if (request.discardSource === true && result.sourceFile) {
     try {
       if (fs.existsSync(result.sourceFile)) await shell.trashItem(result.sourceFile);
-      configStore.setPinned(result.sourceFile, false);
+      const pinned = configStore.setPinned(result.sourceFile, false);
+      const archived = typeof configStore.setArchived === "function"
+        ? configStore.setArchived(result.sourceFile, false).archived
+        : undefined;
+      if (typeof sendToRenderer === "function") {
+        sendToRenderer("pi:event", {
+          type: "__pin_state__",
+          pinned,
+          ...(Array.isArray(archived) ? { archived } : {}),
+        });
+      }
       channelManager.historyStore.invalidate(result.sourceFile);
       sourceDiscarded = true;
     } catch (error) {
@@ -133,7 +143,7 @@ async function forkUserMessage(channelManager, fs, shell, configStore, selector,
   return { ok: true, ...result, warning, sourceDiscarded, workspaceRestored: !!restoredToken };
 }
 
-function registerForkIpc({ ipcMain, channelManager, fs, shell, configStore, workspaceCheckpoints }) {
+function registerForkIpc({ ipcMain, channelManager, fs, shell, configStore, workspaceCheckpoints, sendToRenderer }) {
   ipcMain.handle("pi:workspaceRollbackPreview", async (_event, selector) => {
     try {
       const channel = channelManager.activeChannel();
@@ -147,7 +157,7 @@ function registerForkIpc({ ipcMain, channelManager, fs, shell, configStore, work
   });
   ipcMain.handle("pi:forkUserMessage", async (_event, selector) => {
     try {
-      return await forkUserMessage(channelManager, fs, shell, configStore, selector, workspaceCheckpoints);
+      return await forkUserMessage(channelManager, fs, shell, configStore, selector, workspaceCheckpoints, sendToRenderer);
     } catch (error) {
       return errorResult(error);
     }
@@ -278,12 +288,14 @@ async function readSubagent(channelManager, listSessions, file, toolCallId) {
 }
 
 function registerSessionIpc(deps) {
-  const { ipcMain, listSessions, searchSessionContents, getPinned } = deps;
+  const { ipcMain, listSessions, searchSessionContents, getPinned, configStore } = deps;
+  const getAutoPin = () => !!(configStore && typeof configStore.getAutoPin === "function" && configStore.getAutoPin());
+  const getArchived = () => (configStore && typeof configStore.getArchived === "function" ? configStore.getArchived() : []);
   ipcMain.handle("sessions:list", async () => {
     try {
-      return { ok: true, sessions: await listSessions(), pinned: getPinned() };
+      return { ok: true, sessions: await listSessions(), pinned: getPinned(), archived: getArchived(), autoPin: getAutoPin() };
     } catch (error) {
-      return { ok: false, error: errorText(error), sessions: [], pinned: [] };
+      return { ok: false, error: errorText(error), sessions: [], pinned: [], archived: getArchived(), autoPin: getAutoPin() };
     }
   });
   // 多窗口分别取消过期搜索，不能让一个窗口的输入打断另一个窗口。
@@ -373,8 +385,31 @@ function registerSessionArchiveIpc(deps) {
 }
 
 function registerSessionDeletionIpc(deps) {
-  const { ipcMain, configStore, getSessionsRoot, listSessions } = deps;
-  ipcMain.handle("sessions:setPinned", (_event, file, pinned) => configStore.setPinned(file, pinned));
+  const { ipcMain, configStore, getSessionsRoot, listSessions, sendToRenderer } = deps;
+  ipcMain.handle("sessions:setPinned", (_event, file, pinned) => {
+    const list = configStore.setPinned(file, pinned);
+    const archived = typeof configStore.getArchived === "function" ? configStore.getArchived() : undefined;
+    if (typeof sendToRenderer === "function") {
+      sendToRenderer("pi:event", {
+        type: "__pin_state__",
+        pinned: list,
+        ...(Array.isArray(archived) ? { archived } : {}),
+      });
+    }
+    return list;
+  });
+  ipcMain.handle("sessions:setArchived", (_event, file, archived) => {
+    const result = configStore.setArchived(file, archived === true);
+    if (typeof sendToRenderer === "function") {
+      sendToRenderer("pi:event", { type: "__pin_state__", pinned: result.pinned, archived: result.archived });
+    }
+    return result;
+  });
+  ipcMain.handle("sessions:setAutoPin", (_event, enabled) => {
+    const autoPin = configStore.setAutoPin(enabled === true);
+    if (typeof sendToRenderer === "function") sendToRenderer("pi:event", { type: "__pin_state__", autoPin });
+    return autoPin;
+  });
   ipcMain.handle("sessions:delete", (_event, file) => deleteSession(deps, file));
   ipcMain.handle("sessions:deleteIfEmpty", (_event, file, allowActive) => deleteSession(deps, file, { onlyEmpty: true, allowActive: allowActive === true }));
   ipcMain.handle("sessions:clear", async () => {

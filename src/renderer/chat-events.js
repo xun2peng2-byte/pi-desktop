@@ -684,6 +684,12 @@ function handleEvent(raw) {
   // 响应与事件两条路径共用本函数，重复到达只提示一次。
   if (event.type === "__restart_recovery__") { applyRestartRecovery(event); return; }
 
+  // 置顶列表与自动置顶开关跨窗口同步（主窗口、小窗、手机远程发消息共享同一份状态）。
+  if (event.type === "__pin_state__") {
+    if (typeof applyPinStateUpdate === "function") applyPinStateUpdate(event);
+    return;
+  }
+
   // 用量是全局看板数据，后台会话的 usage 更新也必须穿透当前会话过滤。
   if (event.type === "__usage_updated__") {
     if (event.reason === "antigravity_acp_usage" && event.antigravityUsage) {

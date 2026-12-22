@@ -104,6 +104,7 @@ window.TerminalFilePreview = (() => {
   }
 
   function editorLanguage(E, tab) {
+    if (typeof E.languageFor === "function") return E.languageFor(tab);
     const ext = tab.ext;
     if (["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx"].includes(ext)) {
       return E.languages.javascript({ jsx: ext.endsWith("x"), typescript: ext.startsWith("ts") || ext === "mts" || ext === "cts" });
@@ -167,7 +168,11 @@ window.TerminalFilePreview = (() => {
     const activeTab = () => tabs.find((tab) => tab.token === activeToken) || null;
 
     function themeExtension() {
-      return isDarkTheme() ? [window.PiEditor.oneDark] : [];
+      const E = window.PiEditor;
+      if (!E) return [];
+      const dark = isDarkTheme();
+      if (typeof E.themeFor === "function") return E.themeFor(dark);
+      return dark ? (E.oneDark ? [E.oneDark] : []) : (E.oneLight ? [E.oneLight] : []);
     }
 
     function fromResult(result) {
@@ -265,6 +270,7 @@ window.TerminalFilePreview = (() => {
         theme: new E.Compartment(),
         themeA: new E.Compartment(),
         wrap: new E.Compartment(),
+        wrapA: new E.Compartment(),
         diff: new E.Compartment(),
       };
       if (tab.base == null || diffLayout === "unified") {
@@ -280,7 +286,10 @@ window.TerminalFilePreview = (() => {
           doc: tab.base.replace(/\r\n?/g, "\n"),
           extensions: [
             tab.compartments.themeA.of(themeExtension()),
+            tab.compartments.wrapA.of(tab.wrap ? E.EditorView.lineWrapping : []),
             E.lineNumbers(),
+            E.syntaxHighlighting(E.defaultHighlightStyle, { fallback: true }),
+            editorLanguage(E, tab),
             E.EditorState.readOnly.of(true),
             E.EditorView.editable.of(false),
           ],
@@ -799,7 +808,11 @@ window.TerminalFilePreview = (() => {
         if (act === "wrap") {
           tab.wrap = !tab.wrap;
           if (tab.view && window.PiEditor) {
-            tab.view.dispatch({ effects: tab.compartments.wrap.reconfigure(tab.wrap ? window.PiEditor.EditorView.lineWrapping : []) });
+            const wrapExt = tab.wrap ? window.PiEditor.EditorView.lineWrapping : [];
+            tab.view.dispatch({ effects: tab.compartments.wrap.reconfigure(wrapExt) });
+            if (tab.merge && tab.compartments.wrapA) {
+              tab.merge.a.dispatch({ effects: tab.compartments.wrapA.reconfigure(wrapExt) });
+            }
           }
           return renderHead();
         }

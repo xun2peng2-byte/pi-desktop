@@ -1356,7 +1356,7 @@ function isEditableOrIsolatedPasteTarget(node) {
   const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
   if (!el || el === els.input || els.input.contains(el)) return false;
   if (el.closest("input, textarea, select, [contenteditable='true'], [contenteditable=''], .xterm, .cm-editor")) return true;
-  if (el.closest("#terminal-panel, #terminal-workspace-panel, #terminal-workspace, #ssh-panel, #ssh-workspace, #db-panel, #git-panel, #artifacts-panel, .modal-overlay")) return true;
+  if (el.closest("#terminal-panel, #terminal-workspace-panel, #terminal-workspace, #editor-panel, #ssh-panel, #ssh-workspace, #db-panel, #git-panel, #artifacts-panel, .modal-overlay")) return true;
   return false;
 }
 
@@ -2130,6 +2130,7 @@ async function sendCurrentInput({ complementary = false } = {}) {
       qs.items.push(item);
       qs.paused = false;
       renderQueueChips();
+      if (typeof ensureSessionAutoPinned === "function") ensureSessionAutoPinned(state.activeFile);
       toast(steerAvailable() ? "已加入队列，当前回复完成后自动发送（Ctrl+Enter 插话）" : "已加入队列，当前回复完成后自动发送", "info", 2600);
       return true;
     }
@@ -2164,6 +2165,7 @@ async function sendTextPrompt(text) {
     qs.items.push(item);
     qs.paused = false;
     renderQueueChips();
+    if (typeof ensureSessionAutoPinned === "function") ensureSessionAutoPinned(state.activeFile);
     toast("已加入队列，当前回复完成后自动发送", "info", 2600);
     return true;
   }

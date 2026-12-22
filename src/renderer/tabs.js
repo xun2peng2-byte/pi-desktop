@@ -12,6 +12,7 @@ window.WorkspaceTabs = (() => {
 
   const STORAGE_KEY = "piDesktop.workspaceTabs";
   const GIT_LAST_KEY = "piDesktop.gitLastCwd"; // Git 视图上次管理的仓库：从导航进 Git 时直接回到它
+  const EDITOR_LAST_KEY = "piDesktop.editorLastCwd"; // 编辑器视图上次打开的项目
   const POPOUT_REQ_KEY = "piDesktop.popoutRequest"; // 主窗口写入视图快照 → 小窗启动时认领（localStorage 跨窗口共享）
   const POPOUT_NONCE_RE = /^#popout=(.+)$/;
   const IS_POPOUT = POPOUT_NONCE_RE.test(location.hash || ""); // 小窗模式：单视图 + 独立存储，不与主窗口布局互踩
@@ -26,6 +27,7 @@ window.WorkspaceTabs = (() => {
   const $ = (id) => document.getElementById(id);
   const sessionId = (file) => `session:${file}`;
   const gitTabId = (cwd) => `git:${cwd || ""}`;
+  const editorTabId = (cwd) => `editor:${cwd || ""}`;
   const ARTIFACTS_GALLERY_ID = "artifacts:gallery";
   const USAGE_ID = "usage:dashboard";
   const SSH_ID = "ssh:workspace";
@@ -101,6 +103,8 @@ window.WorkspaceTabs = (() => {
       window.SshWorkspace.clearContext();
     } else if (prevKind === "terminal" && nextKind !== "terminal" && window.TerminalWorkspace) {
       window.TerminalWorkspace.clearContext();
+    } else if (prevKind === "editor" && nextKind !== "editor" && window.EditorPanel) {
+      window.EditorPanel.clearContext();
     } else if (isArtifactKind(prevKind) && !isArtifactKind(nextKind) && window.ArtifactsPanel) {
       window.ArtifactsPanel.clearContext();
     } else if (prevKind === "subagent" && nextKind !== "subagent" && window.SubagentPanel) {
@@ -123,6 +127,7 @@ window.WorkspaceTabs = (() => {
     $("usage-panel").classList.toggle("hidden", kind !== "usage");
     $("ssh-panel").classList.toggle("hidden", kind !== "ssh");
     $("terminal-workspace-panel")?.classList.toggle("hidden", kind !== "terminal");
+    $("editor-panel")?.classList.toggle("hidden", kind !== "editor");
     $("subagent-panel").classList.toggle("hidden", kind !== "subagent");
     $("artifacts-panel").classList.toggle("hidden", !isArtifactKind(kind));
     $("workspace-empty").classList.toggle("hidden", kind !== "empty");
@@ -133,6 +138,7 @@ window.WorkspaceTabs = (() => {
     else if (kind === "usage") window.UsagePanel && window.UsagePanel.openContext(tab && tab.id);
     else if (kind === "ssh") openSshPanel(tab);
     else if (kind === "terminal") openTerminalPanel(tab);
+    else if (kind === "editor") openEditorPanel(tab);
     else if (kind === "subagent") window.SubagentPanel && window.SubagentPanel.openContext(tab);
     else if (isArtifactKind(kind)) window.ArtifactsPanel && window.ArtifactsPanel.openContext(tab);
   }
@@ -159,6 +165,13 @@ window.WorkspaceTabs = (() => {
     const opts = tab && tab.terminalOptions ? tab.terminalOptions : {};
     if (tab) delete tab.terminalOptions;
     window.TerminalWorkspace.openContext(opts);
+  }
+
+  function openEditorPanel(tab) {
+    if (!window.EditorPanel) return;
+    const opts = tab && tab.editorOptions ? tab.editorOptions : {};
+    if (tab) delete tab.editorOptions;
+    window.EditorPanel.openContext({ cwd: tab ? tab.cwd : null, ...opts });
   }
 
   function openDbPanel(tab) {
@@ -254,6 +267,7 @@ window.WorkspaceTabs = (() => {
     if (tab.kind === "usage" && window.UsagePanel) window.UsagePanel.closeContext(tab.id);
     if (tab.kind === "ssh" && window.SshWorkspace) window.SshWorkspace.closeContext(tab.id);
     if (tab.kind === "terminal" && window.TerminalWorkspace) window.TerminalWorkspace.closeContext(tab.id);
+    if (tab.kind === "editor" && window.EditorPanel) window.EditorPanel.closeContext(tab.cwd || null);
     if (tab.kind === "subagent" && window.SubagentPanel) window.SubagentPanel.closeContext(tab.id);
     if (isArtifactKind(tab.kind) && window.ArtifactsPanel) window.ArtifactsPanel.closeContext(tab.id);
   }
@@ -274,6 +288,7 @@ window.WorkspaceTabs = (() => {
     if (kind === "usage") return newUsageTab();
     if (kind === "ssh") return openSsh();
     if (kind === "terminal") return openTerminal();
+    if (kind === "editor") return openEditorTab(defaultEditorCwd());
     if (kind === "artifacts") return showArtifacts();
   }
 
@@ -324,6 +339,70 @@ window.WorkspaceTabs = (() => {
       return closeTab(activeId);
     }
     openGitTab(cwd);
+  }
+
+  /** 内置编辑器视图全局唯一：支持按项目切换并携带目标文件/行号直跳。 */
+  function openEditorTab(cwdOrOptions, extraOptions = {}) {
+    const opts = cwdOrOptions && typeof cwdOrOptions === "object"
+      ? cwdOrOptions
+      : { cwd: cwdOrOptions, ...(extraOptions || {}) };
+    const cwd = opts.cwd !== undefined ? (opts.cwd || null) : defaultEditorCwd();
+    let tab = tabs.find((t) => t.kind === "editor");
+    if (!tab) {
+      tab = { id: editorTabId(cwd), kind: "editor", cwd };
+      tabs.push(tab);
+    } else if (tab.cwd !== cwd) {
+      tab.cwd = cwd;
+      tab.id = editorTabId(cwd);
+    }
+    if (opts.path || opts.line || opts.column) {
+      tab.editorOptions = {
+        path: opts.path || null,
+        line: opts.line || null,
+        column: opts.column || null,
+      };
+    }
+    if (cwd) {
+      try {
+        localStorage.setItem(EDITOR_LAST_KEY, cwd);
+      } catch {
+        // 本地存储不可用时忽略
+      }
+    }
+    if (activeId === tab.id && document.body.dataset.view === "editor") {
+      openEditorPanel(tab);
+      render();
+      persist();
+      return;
+    }
+    activate(tab.id);
+  }
+
+  function defaultEditorCwd() {
+    const { state } = ctx;
+    const isEmpty = isEmptyProjectCwd(state.cwd);
+    if (state.cwd && !isEmpty) return state.cwd;
+    const known = (cwd) => !!cwd && (state.projects.includes(cwd) || cwd === state.cwd);
+    const entry = tabs.find((t) => t.kind === "editor");
+    if (entry && known(entry.cwd)) return entry.cwd;
+    let last = null;
+    try {
+      last = localStorage.getItem(EDITOR_LAST_KEY);
+    } catch {
+      // 本地存储不可用时回退到默认项目
+    }
+    if (known(last)) return last;
+    return state.projects[0] || state.cwd || null;
+  }
+
+  function toggleCurrentProjectEditor() {
+    const cwd = defaultEditorCwd();
+    const entry = tabs.find((t) => t.kind === "editor");
+    if (isActive("editor") && entry && entry.cwd === cwd) {
+      if (activateCurrentSession()) return;
+      return closeTab(activeId);
+    }
+    openEditorTab(cwd);
   }
 
   /** 数据库视图：中栏只有一个，内部的控制台 / 表页由数据库面板自己分页 */
@@ -594,6 +673,14 @@ window.WorkspaceTabs = (() => {
         tab = byId(SSH_ID) || { id: SSH_ID, kind: "ssh" };
       } else if (st.kind === "terminal") {
         tab = byId(TERMINAL_ID) || { id: TERMINAL_ID, kind: "terminal" };
+      } else if (st.kind === "editor") {
+        const kept = merged.find((t) => t.kind === "editor");
+        if (kept) {
+          if (st.id) idMap.set(st.id, kept.id);
+          continue;
+        }
+        const cwd = st.cwd || null;
+        tab = tabs.find((t) => t.kind === "editor") || { id: editorTabId(cwd), kind: "editor", cwd };
       } else if (st.kind === "subagent") {
         if (!st.id || !st.toolCallId || !st.file || (!known.has(st.file) && st.file !== ctx.state.activeFile)) continue;
         tab = byId(st.id) || { id: st.id, kind: "subagent", file: st.file, toolCallId: st.toolCallId, label: st.label || "子代理" };
@@ -684,7 +771,7 @@ window.WorkspaceTabs = (() => {
     const t = byId(id);
     if (!t) return;
     if (t.kind === "session") return detachSession(t.file, point);
-    if (t.kind !== "git" && t.kind !== "db" && t.kind !== "usage" && !isArtifactKind(t.kind)) {
+    if (t.kind !== "git" && t.kind !== "db" && t.kind !== "editor" && t.kind !== "usage" && !isArtifactKind(t.kind)) {
       ctx.toast("该视图暂不支持拆分到小窗", "warning");
       return;
     }
@@ -725,6 +812,10 @@ window.WorkspaceTabs = (() => {
       tab = { id: gitTabId(cwd), kind: "git", cwd };
     } else if (snap.kind === "db") tab = { id: `db:${++dbTabSeq}`, kind: "db" };
     else if (snap.kind === "terminal") tab = { id: TERMINAL_ID, kind: "terminal" };
+    else if (snap.kind === "editor") {
+      const cwd = snap.cwd || ctx.state.cwd || null;
+      tab = { id: editorTabId(cwd), kind: "editor", cwd };
+    }
     else if (snap.kind === "usage") tab = { id: USAGE_ID, kind: "usage" };
     else if (snap.kind === "artifacts") tab = { id: ARTIFACTS_GALLERY_ID, kind: "artifacts" };
     else if (snap.kind === "artifact" && snap.artifactId) {
@@ -742,10 +833,67 @@ window.WorkspaceTabs = (() => {
   // 事件
   // ---------------------------------------------------------------------------
 
+  function openCurrentInEditor(options) {
+    if (options && typeof options === "object" && !(typeof Event !== "undefined" && options instanceof Event)) {
+      return openEditorTab(options);
+    }
+    return openEditorTab(defaultEditorCwd());
+  }
+
+  async function openExternalWinc(options = {}) {
+    if (!ctx?.api?.wincOpen) return false;
+    const rawPath = typeof options.path === "string" ? options.path.trim() : "";
+    const fallbackCwd = typeof ctx.state?.cwd === "string" ? ctx.state.cwd.trim() : "";
+    const targetPath = rawPath || fallbackCwd;
+    const payload = targetPath
+      ? {
+        path: targetPath,
+        ...(options.line ? { line: options.line } : {}),
+        ...(options.column ? { column: options.column } : {}),
+      }
+      : {};
+    const invoke = () => (options.diff && targetPath
+      ? ctx.api.wincDiff({ path: targetPath, token: options.token })
+      : ctx.api.wincOpen(payload));
+    try {
+      let res = await invoke();
+      if (res && res.notInstalled && ctx.api.wincChoose) {
+        const shouldPick = ctx.confirmDialog
+          ? await ctx.confirmDialog({
+            title: "未检测到 Winc",
+            message: "未在系统默认位置或 PATH 中找到 Winc。如果你已下载便携版，可直接选择本地 Winc 应用/可执行文件；否则请先从 winc.si/downloads 安装。",
+            okText: "选择本地 Winc",
+            cancelText: "取消",
+          })
+          : false;
+        if (!shouldPick) {
+          ctx.toast?.("可前往 winc.si/downloads 下载安装 Winc", "info");
+          return false;
+        }
+        const chosen = await ctx.api.wincChoose();
+        if (chosen && chosen.cancelled) return false;
+        if (!chosen || !chosen.ok) {
+          ctx.toast?.((chosen && chosen.error) || "选择 Winc 失败", "error");
+          return false;
+        }
+        res = await invoke();
+      }
+      if (!res || !res.ok) {
+        ctx.toast?.((res && res.error) || "打开 Winc 失败", "error");
+        return false;
+      }
+      return true;
+    } catch (error) {
+      ctx.toast?.((error && error.message) || "打开 Winc 失败", "error");
+      return false;
+    }
+  }
+
   function bindEvents() {
     $("we-new-session").addEventListener("click", () => ctx.newSession());
     bindWorkspaceEmptyRecent();
     $("btn-git").addEventListener("click", toggleCurrentProjectGit);
+    $("btn-editor")?.addEventListener("click", toggleCurrentProjectEditor);
     // 左栏导航：data-nav-view 声明目标面板，再点一次回到会话
     document.addEventListener("click", (e) => {
       const item = e.target.closest("[data-nav-view]");
@@ -759,12 +907,18 @@ window.WorkspaceTabs = (() => {
       desc: "数据库面板",
       run: () => togglePanel("db"),
     });
+    Shortcuts.register({
+      keys: "Ctrl+Shift+E",
+      group: "会话与导航",
+      desc: "内置编辑器",
+      run: () => togglePanel("editor"),
+    });
   }
 
   /** 工作区全局按键：Esc 从全局面板回到会话 */
   function onKeydown(e) {
-    // Esc 从全局面板回到会话（面板内的弹层、编辑器先消费 Esc）。SSH 与终端工作区例外：Esc 属于终端里的程序。
-    if (e.key === "Escape" && !e.defaultPrevented && !["session", "empty", "ssh", "terminal"].includes(activeKind())) {
+    // Esc 从全局面板回到会话（面板内的弹层、编辑器先消费 Esc）。SSH、终端与内置编辑器例外：Esc 属于面板内交互。
+    if (e.key === "Escape" && !e.defaultPrevented && !["session", "empty", "ssh", "terminal", "editor"].includes(activeKind())) {
       if (document.querySelector(".modal-overlay:not(.hidden), .picker-popover:not(.hidden)")) return;
       if (e.target && e.target.closest && e.target.closest("input, textarea, [contenteditable='true'], .cm-editor")) return;
       activateCurrentSession();
@@ -810,7 +964,9 @@ window.WorkspaceTabs = (() => {
 
   return {
     init, openSession, openPendingSession, cancelPendingSession, activateCurrentSession, togglePanel, showPanel, closeTab, closeSessionTab,
-    isActive, activeKind, isDone, sync, render, markDone, restore, openGitTab, newDbTab, newUsageTab, openSsh, openTerminal, openSubagentTab,
+    isActive, activeKind, isDone, sync, render, markDone, restore, openGitTab, openEditorTab, newDbTab, newUsageTab, openSsh, openTerminal, openSubagentTab,
+    openEditor: openCurrentInEditor,
+    openExternalWinc,
     showArtifacts, openArtifactTab, setArtifactTabTitle, closeArtifactTab,
     detachTab, detachSession, claimPopout,
   };

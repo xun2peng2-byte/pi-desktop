@@ -57,6 +57,7 @@ const els = {
   btnRemoteControl: $("btn-remote-control"),
   usagePanel: $("usage-panel"),
   btnSound: $("btn-sound"),
+  btnAutoPin: $("btn-auto-pin"),
   btnNotifications: $("btn-notifications"),
   notifBadge: $("notif-badge"),
   btnTopbarMore: $("btn-topbar-more"),
@@ -75,14 +76,34 @@ const els = {
   sessionManagerModal: $("session-manager-modal"),
   sessionName: $("session-name"),
   pinnedSection: $("pinned-section"),
+  pinnedSectionCount: $("pinned-section-count"),
+  btnUnpinAll: $("btn-unpin-all"),
   pinnedList: $("pinned-list"),
+  projectsSectionTitle: $("projects-section-title"),
   projectList: $("project-list"),
   btnAddProject: $("btn-add-project"),
   sessionList: $("session-list"),
   sessionFilter: $("session-filter"),
   sidebarSearch: $("sidebar-search"),
   btnSidebarSearch: $("btn-sidebar-search"),
+  btnArchivedSessions: $("btn-archived-sessions"),
+  archivedSessionsBadge: $("archived-sessions-badge"),
   btnActiveSessions: $("btn-active-sessions"),
+  sidebarFilterBanner: $("sidebar-filter-banner"),
+  sidebarFilterBannerIcon: $("sidebar-filter-banner-icon"),
+  sidebarFilterBannerLabel: $("sidebar-filter-banner-label"),
+  btnClearSidebarFilter: $("btn-clear-sidebar-filter"),
+  sidebarOptionsMenu: $("sidebar-options-menu"),
+  sidebarFilterAll: $("sidebar-filter-all"),
+  sidebarFilterActive: $("sidebar-filter-active"),
+  sidebarFilterArchived: $("sidebar-filter-archived"),
+  sidebarArchivedCount: $("sidebar-archived-count"),
+  sidebarOptionGroupByProject: $("sidebar-option-group-by-project"),
+  sidebarOptionAutoPin: $("sidebar-option-auto-pin"),
+  sidebarAutoPinInfo: $("sidebar-auto-pin-info"),
+  archivedSessionBar: $("archived-session-bar"),
+  btnUnarchiveActive: $("btn-unarchive-active"),
+  btnUnarchiveActiveKbd: $("btn-unarchive-active-kbd"),
   btnNewSession: $("btn-new-session"),
   btnNewChat: $("btn-new-chat"),
   unscopedGroup: $("unscoped-group"),
@@ -178,6 +199,8 @@ const state = {
   commands: [],
   sessions: [],
   pinned: new Set(), // 置顶会话文件
+  archived: new Set(), // 已归档会话文件
+  autoPin: false, // 发送消息时自动置顶会话
   projectFilter: "",
   runningSessions: new Map(), // 正在运行的会话：file -> cwd
   runDetails: new Map(), // 各会话运行阶段：file -> { cwd, phase, startedAt }
@@ -188,6 +211,8 @@ const state = {
   backgroundTasks: [], // 当前会话中尚未结束的异步测试（不随 agent_settled 清除）
   sessionFilter: "",
   sessionActiveOnly: false, // 只看运行中 / 待查看
+  sessionArchivedOnly: false, // 只看已归档会话
+  sidebarGroupByProject: true, // 是否按工作区分组显示会话
   projectsCollapsed: false, // 项目栏折叠
   sidebarCollapsed: false, // 侧边栏折叠状态
   blocks: [], // 聊天块（按展示顺序）

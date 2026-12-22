@@ -610,6 +610,7 @@ if (!PiPlatform.isMac) {
     { el: document.querySelector(".session-inspector-head") },
     { el: document.getElementById("artifact-dock"), scope: ".av-bar" },
     { el: document.getElementById("terminal-workspace-panel"), scope: ".tw-topbar" },
+    { el: document.getElementById("editor-panel"), scope: ".ui-panel-head" },
   ];
   for (const { el, scope } of dragRegions) {
     el?.addEventListener("dblclick", (event) => {

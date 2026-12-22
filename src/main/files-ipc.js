@@ -6,14 +6,16 @@ const { fileURLToPath } = require("node:url");
 const { createWorkspaceEntrySearch } = require("./workspace-files");
 const { webUrl } = require("./ipc-security");
 const { registerFilePreviewIpc } = require("./file-preview");
+const { registerWincIpc } = require("./winc-ipc");
 const { errorText } = require("./error-text");
 
 function registerFileIpc(deps) {
   const {
     ipcMain, shell, path, resolveChatFile, clipboard, fs, dialog, BrowserWindow,
-    getWindow, getCurrentCwd, fileAccess, spawn, platform = process.platform,
+    getWindow, getCurrentCwd, getProjects = () => [], fileAccess, spawn, platform = process.platform,
     openDefaultPath = (target) => shell.openPath(target), mapAgentPath = (value) => value,
     git, searchWorkspaceEntries = createWorkspaceEntrySearch({ fs, path, git }), filePreview,
+    getWincCommand = null, chooseWincCommand = null, launchProjectOpener = null,
     readWindowsClipboardFiles: customReadWindowsClipboardFiles,
     writeWindowsClipboardFiles: customWriteWindowsClipboardFiles,
     readMacClipboardFiles: customReadMacClipboardFiles,
@@ -23,6 +25,76 @@ function registerFileIpc(deps) {
     const resolved = path.resolve(String(value || ""));
     return platform === "win32" ? resolved.toLowerCase() : resolved;
   };
+
+  const isInsideDir = (candidate, dir) => {
+    const normTarget = canonicalPath(candidate);
+    const normDir = canonicalPath(dir);
+    return normTarget === normDir || normTarget.startsWith(normDir.endsWith(path.sep) ? normDir : normDir + path.sep);
+  };
+
+  const isAuthorizedWorkspaceRoot = (dir) => {
+    if (typeof dir !== "string" || !dir.trim()) return false;
+    const target = canonicalPath(dir);
+    const current = typeof getCurrentCwd === "function" ? getCurrentCwd() : "";
+    const projects = typeof getProjects === "function" ? (getProjects() || []) : [];
+    const allowed = [current, ...projects].filter((item) => typeof item === "string" && item.trim());
+    return allowed.some((rootDir) => canonicalPath(rootDir) === target);
+  };
+
+  async function resolveAuthorizedRoot(rawRoot) {
+    if (!isAuthorizedWorkspaceRoot(rawRoot)) {
+      return { error: "仅允许操作当前工作区或已添加项目目录内的文件" };
+    }
+    const root = path.resolve(String(rawRoot));
+    let stat;
+    try {
+      stat = await fs.promises.stat(root);
+    } catch {
+      return { error: "工作区目录不存在" };
+    }
+    if (!stat.isDirectory()) return { error: "工作区路径不是目录" };
+    let realRoot = root;
+    if (typeof fs.promises.realpath === "function") {
+      try {
+        realRoot = await fs.promises.realpath(root);
+      } catch {
+        realRoot = root;
+      }
+    }
+    return { root, realRoot };
+  }
+
+  async function assertRealAncestorInside(targetPath, realRoot) {
+    if (typeof fs.promises.realpath !== "function") return true;
+    let cursor = path.dirname(targetPath);
+    while (true) {
+      try {
+        const realAncestor = await fs.promises.realpath(cursor);
+        return isInsideDir(realAncestor, realRoot);
+      } catch (error) {
+        if (!error || (error.code !== "ENOENT" && error.code !== "ENOTDIR")) return false;
+        const parent = path.dirname(cursor);
+        if (parent === cursor) return false;
+        cursor = parent;
+      }
+    }
+  }
+
+  function validateRelativeEntryName(rawName, { allowNested = true } = {}) {
+    const trimmed = String(rawName || "").trim();
+    if (!trimmed) return { error: "名称不能为空" };
+    if (/[\x00-\x1f\x7f]/.test(trimmed)) return { error: "名称包含非法控制字符" };
+    if (path.isAbsolute(trimmed) || /^[A-Za-z]:/.test(trimmed)) return { error: "请输入相对名称而非绝对路径" };
+    const normalized = trimmed.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (!normalized) return { error: "名称不能为空" };
+    const segments = normalized.split("/");
+    if (!allowNested && segments.length > 1) return { error: "名称不能包含路径分隔符" };
+    for (const seg of segments) {
+      if (!seg || seg === "." || seg === "..") return { error: "名称不能包含 . 或 .." };
+      if (/[<>:"|?*]/.test(seg)) return { error: "名称包含不支持的特殊字符" };
+    }
+    return { relative: segments.join(path.sep) };
+  }
 
   ipcMain.handle("shell:openExternal", (_e, url) => {
     // Only web pages leave the app; file:, javascript: and custom schemes are rejected.
@@ -95,7 +167,7 @@ function registerFileIpc(deps) {
     try {
       const { info, result } = await resolveExistingFile(payload);
       if (result) return result;
-      const err = await openDefaultPath(info.resolved);
+      const err = await openDefaultPath(info.resolved, { line: info.line, isDir: info.isDir });
       if (!err) return { ok: true, resolved: info.resolved, isDir: info.isDir };
       if (info.isDir) return { ok: false, error: err, resolved: info.resolved };
       // 系统里没有能打开该类型的应用（如 macOS 上的 .apk）时退回到在文件管理器中定位文件
@@ -107,6 +179,20 @@ function registerFileIpc(deps) {
   });
 
   if (filePreview) registerFilePreviewIpc({ ipcMain, service: filePreview, resolveTarget: resolveExistingFile });
+  if (typeof getWincCommand === "function" && typeof launchProjectOpener === "function") {
+    registerWincIpc({
+      ipcMain,
+      fs,
+      path,
+      resolveTarget: resolveExistingFile,
+      filePreview,
+      git,
+      getWincCommand,
+      chooseWincCommand,
+      launchProjectOpener,
+      platform,
+    });
+  }
 
   ipcMain.handle("files:revealPath", async (_e, payload) => {
     try {
@@ -381,7 +467,7 @@ function registerFileIpc(deps) {
   ipcMain.handle("files:searchWorkspace", async (_event, payload) => {
     try {
       const cwd = String((payload && payload.cwd) || "");
-      if (!cwd || canonicalPath(cwd) !== canonicalPath(getCurrentCwd())) {
+      if (!cwd || !isAuthorizedWorkspaceRoot(cwd)) {
         return { ok: false, error: "工作区已切换，请重新输入 @ 引用" };
       }
       return {
@@ -394,6 +480,128 @@ function registerFileIpc(deps) {
       };
     } catch (error) {
       return { ok: false, error: errorText(error), entries: [] };
+    }
+  });
+
+  ipcMain.handle("files:createFile", async (_event, payload) => {
+    try {
+      const rootInfo = await resolveAuthorizedRoot(payload && payload.root);
+      if (rootInfo.error) return { ok: false, error: rootInfo.error };
+      const baseDir = payload && payload.dir ? path.resolve(String(payload.dir)) : rootInfo.root;
+      if (!isInsideDir(baseDir, rootInfo.root)) return { ok: false, error: "目标目录超出工作区范围" };
+      const nameCheck = validateRelativeEntryName(payload && payload.name, { allowNested: true });
+      if (nameCheck.error) return { ok: false, error: nameCheck.error };
+      const target = path.resolve(baseDir, nameCheck.relative);
+      if (!isInsideDir(target, rootInfo.root) || canonicalPath(target) === canonicalPath(rootInfo.root)) {
+        return { ok: false, error: "目标路径超出工作区范围" };
+      }
+      if (!await assertRealAncestorInside(target, rootInfo.realRoot)) {
+        return { ok: false, error: "目标目录包含指向工作区外的符号链接" };
+      }
+      await fs.promises.mkdir(path.dirname(target), { recursive: true });
+      const content = typeof (payload && payload.content) === "string" ? payload.content : "";
+      try {
+        await fs.promises.writeFile(target, content, { encoding: "utf8", flag: "wx" });
+      } catch (error) {
+        if (error && error.code === "EEXIST") return { ok: false, exists: true, error: "同名文件或目录已存在" };
+        throw error;
+      }
+      return { ok: true, path: target, name: path.basename(target) };
+    } catch (error) {
+      return { ok: false, error: errorText(error) };
+    }
+  });
+
+  ipcMain.handle("files:createDir", async (_event, payload) => {
+    try {
+      const rootInfo = await resolveAuthorizedRoot(payload && payload.root);
+      if (rootInfo.error) return { ok: false, error: rootInfo.error };
+      const baseDir = payload && payload.dir ? path.resolve(String(payload.dir)) : rootInfo.root;
+      if (!isInsideDir(baseDir, rootInfo.root)) return { ok: false, error: "目标目录超出工作区范围" };
+      const nameCheck = validateRelativeEntryName(payload && payload.name, { allowNested: true });
+      if (nameCheck.error) return { ok: false, error: nameCheck.error };
+      const target = path.resolve(baseDir, nameCheck.relative);
+      if (!isInsideDir(target, rootInfo.root) || canonicalPath(target) === canonicalPath(rootInfo.root)) {
+        return { ok: false, error: "目标路径超出工作区范围" };
+      }
+      if (!await assertRealAncestorInside(target, rootInfo.realRoot)) {
+        return { ok: false, error: "目标目录包含指向工作区外的符号链接" };
+      }
+      try {
+        await fs.promises.lstat(target);
+        return { ok: false, exists: true, error: "同名文件或目录已存在" };
+      } catch (error) {
+        if (!error || error.code !== "ENOENT") throw error;
+      }
+      await fs.promises.mkdir(target, { recursive: true });
+      return { ok: true, path: target, name: path.basename(target) };
+    } catch (error) {
+      return { ok: false, error: errorText(error) };
+    }
+  });
+
+  ipcMain.handle("files:renamePath", async (_event, payload) => {
+    try {
+      const rootInfo = await resolveAuthorizedRoot(payload && payload.root);
+      if (rootInfo.error) return { ok: false, error: rootInfo.error };
+      const target = path.resolve(String((payload && payload.target) || ""));
+      if (!isInsideDir(target, rootInfo.root) || canonicalPath(target) === canonicalPath(rootInfo.root)) {
+        return { ok: false, error: "无法重命名工作区根目录或目录外路径" };
+      }
+      if (!await assertRealAncestorInside(target, rootInfo.realRoot)) {
+        return { ok: false, error: "目标路径超出工作区范围" };
+      }
+      try {
+        await fs.promises.lstat(target);
+      } catch {
+        return { ok: false, exists: false, error: "原文件或目录不存在" };
+      }
+      const nameCheck = validateRelativeEntryName(payload && payload.newName, { allowNested: false });
+      if (nameCheck.error) return { ok: false, error: nameCheck.error };
+      const nextPath = path.join(path.dirname(target), nameCheck.relative);
+      if (!isInsideDir(nextPath, rootInfo.root)) return { ok: false, error: "目标路径超出工作区范围" };
+      if (target === nextPath) {
+        return { ok: true, oldPath: target, path: nextPath, name: path.basename(nextPath), unchanged: true };
+      }
+      if (canonicalPath(target) !== canonicalPath(nextPath)) {
+        try {
+          await fs.promises.lstat(nextPath);
+          return { ok: false, exists: true, error: "目标名称已存在" };
+        } catch (error) {
+          if (!error || error.code !== "ENOENT") throw error;
+        }
+      }
+      await fs.promises.rename(target, nextPath);
+      return { ok: true, oldPath: target, path: nextPath, name: path.basename(nextPath) };
+    } catch (error) {
+      return { ok: false, error: errorText(error) };
+    }
+  });
+
+  ipcMain.handle("files:deletePath", async (_event, payload) => {
+    try {
+      const rootInfo = await resolveAuthorizedRoot(payload && payload.root);
+      if (rootInfo.error) return { ok: false, error: rootInfo.error };
+      const target = path.resolve(String((payload && payload.target) || ""));
+      if (!isInsideDir(target, rootInfo.root) || canonicalPath(target) === canonicalPath(rootInfo.root)) {
+        return { ok: false, error: "无法删除工作区根目录或目录外路径" };
+      }
+      if (!await assertRealAncestorInside(target, rootInfo.realRoot)) {
+        return { ok: false, error: "目标路径超出工作区范围" };
+      }
+      try {
+        await fs.promises.lstat(target);
+      } catch {
+        return { ok: false, exists: false, error: "目标文件或目录不存在" };
+      }
+      if (typeof shell.trashItem === "function") {
+        await shell.trashItem(target);
+        return { ok: true, path: target, trashed: true };
+      }
+      await fs.promises.rm(target, { recursive: true, force: false });
+      return { ok: true, path: target, trashed: false };
+    } catch (error) {
+      return { ok: false, error: errorText(error) };
     }
   });
   

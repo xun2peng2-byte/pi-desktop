@@ -818,8 +818,10 @@ body.tw-resizing-v, body.tw-resizing-v * { cursor: row-resize !important; user-s
   font-size: 11.5px;
   cursor: pointer;
   padding: 0;
+  flex: none;
 }
 .tw-mini-btn:hover { background: var(--tw-hover); color: var(--tw-text); }
+.tw-mini-btn.active { background: var(--tw-accent-soft); color: var(--tw-accent); }
 .tw-mini-btn svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.6; }
 
 /* 全窗格查找栏（Ctrl+F） */
@@ -1926,7 +1928,7 @@ body.tw-resizing-v, body.tw-resizing-v * { cursor: row-resize !important; user-s
 .tw-drawer-resizer.hidden { display: none; }
 
 .tw-right-drawer {
-  width: 320px;
+  width: 360px;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -1941,21 +1943,29 @@ body.tw-resizing-v, body.tw-resizing-v * { cursor: row-resize !important; user-s
 .tw-drawer-tabs {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   padding: 6px 8px;
   border-bottom: 1px solid var(--tw-border);
   background: var(--tw-bg-chrome);
   flex: none;
+  overflow: hidden;
+}
+.tw-drawer-tab-strip {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
 }
-.tw-drawer-tabs::-webkit-scrollbar { display: none; }
+.tw-drawer-tab-strip::-webkit-scrollbar { display: none; }
 .tw-drawer-tab {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   height: 25px;
-  padding: 0 7px;
+  padding: 0 6px;
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
@@ -1981,7 +1991,14 @@ body.tw-resizing-v, body.tw-resizing-v * { cursor: row-resize !important; user-s
   color: var(--tw-text-dim);
   font-variant-numeric: tabular-nums;
 }
-.tw-drawer-spacer { flex: 1 1 auto; }
+.tw-drawer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  padding-left: 4px;
+  border-left: 1px solid var(--tw-border);
+}
 
 .tw-drawer-content {
   display: flex;
@@ -2007,7 +2024,7 @@ body.tw-resizing-v, body.tw-resizing-v * { cursor: row-resize !important; user-s
   padding: 7px 8px 5px;
   flex: none;
 }
-.tw-drawer-subhead .tw-wf-search { margin: 0; flex: 1 1 auto; }
+.tw-drawer-subhead .tw-wf-search { margin: 0; flex: 1 1 auto; min-width: 0; }
 
 .tw-tree-list,
 .tw-chg-list {
@@ -2726,12 +2743,16 @@ body.tw-resizing-v, body.tw-resizing-v * { cursor: row-resize !important; user-s
   font-family: var(--mono, monospace);
   font-size: 10.5px;
   font-weight: 700;
+  line-height: 1;
+  overflow: hidden;
   flex: none;
 }
 .tw-chg-badge.is-m { background: rgba(154, 103, 0, 0.14); color: var(--tw-yellow); }
 .tw-chg-badge.is-a,
 .tw-chg-badge.is-u { background: rgba(22, 163, 74, 0.14); color: var(--tw-git-add); }
-.tw-chg-badge.is-d { background: rgba(225, 29, 72, 0.14); color: var(--tw-git-del); }
+.tw-chg-badge.is-r { background: var(--tw-accent-soft); color: var(--tw-accent); }
+.tw-chg-badge.is-d,
+.tw-chg-badge.is-c { background: rgba(225, 29, 72, 0.14); color: var(--tw-git-del); }
 .tw-chg-path {
   flex: 1 1 auto;
   min-width: 0;

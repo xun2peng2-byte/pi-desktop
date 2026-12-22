@@ -17,6 +17,7 @@ const workspaceContext = {
   state,
   els,
   toast,
+  confirmDialog,
   switchToSession,
   newSession: () => (els.btnNewChat || els.btnNewSession).click(),
   openGitTabPicker,
@@ -29,6 +30,7 @@ GitPanel.init(panelContext);
 DbPanel.init(panelContext);
 SshWorkspace.init(panelContext);
 TerminalWorkspace.init(panelContext);
+EditorPanel.init(panelContext);
 UsagePanel.init({ api, state, els, toast, confirmDialog, showErrorToast });
 const artifactContext = {
   api, state, toast, confirmDialog, showErrorToast, projectName, openSession: openSessionFromNotification,
@@ -139,6 +141,8 @@ async function boot() {
   state.emptyProjectCwd = info.emptyProjectCwd || null;
   state.projects = info.projects || [];
   state.pinnedProjects = new Set(info.pinnedProjects || []);
+  state.autoPin = info.autoPin === true;
+  if (typeof renderSidebarOptionsState === "function") renderSidebarOptionsState();
   if (Array.isArray(info.initialModels) && info.initialModels.length) {
     state.models = info.initialModels;
   }

@@ -34,8 +34,24 @@ window.FilePreviewDock = (() => {
   let diffLayout = "split"; // "split" 并排 | "unified" 统一
   let treeRoot = null;
   const treeDirs = new Map(); // 目录绝对路径 → { entries, loading, error, expanded }
+  let wincAvailable = false;
 
   const activeTab = () => tabs.find((tab) => tab.token === activeToken) || null;
+
+  function refreshWincStatus(force = false) {
+    if (!ctx?.api?.wincStatus) return Promise.resolve(false);
+    return ctx.api.wincStatus(!!force).then((res) => {
+      const next = !!(res && res.available);
+      if (next !== wincAvailable) {
+        wincAvailable = next;
+        if (isOpen && activeTab()) {
+          renderHead();
+          renderBody();
+        }
+      }
+      return next;
+    }).catch(() => false);
+  }
 
   // -------------------------------------------------------------------------
   // 初始化 / 视图切换
@@ -106,6 +122,7 @@ window.FilePreviewDock = (() => {
         }
       }
     }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    refreshWincStatus(false);
     syncSidebar();
   }
 
@@ -218,7 +235,8 @@ window.FilePreviewDock = (() => {
     destroyEditor(removed);
     // 其他会话也可能开着同一文件：只有都不用了才释放令牌
     const usedElsewhere = [...sessions.entries()].some(([file, saved]) =>
-      file !== sessionFile && saved.tabs.some((tab) => tab.token === removed.token));
+      file !== sessionFile && saved.tabs.some((tab) => tab.token === removed.token)) ||
+      !!window.EditorPanel?.hasToken?.(removed.token);
     if (!usedElsewhere) ctx.api.previewRelease(removed.token);
     if (activeToken === token) {
       const next = tabs[Math.min(index, tabs.length - 1)];
@@ -451,7 +469,12 @@ window.FilePreviewDock = (() => {
     const scripts = tab.kind === "html" && mode === "preview"
       ? `<button type="button" class="fp-chip${tab.scripts ? " on" : ""}" data-fp-act="scripts" aria-label="运行网页脚本" aria-pressed="${tab.scripts}" data-tip="${tab.scripts ? "关闭网页脚本" : "在预览沙箱内开启网页脚本"}">${tab.scripts ? "脚本开启" : "脚本关闭"}</button>`
       : "";
-    headEl.innerHTML = segmented + scripts + diffNav + wrap + saveBtn;
+    const wincBtn = wincAvailable
+      ? `<button type="button" class="fp-chip" data-fp-act="open-winc" data-tip="在 Winc 中打开（定位到当前行）">Winc</button>`
+      : "";
+    const diffMenuItem = fileMenu?.querySelector('[data-act="diff-winc"]');
+    if (diffMenuItem) diffMenuItem.hidden = tab.base == null;
+    headEl.innerHTML = segmented + scripts + diffNav + wrap + wincBtn + saveBtn;
   }
 
   function renderBody() {
@@ -470,8 +493,11 @@ window.FilePreviewDock = (() => {
       return;
     }
     const mode = currentMode(tab);
+    const wincInlineLink = ctx?.api?.wincOpen
+      ? ` · <button type="button" class="fp-link" data-fp-act="open-winc">用 Winc 打开</button>`
+      : "";
     const notice = tab.truncated
-      ? `<div class="fp-notice">文件较大，只显示前 2 MB。<button type="button" class="fp-link" data-fp-act="open">用默认应用打开完整文件</button></div>`
+      ? `<div class="fp-notice">文件较大，只显示前 2 MB。<button type="button" class="fp-link" data-fp-act="open">用默认应用打开完整文件</button>${wincInlineLink}</div>`
       : "";
     const bust = `v=${encodeURIComponent(String(tab.mtimeMs || 0))}`;
     switch (tab.kind) {
@@ -493,11 +519,16 @@ window.FilePreviewDock = (() => {
         return;
       case "office":
       case "binary":
-      case "too-large":
+      case "too-large": {
+        const showWincAction = ctx?.api?.wincOpen && (tab.kind === "office" || tab.kind === "too-large" || wincAvailable);
+        const wincAction = showWincAction
+          ? `<button type="button" class="fp-btn" data-fp-act="open-winc">${ICONS.open}<span>用 Winc 打开</span></button>`
+          : "";
         bodyEl.innerHTML = `<div class="fp-empty"><div class="fp-empty-title">${escapeHtml(tab.name)}</div>` +
           `<div>${tab.kind === "office" ? "Office 文档暂不支持在侧栏预览" : tab.kind === "too-large" ? "文件过大，无法在侧栏预览" : "该格式文件暂时无法预览"}（${formatSize(tab.size)}）</div>` +
-          `<button type="button" class="fp-btn" data-fp-act="open">${ICONS.open}<span>用默认应用打开</span></button></div>`;
+          `<div class="fp-empty-actions"><button type="button" class="fp-btn" data-fp-act="open">${ICONS.open}<span>用默认应用打开</span></button>${wincAction}</div></div>`;
         return;
+      }
       default:
         break;
     }
@@ -554,7 +585,11 @@ window.FilePreviewDock = (() => {
   }
 
   function themeExtension() {
-    return activeThemeBase() === "dark" ? [window.PiEditor.oneDark] : [];
+    const E = window.PiEditor;
+    if (!E) return [];
+    const dark = activeThemeBase() === "dark";
+    if (typeof E.themeFor === "function") return E.themeFor(dark);
+    return dark ? (E.oneDark ? [E.oneDark] : []) : (E.oneLight ? [E.oneLight] : []);
   }
 
   function applyTheme(tab) {
@@ -575,6 +610,7 @@ window.FilePreviewDock = (() => {
   }
 
   function editorLanguage(E, tab) {
+    if (typeof E.languageFor === "function") return E.languageFor(tab);
     const ext = tab.ext;
     if (["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx"].includes(ext)) {
       return E.languages.javascript({ jsx: ext.endsWith("x"), typescript: ext.startsWith("ts") || ext === "mts" || ext === "cts" });
@@ -630,7 +666,7 @@ window.FilePreviewDock = (() => {
 
   /** 没有基线：普通编辑器；统一视图：单栏 + 内联差异；并排视图：左边上次提交（只读），右边工作区。 */
   function createEditor(E, tab, host, doc) {
-    tab.compartments = { theme: new E.Compartment(), themeA: new E.Compartment(), wrap: new E.Compartment(), diff: new E.Compartment() };
+    tab.compartments = { theme: new E.Compartment(), themeA: new E.Compartment(), wrap: new E.Compartment(), wrapA: new E.Compartment(), diff: new E.Compartment() };
     if (tab.base == null || diffLayout === "unified") {
       const diff = tab.base == null ? [] : [tab.compartments.diff.of(diffExtension(E, tab))];
       tab.view = new E.EditorView({ state: E.EditorState.create({ doc, extensions: [...diff, ...editableExtensions(E, tab)] }), parent: host });
@@ -639,7 +675,15 @@ window.FilePreviewDock = (() => {
     tab.merge = new E.MergeView({
       a: {
         doc: tab.base.replace(/\r\n?/g, "\n"),
-        extensions: [tab.compartments.themeA.of(themeExtension()), E.lineNumbers(), E.EditorState.readOnly.of(true), E.EditorView.editable.of(false)],
+        extensions: [
+          tab.compartments.themeA.of(themeExtension()),
+          tab.compartments.wrapA.of(tab.wrap ? E.EditorView.lineWrapping : []),
+          E.lineNumbers(),
+          E.syntaxHighlighting(E.defaultHighlightStyle, { fallback: true }),
+          editorLanguage(E, tab),
+          E.EditorState.readOnly.of(true),
+          E.EditorView.editable.of(false),
+        ],
       },
       b: { doc, extensions: editableExtensions(E, tab) },
       parent: host,
@@ -987,7 +1031,13 @@ window.FilePreviewDock = (() => {
       }
       if (act === "wrap") {
         tab.wrap = !tab.wrap;
-        if (tab.view) tab.view.dispatch({ effects: tab.compartments.wrap.reconfigure(tab.wrap ? window.PiEditor.EditorView.lineWrapping : []) });
+        if (tab.view) {
+          const wrapExt = tab.wrap ? window.PiEditor.EditorView.lineWrapping : [];
+          tab.view.dispatch({ effects: tab.compartments.wrap.reconfigure(wrapExt) });
+          if (tab.merge && tab.compartments.wrapA) {
+            tab.merge.a.dispatch({ effects: tab.compartments.wrapA.reconfigure(wrapExt) });
+          }
+        }
         return renderHead();
       }
       if (act === "scripts") {
@@ -1008,10 +1058,73 @@ window.FilePreviewDock = (() => {
       if (act === "open") {
         const result = await ctx.api.openPath(tab.resolved, "", "");
         if (!result || !result.ok) toast((result && result.error) || "打开失败，请重试", "error");
+        return;
+      }
+      if (act === "open-editor") {
+        const { line, column } = cursorPositionFor(tab);
+        window.WorkspaceTabs?.openEditor({
+          cwd: inspectorWorkspaceCwd() || state.cwd || null,
+          path: tab.resolved,
+          line,
+          column,
+        });
+        return;
+      }
+      if (act === "open-winc" || act === "diff-winc") {
+        await launchWincForTab(tab, { diff: act === "diff-winc" });
       }
     } catch (error) {
       toast((error && error.message) || "操作失败", "error");
     }
+  }
+
+  function cursorPositionFor(tab) {
+    if (tab?.view?.state) {
+      const head = tab.view.state.selection.main.head;
+      const lineObj = tab.view.state.doc.lineAt(head);
+      return { line: lineObj.number, column: head - lineObj.from + 1 };
+    }
+    return { line: tab?.line || null, column: null };
+  }
+
+  async function launchWincForTab(tab, { diff = false } = {}) {
+    const invoke = () => {
+      if (diff) return ctx.api.wincDiff({ path: tab.resolved, token: tab.token });
+      const { line, column } = cursorPositionFor(tab);
+      return ctx.api.wincOpen({ path: tab.resolved, line, column });
+    };
+    let result = await invoke();
+    if (result && result.notInstalled && ctx?.api?.wincChoose) {
+      const shouldPick = ctx.confirmDialog
+        ? await ctx.confirmDialog({
+          title: "未检测到 Winc",
+          message: "未在系统默认位置或 PATH 中找到 Winc。如果你已下载便携版，可直接选择本地 Winc 应用/可执行文件；否则请先从 winc.si/downloads 安装。",
+          okText: "选择本地 Winc",
+          cancelText: "取消",
+        })
+        : false;
+      if (!shouldPick) {
+        toast("可前往 winc.si/downloads 下载安装 Winc", "info");
+        return;
+      }
+      const chosen = await ctx.api.wincChoose();
+      if (chosen && chosen.cancelled) return;
+      if (!chosen || !chosen.ok) {
+        toast((chosen && chosen.error) || "选择 Winc 失败", "error");
+        return;
+      }
+      wincAvailable = true;
+      renderHead();
+      result = await invoke();
+    }
+    if (result && result.ok) {
+      if (!wincAvailable) {
+        wincAvailable = true;
+        renderHead();
+      }
+      return;
+    }
+    toast((result && result.error) || "无法使用 Winc 打开该文件", "error");
   }
 
   return {

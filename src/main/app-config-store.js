@@ -154,10 +154,61 @@ class AppConfigStore {
   setPinned(file, pinned) {
     return this.update((config) => {
       const files = new Set(Array.isArray(config.pinned) ? config.pinned : []);
-      if (pinned) files.add(file);
-      else files.delete(file);
+      if (pinned) {
+        files.add(file);
+        if (Array.isArray(config.archived) && config.archived.includes(file)) {
+          config.archived = config.archived.filter((item) => item !== file);
+        }
+      } else {
+        files.delete(file);
+      }
       config.pinned = [...files];
       return config.pinned;
+    });
+  }
+
+  ensurePinned(file) {
+    if (typeof file !== "string" || !file || file.startsWith("ephemeral-")) return null;
+    if (this.getPinned().includes(file)) return null;
+    return this.setPinned(file, true);
+  }
+
+  getArchived() {
+    const archived = this.load().archived;
+    return Array.isArray(archived) ? archived.filter(Boolean) : [];
+  }
+
+  setArchived(file, archived) {
+    return this.update((config) => {
+      const files = new Set(Array.isArray(config.archived) ? config.archived : []);
+      const pins = new Set(Array.isArray(config.pinned) ? config.pinned : []);
+      if (archived) {
+        if (typeof file === "string" && file && !file.startsWith("ephemeral-")) {
+          files.add(file);
+          pins.delete(file);
+        }
+      } else {
+        files.delete(file);
+      }
+      config.archived = [...files];
+      config.pinned = [...pins];
+      return { archived: config.archived, pinned: config.pinned };
+    });
+  }
+
+  unarchiveIfNeeded(file) {
+    if (typeof file !== "string" || !file || !this.getArchived().includes(file)) return null;
+    return this.setArchived(file, false).archived;
+  }
+
+  getAutoPin() {
+    return this.load().autoPin === true;
+  }
+
+  setAutoPin(enabled) {
+    return this.update((config) => {
+      config.autoPin = enabled === true;
+      return config.autoPin;
     });
   }
 

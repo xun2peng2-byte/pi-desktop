@@ -35,6 +35,35 @@ const CommandPalette = (() => {
       { group: "操作", label: "添加项目文件夹", keys: "add project folder tianjia", run: () => els.btnAddProject.click() },
       { group: "操作", label: state.sidebarCollapsed ? "展开侧边栏" : "折叠侧边栏", keys: "sidebar cebianlan", kbd: "Ctrl+B", run: () => setSidebarCollapsed(!state.sidebarCollapsed) },
       { group: "操作", label: "搜索会话列表", keys: "search sessions sousuo", kbd: "Ctrl+Shift+F", run: focusSessionSearch },
+      {
+        group: "操作",
+        label: state.activeFile && state.archived?.has(state.activeFile) ? "取消归档当前会话" : "归档当前会话",
+        detail: "隐藏会话但保留历史记录，随时可在筛选菜单「只看已归档」中恢复",
+        keys: "archive unarchive guidang 归档 取消归档 收纳",
+        kbd: "Ctrl+Alt+A",
+        run: () => archiveActiveSession(),
+        when: () => !!state.activeFile && !String(state.activeFile).startsWith("ephemeral-"),
+      },
+      {
+        group: "操作",
+        label: state.activeFile && state.pinned?.has(state.activeFile) ? "取消置顶当前会话" : "置顶当前会话",
+        keys: "pin unpin zhiding guding 置顶 固定 取消置顶 取消固定",
+        kbd: "Ctrl+Alt+P",
+        run: () => togglePinActiveSession(),
+        when: () => !!state.activeFile && !String(state.activeFile).startsWith("ephemeral-"),
+      },
+      {
+        group: "操作",
+        label: state.sessionArchivedOnly ? "退出已归档会话视图" : "查看已归档会话",
+        keys: "archived sessions guidang 已归档 归档列表",
+        run: () => setSessionArchivedOnly(!state.sessionArchivedOnly),
+      },
+      {
+        group: "操作",
+        label: state.sidebarGroupByProject === false ? "按项目分组显示会话" : "按时间平铺显示最近会话",
+        keys: "group project flat recent fenzu pingpu 按项目分组 平铺",
+        run: () => setSidebarGroupByProject(state.sidebarGroupByProject === false),
+      },
       { group: "操作", label: "导出会话为 HTML", keys: "export html daochu", run: () => exportSessionHtml(), when: () => typeof sessionHasHistory === "function" && sessionHasHistory() },
       { group: "操作", label: "导出会话为 Markdown", keys: "export markdown md daochu", run: () => exportSessionMarkdown(), when: () => typeof sessionHasHistory === "function" && sessionHasHistory() },
       { group: "操作", label: "切换模型 / 推理等级", keys: "model provider thinking moxing gongyingshang tuili", run: () => setTimeout(openModelPicker, 0) }, // 等本次点击冒泡完，免得被「点外面收起」立刻关掉
@@ -61,10 +90,19 @@ const CommandPalette = (() => {
       { group: "面板", label: "Token 用量看板", keys: "usage token cost yongliang", run: () => WorkspaceTabs.showPanel("usage") },
       { group: "面板", label: "Artifacts", keys: "artifacts artifact gallery chengpin yemian", run: () => WorkspaceTabs.showPanel("artifacts") },
       { group: "面板", label: "终端模式（Warp 风格）", keys: "warp terminal workspace blocks split workflows zhongduan moshi", kbd: "Ctrl+Shift+`", run: () => WorkspaceTabs.showPanel("terminal") },
+      { group: "面板", label: "内置编辑器", keys: "editor ide code bianjiqi neizhi", kbd: "Ctrl+Shift+E", run: () => WorkspaceTabs.openEditor() },
+      { group: "操作", label: "在 Winc 外部编辑器中打开", keys: "winc external editor waibu dakai", run: () => WorkspaceTabs.openExternalWinc() },
       { group: "面板", label: "快捷终端抽屉", keys: "terminal shell zhongduan", kbd: "Ctrl+`", run: () => toggleTerminalPanel() },
       { group: "面板", label: "通知中心", keys: "notifications tongzhi", run: click("btn-notifications") },
       { group: "面板", label: "SSH 连接", keys: "ssh remote", run: click("btn-ssh") },
       { group: "设置", label: "常规设置", keys: "settings preferences shezhi", run: () => openGeneralSettings() },
+      {
+        group: "设置",
+        label: state.autoPin ? "关闭发送消息时自动置顶会话" : "开启发送消息时自动置顶会话",
+        detail: "发送消息时自动置顶会话；可按需取消置顶，保持置顶列表精简",
+        keys: "auto pin zidong zhiding guding 自动固定 自动置顶 固定会话 置顶会话",
+        run: () => setAutoPin(!state.autoPin),
+      },
       { group: "设置", label: "主题与外观", keys: "theme appearance wallpaper zhuti", run: click("btn-theme") },
       { group: "设置", label: "供应商与模型", keys: "provider model api key gongyingshang", run: click("btn-provider-manager") },
       { group: "设置", label: "扩展与插件", keys: "extensions plugins skills kuozhan", run: click("btn-extensions") },
@@ -99,13 +137,13 @@ const CommandPalette = (() => {
       run: () => switchProject(cwd),
     }));
     const sessions = [...state.sessions]
-      .sort((a, b) => (b.mtime || 0) - (a.mtime || 0))
+      .sort((a, b) => Number(state.archived?.has(a.file)) - Number(state.archived?.has(b.file)) || (b.mtime || 0) - (a.mtime || 0))
       .map((session) => ({
         group: "会话",
         label: session.title || "未命名会话",
-        detail: session.cwd ? projectName(session.cwd) : "无项目",
-        hint: session.file === state.activeFile ? "当前" : "",
-        keys: session.cwd || "",
+        detail: session.cwd && !isEmptyProjectCwd(session.cwd) ? projectName(session.cwd) : "未分组",
+        hint: session.file === state.activeFile ? "当前" : (state.archived?.has(session.file) ? "已归档" : ""),
+        keys: [session.cwd || "", state.archived?.has(session.file) ? "archived guidang 已归档" : ""].filter(Boolean).join(" "),
         run: () => switchToSession(session.file),
       }));
     return { projects, sessions };

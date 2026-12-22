@@ -9,15 +9,25 @@ let projectPrepareTarget = null;
 let projectDragCwd = null;
 const PROJECT_EXPANDED_KEY = "piDesktop.sidebarExpandedProjects";
 const UNSCOPED_COLLAPSED_KEY = "piDesktop.sidebarUnscopedCollapsed";
+const GROUP_BY_PROJECT_KEY = "piDesktop.sidebarGroupByProject";
 const expandedProjectCwds = new Set(loadExpandedProjects());
 const toggledProjectCwds = new Set(); // 用户亲手开合过的工作区：不再被「当前工作区自动展开」覆盖
 const expandedProjectSessionCwds = new Set();
 const PROJECT_SESSION_LIMIT = 5;
 const UNSCOPED_SESSION_LIMIT = 20;
 let unscopedCollapsed = loadUnscopedCollapsed();
+if (typeof state !== "undefined") state.sidebarGroupByProject = loadGroupByProject();
 
 const PROJECT_PIN_ICON =
   '<svg viewBox="0 0 16 16"><path d="M9.6 2.2l4.2 4.2-1.1 1.1-1.7-.4-2.3 2.3.4 1.7-1.1 1.1-4.2-4.2 1.1-1.1 1.7.4 2.3-2.3-.4-1.7z" stroke-linejoin="round"/><path d="M5.2 10.8L2.4 13.6" stroke-linecap="round"/></svg>';
+const SESSION_UNPIN_ICON =
+  '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.6 2.2l4.2 4.2-1.1 1.1-1.7-.4-1.4 1.4M6.8 6.8l-1.5 1.5-1.7-.4-1.1 1.1 4.2 4.2 1.1-1.1-.4-1.7 1.4-1.4" stroke-linejoin="round"/><path d="M5.2 10.8L2.4 13.6M2.4 2.4l11.2 11.2" stroke-linecap="round"/></svg>';
+const SESSION_ARCHIVE_ICON =
+  '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.6" width="12" height="3" rx="1" stroke-linejoin="round"/><path d="M3.2 5.6v6.8a1.2 1.2 0 001.2 1.2h7.2a1.2 1.2 0 001.2-1.2V5.6" stroke-linejoin="round"/><path d="M6.4 8.8h3.2" stroke-linecap="round"/></svg>';
+const SESSION_UNARCHIVE_ICON =
+  '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.6" width="12" height="3" rx="1" stroke-linejoin="round"/><path d="M3.2 5.6v6.8a1.2 1.2 0 001.2 1.2h7.2a1.2 1.2 0 001.2-1.2V5.6" stroke-linejoin="round"/><path d="M8 11.4V7.6M6.3 9.2L8 7.5l1.7 1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const SESSION_PROJ_FOLDER_ICON =
+  '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5a1 1 0 011-1h2.6a1 1 0 01.8.4l.7 1a1 1 0 00.8.4h5.1a1 1 0 011 1v5.3a1 1 0 01-1 1h-10a1 1 0 01-1-1V4.5z"/></svg>';
 const SIDEBAR_MORE_ICON =
   '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.6" cy="8" r=".9" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r=".9" fill="currentColor" stroke="none"/><circle cx="12.4" cy="8" r=".9" fill="currentColor" stroke="none"/></svg>';
 const PROJECT_FOLDER_ICON =
@@ -39,6 +49,20 @@ function loadUnscopedCollapsed() {
   } catch {
     return false;
   }
+}
+
+function loadGroupByProject() {
+  try {
+    return localStorage.getItem(GROUP_BY_PROJECT_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+function saveGroupByProject(enabled) {
+  try {
+    localStorage.setItem(GROUP_BY_PROJECT_KEY, enabled ? "1" : "0");
+  } catch { /* 忽略持久化失败 */ }
 }
 
 function saveExpandedProjects() {
@@ -163,9 +187,14 @@ function projectItemEl(p, { running = false, phase = null, attention = false, pi
 }
 
 function matchingSessions(filter) {
-  if (!filter) return state.sessions;
-  return state.sessions.filter(({ title, name }) => String(title || "").toLowerCase().includes(filter)
-    || (name && name !== title && String(name).toLowerCase().includes(filter)));
+  const archivedOnly = !!state.sessionArchivedOnly;
+  const scoped = state.sessions.filter((session) => (
+    archivedOnly ? state.archived.has(session.file) : !state.archived.has(session.file)
+  ));
+  if (!filter) return scoped;
+  return scoped.filter(({ title, name, cwd }) => String(title || "").toLowerCase().includes(filter)
+    || (name && name !== title && String(name).toLowerCase().includes(filter))
+    || (cwd && !isEmptyProjectCwd(cwd) && projectName(cwd).toLowerCase().includes(filter)));
 }
 
 // Project sessions live below their project; Recent is reserved for sessions
@@ -188,7 +217,7 @@ function groupProjectSessions(sessions) {
     else groups.set(cwd, [session]);
   };
   for (const session of sessions) {
-    if (state.pinned.has(session.file)) continue;
+    if (state.pinned.has(session.file) || state.archived?.has(session.file)) continue;
     add(session.cwd, session);
     const owner = window.Worktrees && Worktrees.projectOf(session.cwd);
     if (owner && owner !== session.cwd) add(owner, session);
@@ -310,7 +339,7 @@ function latestProjectRuns() {
 }
 
 function renderProjects({ syncTabstop = true, matched } = {}) {
-  if (state.sessionActiveOnly) {
+  if (state.sessionActiveOnly || state.sessionArchivedOnly || state.sidebarGroupByProject === false) {
     reconcileChildren(els.projectList, []);
     refreshContextReferencePopup();
     if (syncTabstop) ensureSessionRowTabstop();
@@ -736,13 +765,29 @@ function sessionNeedsAttention(file) {
 // --- 复用内容未变化的会话行 ---
 const sessionItemCache = new Map(); // placement + file -> { file, el, sig }
 
-function sessionItemSig(session, { showProject, currentFile, pinned, running, needsAttention }) {
+function sessionProjectInfo(session) {
+  if (!session || !session.cwd || isEmptyProjectCwd(session.cwd)) {
+    return { label: "未分组", path: "", worktree: null, unscoped: true };
+  }
+  const worktree = window.Worktrees ? Worktrees.forCwd(session.cwd) : null;
+  const ownerCwd = (worktree && window.Worktrees.projectOf(session.cwd)) || session.cwd;
+  return {
+    label: projectName(ownerCwd),
+    path: session.cwd,
+    worktree,
+    unscoped: false,
+  };
+}
+
+function sessionItemSig(session, { showProject, currentFile, pinned, archived, running, needsAttention }) {
   return [
     session.file === currentFile,
     pinned,
+    archived,
     running,
     needsAttention,
     !!showProject,
+    session.cwd || "",
     session.title || "",
     session.mtime || 0,
     session.size || 0,
@@ -753,34 +798,37 @@ function buildSessionItemEl(session, opts) {
   const showProject = !!(opts && opts.showProject);
   const currentFile = state.session && state.session.sessionFile;
   const pinned = state.pinned.has(session.file);
+  const archived = state.archived.has(session.file);
   const running = state.runningSessions.has(session.file);
   const run = state.runDetails.get(session.file);
   const phase = run && runPhaseLabel(run.phase);
   const waiting = running && run && run.phase === "waiting";
   const needsAttention = !running && sessionNeedsAttention(session.file);
   const el = document.createElement("div");
-  el.className = "session-item" + (session.file === currentFile ? " active" : "") + (pinned ? " pinned" : "") +
-    (needsAttention ? " needs-attention" : "");
+  el.className = "session-item"
+    + (session.file === currentFile ? " active" : "")
+    + (pinned ? " pinned" : "")
+    + (archived ? " archived" : "")
+    + (showProject ? " has-project-badge" : "")
+    + (needsAttention ? " needs-attention" : "");
   el.dataset.file = session.file;
   el.setAttribute("role", "option");
   el.setAttribute("aria-selected", session.file === currentFile ? "true" : "false");
   el.tabIndex = session.file === currentFile ? 0 : -1; // roving tabindex：列表整体只占一个 Tab 站位
   if (running) el.classList.add(waiting ? "waiting" : "running");
-  const projHtml =
-    showProject && session.cwd
-      ? `<span class="session-proj">${escapeHtml(projectName(session.cwd))}</span>`
-      : "";
-  const worktree = !showProject && window.Worktrees ? Worktrees.forCwd(session.cwd) : null;
+  const proj = showProject ? sessionProjectInfo(session) : null;
+  const worktree = showProject ? proj.worktree : (window.Worktrees ? Worktrees.forCwd(session.cwd) : null);
   const worktreeBadge = worktree
     ? `<span class="session-badge session-worktree" data-tip="${escapeHtml(`在工作树 ${worktree.branch} 中`)}">⎇ ${escapeHtml(worktree.name)}</span>`
     : "";
-  // DSH 会话行：一行标题，右侧是状态或相对时间；悬停时时间让位给「⋯」操作，详情放在悬停卡片里
-  const status = waiting ? "待你确认" : running ? phase || "运行中" : needsAttention ? "已完成，待查看" : "空闲";
+  // DSH 会话行：一行标题，右侧是状态或相对时间；跨项目列表（置顶 / 运行中 / 已归档）在第二行显示清晰的项目徽章
+  const status = waiting ? "待你确认" : running ? phase || "运行中" : needsAttention ? "已完成，待查看" : archived ? "已归档" : "空闲";
   const size = formatSessionFileSize(session.size);
   const absTime = formatAbsSessionTime(session.mtime);
+  const tipProject = proj ? proj.label : (session.cwd && !isEmptyProjectCwd(session.cwd) ? projectName(session.cwd) : "");
   el.dataset.tip = [
     session.title,
-    [absTime, size, showProject || !session.cwd ? "" : projectName(session.cwd)].filter(Boolean).join(" · "),
+    [absTime, size, tipProject].filter(Boolean).join(" · "),
     `● ${status}`,
   ].filter(Boolean).join("\n");
   const stateHtml = waiting
@@ -790,12 +838,44 @@ function buildSessionItemEl(session, opts) {
       : needsAttention
         ? '<span class="session-attention" aria-label="已完成，待查看"></span>'
         : "";
-  el.innerHTML =
-    (pinned ? `<span class="session-pin-mark" aria-label="已置顶">${PROJECT_PIN_ICON}</span>` : "") +
-    `<span class="session-title">${escapeHtml(session.title)}</span>` +
-    `<span class="session-meta">${worktreeBadge}${projHtml}${stateHtml}` +
-    `<span class="session-time" data-mtime="${session.mtime || 0}">${fmtTime(session.mtime)}</span></span>` +
-    `<button class="session-more" type="button" aria-label="会话“${escapeHtml(session.title)}”的操作">${SIDEBAR_MORE_ICON}</button>`;
+  const saved = !!(session.file && !String(session.file).startsWith("ephemeral-"));
+  const pinBtnHtml = !archived && saved
+    ? (pinned
+      ? `<button class="session-action-btn session-unpin" type="button" data-tip="取消置顶（Ctrl+Alt+P）" aria-label="取消置顶“${escapeHtml(session.title)}”">${SESSION_UNPIN_ICON}</button>`
+      : `<button class="session-action-btn session-pin" type="button" data-tip="置顶（Ctrl+Alt+P）" aria-label="置顶“${escapeHtml(session.title)}”">${PROJECT_PIN_ICON}</button>`)
+    : "";
+  const archiveBtnHtml = saved
+    ? (archived
+      ? `<button class="session-action-btn session-unarchive" type="button" data-tip="取消归档（Ctrl+Alt+A）" aria-label="取消归档“${escapeHtml(session.title)}”">${SESSION_UNARCHIVE_ICON}</button>`
+      : `<button class="session-action-btn session-archive" type="button" data-tip="归档（Ctrl+Alt+A）" aria-label="归档“${escapeHtml(session.title)}”">${SESSION_ARCHIVE_ICON}</button>`)
+    : "";
+  const markHtml = archived
+    ? `<span class="session-archive-mark" aria-label="已归档">${SESSION_ARCHIVE_ICON}</span>`
+    : pinned
+      ? `<span class="session-pin-mark" aria-label="已置顶">${PROJECT_PIN_ICON}</span>`
+      : "";
+  const moreHtml = `<button class="session-action-btn session-more" type="button" data-tip="更多操作" aria-label="会话“${escapeHtml(session.title)}”的操作">${SIDEBAR_MORE_ICON}</button>`;
+  const actionsHtml = `<span class="session-row-actions">${pinned ? archiveBtnHtml + pinBtnHtml : pinBtnHtml + archiveBtnHtml}${moreHtml}</span>`;
+  if (showProject) {
+    const projBadgeHtml =
+      `<span class="session-proj-badge${proj.unscoped ? " unscoped" : ""}"${proj.path ? ` data-tip="${escapeHtml(proj.path)}"` : ""}>` +
+      `${SESSION_PROJ_FOLDER_ICON}<span>${escapeHtml(proj.label)}</span></span>`;
+    el.innerHTML =
+      markHtml +
+      `<div class="session-row-main">` +
+        `<span class="session-title">${escapeHtml(session.title)}</span>` +
+        `<span class="session-meta">${stateHtml}<span class="session-time" data-mtime="${session.mtime || 0}">${fmtTime(session.mtime)}</span></span>` +
+        actionsHtml +
+      `</div>` +
+      `<div class="session-row-sub">${projBadgeHtml}${worktreeBadge}</div>`;
+  } else {
+    el.innerHTML =
+      markHtml +
+      `<span class="session-title">${escapeHtml(session.title)}</span>` +
+      `<span class="session-meta">${worktreeBadge}${stateHtml}` +
+      `<span class="session-time" data-mtime="${session.mtime || 0}">${fmtTime(session.mtime)}</span></span>` +
+      actionsHtml;
+  }
   return el;
 }
 
@@ -815,14 +895,17 @@ function closeSessionMenu() {
 
 /** row：触发菜单的会话行，菜单打开期间保持悬停态（DSH 的 menuOpen） */
 function openSessionMenu(session, x, y, row) {
+  closeSidebarOptionsMenu();
   closeSessionMenu();
   sessionMenuRow = row || null;
   sessionMenuRow?.classList.add("menu-open");
   const saved = session.file && !String(session.file).startsWith("ephemeral-");
   const pinned = state.pinned.has(session.file);
+  const archived = state.archived.has(session.file);
   const items = [
     { act: "rename", label: "重命名会话…", icon: PROJECT_CHAT_ICON, disabled: !saved },
-    { act: "pin", label: pinned ? "取消置顶" : "置顶", icon: PROJECT_PIN_ICON, disabled: !saved },
+    { act: "pin", label: pinned ? "取消置顶" : "置顶", icon: PROJECT_PIN_ICON, hint: PiPlatform.shortcut("Ctrl+Alt+P"), disabled: !saved },
+    { act: "archive", label: archived ? "取消归档" : "归档", icon: archived ? SESSION_UNARCHIVE_ICON : SESSION_ARCHIVE_ICON, hint: PiPlatform.shortcut("Ctrl+Alt+A"), disabled: !saved },
     { act: "popout", label: "在小窗中打开", icon: TabsView.SVGS.popout, disabled: !saved },
     { act: "reveal", label: "在文件管理器中显示会话文件", icon: PROJ_MENU_SVGS.folder, disabled: !saved },
     { act: "copy-path", label: "复制会话文件路径", icon: PROJ_MENU_SVGS.copy, disabled: !saved },
@@ -844,6 +927,7 @@ function openSessionMenu(session, x, y, row) {
     const act = btn.dataset.act;
     if (act === "rename") await renameSession(session);
     else if (act === "pin") await togglePin(session);
+    else if (act === "archive") await setSessionArchived(session, !archived);
     else if (act === "popout" && window.WorkspaceTabs) await WorkspaceTabs.detachSession(session.file);
     else if (act === "reveal") api.showItem(session.file);
     else if (act === "copy-path") await copyText(session.file, "已复制会话文件路径");
@@ -933,12 +1017,35 @@ let searchJumpTimer = null;
 const sidebarScrollEl = document.getElementById("sidebar-scroll");
 // 会话行事件委托：统一覆盖置顶区、工作区下挂会话、未分组与内容匹配命中项。
 sidebarScrollEl.addEventListener("click", (event) => {
-  const unscopedMore = event.target.closest('.project-session-more[data-unscoped="1"]');
+  const unscopedMore = event.target.closest(".project-session-more[data-unscoped]");
   if (unscopedMore) {
     event.stopPropagation();
-    if (expandedProjectSessionCwds.has("")) expandedProjectSessionCwds.delete("");
-    else expandedProjectSessionCwds.add("");
+    const key = unscopedMore.dataset.unscoped === "flat" ? "__flat__" : "";
+    if (expandedProjectSessionCwds.has(key)) expandedProjectSessionCwds.delete(key);
+    else expandedProjectSessionCwds.add(key);
     renderSessionList();
+    return;
+  }
+  const exitArchivedBtn = event.target.closest('[data-exit-archived="1"]');
+  if (exitArchivedBtn) {
+    event.stopPropagation();
+    setSessionArchivedOnly(false);
+    return;
+  }
+  const archiveBtn = event.target.closest(".session-archive, .session-unarchive");
+  if (archiveBtn) {
+    event.stopPropagation();
+    const row = archiveBtn.closest(".session-item");
+    const session = row && findSessionByFile(row.dataset.file);
+    if (session) setSessionArchived(session, archiveBtn.classList.contains("session-archive"));
+    return;
+  }
+  const pinBtn = event.target.closest(".session-pin, .session-unpin");
+  if (pinBtn) {
+    event.stopPropagation();
+    const row = pinBtn.closest(".session-item");
+    const session = row && findSessionByFile(row.dataset.file);
+    if (session) togglePin(session);
     return;
   }
   const moreBtn = event.target.closest(".session-more");
@@ -1029,9 +1136,10 @@ function sessionItemEl(session, opts) {
   const placement = (opts && opts.placement) || (showProject ? "pinned" : "recent");
   const currentFile = state.session && state.session.sessionFile;
   const pinned = state.pinned.has(session.file);
+  const archived = state.archived.has(session.file);
   const running = state.runningSessions.has(session.file);
   const needsAttention = !running && sessionNeedsAttention(session.file);
-  const sig = sessionItemSig(session, { showProject, currentFile, pinned, running, needsAttention });
+  const sig = sessionItemSig(session, { showProject, currentFile, pinned, archived, running, needsAttention });
   const cacheKey = `${placement}\u0000${session.file}`;
   const cached = sessionItemCache.get(cacheKey);
   if (cached && cached.sig === sig) {
@@ -1047,16 +1155,206 @@ async function togglePin(session) {
   const pinned = !state.pinned.has(session.file);
   const list = await api.setSessionPinned(session.file, pinned);
   if (Array.isArray(list)) state.pinned = new Set(list);
+  if (pinned && state.archived.has(session.file)) state.archived.delete(session.file);
+  renderSidebarOptionsState();
   renderSessionList();
+  return pinned;
+}
+
+function applyPinStateUpdate(update) {
+  if (!update || typeof update !== "object") return;
+  let listChanged = false;
+  let optionsChanged = false;
+  if (Array.isArray(update.pinned)) {
+    const next = new Set(update.pinned.filter(Boolean));
+    if (next.size !== state.pinned.size || [...next].some((file) => !state.pinned.has(file))) listChanged = true;
+    state.pinned = next;
+  }
+  if (Array.isArray(update.archived)) {
+    const next = new Set(update.archived.filter(Boolean));
+    if (next.size !== state.archived.size || [...next].some((file) => !state.archived.has(file))) {
+      listChanged = true;
+      optionsChanged = true;
+    }
+    state.archived = next;
+  }
+  if (typeof update.autoPin === "boolean" && update.autoPin !== state.autoPin) {
+    state.autoPin = update.autoPin;
+    optionsChanged = true;
+  }
+  if (optionsChanged) renderSidebarOptionsState();
+  if (listChanged) renderSessionList();
+}
+
+function showArchiveUndoToast(title, onUndo) {
+  const shortTitle = title.length > 26 ? `${title.slice(0, 26)}…` : title;
+  const el = document.createElement("div");
+  el.className = "toast info";
+  el.textContent = `已归档「${shortTitle}」 `;
+  const undo = document.createElement("button");
+  undo.type = "button";
+  undo.className = "toast-detail-link toast-action-link";
+  undo.textContent = "撤销";
+  undo.addEventListener("click", async (event) => {
+    event.stopPropagation();
+    undo.disabled = true;
+    try {
+      if (await onUndo()) NotificationCenter.dismiss(el);
+    } finally {
+      undo.disabled = false;
+    }
+  });
+  el.appendChild(undo);
+  NotificationCenter.mount(el, { ms: 6000 });
+}
+
+async function setSessionArchived(session, archived, { showUndo = true } = {}) {
+  if (!session || !session.file || String(session.file).startsWith("ephemeral-")) {
+    toast("当前会话尚未保存，无法归档", "warning", 2600);
+    return false;
+  }
+  const file = session.file;
+  const isCurrent = state.activeFile === file || (state.session && state.session.sessionFile === file);
+  if (archived && isCurrent && (state.activeMsgCount || 0) === 0 && !state.sessions.some((item) => item.file === file)) {
+    toast("当前会话尚未发送消息，无需归档", "info", 2400);
+    return false;
+  }
+  const wasPinned = state.pinned.has(file);
+  const title = session.title || (els.sessionName && els.sessionName.value.trim()) || "未命名会话";
+  let result;
+  try {
+    result = await api.setSessionArchived(file, archived === true);
+  } catch (error) {
+    toast(`${archived ? "归档" : "取消归档"}失败：${errorText(error)}`, "error");
+    return false;
+  }
+  applyPinStateUpdate(result || {
+    archived: archived ? [...new Set([...state.archived, file])] : [...state.archived].filter((item) => item !== file),
+    pinned: archived ? [...state.pinned].filter((item) => item !== file) : [...state.pinned],
+  });
+  if (archived) {
+    if (isCurrent && !state.sessionArchivedOnly) {
+      if (window.WorkspaceTabs) WorkspaceTabs.closeSessionTab(file, { activateNext: false, force: true });
+      const next = pickSessionAfterDelete(state.sessions, file, state.cwd, state.archived);
+      if (next) {
+        if (window.WorkspaceTabs) WorkspaceTabs.openSession(next.file);
+        else await switchToSession(next.file);
+      } else {
+        await beginNewSession();
+      }
+    }
+    if (showUndo) {
+      showArchiveUndoToast(title, async () => {
+        const restored = await setSessionArchived({ ...session, file, title }, false, { showUndo: false });
+        if (!restored) return false;
+        if (wasPinned) {
+          const list = await api.setSessionPinned(file, true);
+          if (Array.isArray(list)) applyPinStateUpdate({ pinned: list });
+        }
+        if (isCurrent) {
+          if (window.WorkspaceTabs) WorkspaceTabs.openSession(file);
+          else await switchToSession(file);
+        }
+        return true;
+      });
+    }
+  } else {
+    const shortTitle = title.length > 26 ? `${title.slice(0, 26)}…` : title;
+    toast(`已取消归档「${shortTitle}」`, "info", 2200);
+  }
+  return true;
+}
+
+function activeSessionRecord() {
+  const file = state.activeFile || (state.session && state.session.sessionFile);
+  if (!file || String(file).startsWith("ephemeral-")) return null;
+  const listed = findSessionByFile(file);
+  if (listed) return listed;
+  if ((state.activeMsgCount || 0) <= 0) return null;
+  return { file, cwd: state.cwd, title: (els.sessionName && els.sessionName.value.trim()) || "当前会话" };
+}
+
+async function archiveActiveSession() {
+  const session = activeSessionRecord();
+  if (!session) {
+    toast("当前会话尚未发送消息，无需归档", "info", 2400);
+    return false;
+  }
+  const archived = !state.archived.has(session.file);
+  return setSessionArchived(session, archived);
+}
+
+async function togglePinActiveSession() {
+  const session = activeSessionRecord();
+  if (!session) {
+    toast("当前会话尚未发送消息，无法置顶", "info", 2400);
+    return false;
+  }
+  const pinned = await togglePin(session);
+  toast(pinned ? "已置顶当前会话" : "已取消置顶", "info", 1800);
+  return pinned;
+}
+
+async function setAutoPin(enabled) {
+  const next = enabled === true;
+  const previous = state.autoPin;
+  state.autoPin = next;
+  renderSidebarOptionsState();
+  try {
+    const saved = await api.setAutoPin(next);
+    state.autoPin = saved === true;
+    renderSidebarOptionsState();
+    return state.autoPin;
+  } catch (error) {
+    state.autoPin = previous;
+    renderSidebarOptionsState();
+    toast(`自动置顶设置保存失败：${errorText(error)}`, "error");
+    return previous;
+  }
+}
+
+/** 发送消息或加入发送队列时，自动解档并在开启「自动置顶」时立即加入置顶区。 */
+function ensureSessionAutoPinned(file, { persist = true } = {}) {
+  if (typeof file !== "string" || !file || file.startsWith("ephemeral-")) return false;
+  let changed = false;
+  if (state.archived && state.archived.has(file)) {
+    state.archived.delete(file);
+    changed = true;
+    if (persist && typeof api.setSessionArchived === "function") {
+      api.setSessionArchived(file, false).then((res) => {
+        if (res) applyPinStateUpdate(res);
+      }).catch(() => {});
+    }
+  }
+  if (state.autoPin && !state.pinned.has(file)) {
+    state.pinned.add(file);
+    changed = true;
+    if (persist && typeof api.setSessionPinned === "function") {
+      api.setSessionPinned(file, true).then((list) => {
+        if (Array.isArray(list)) applyPinStateUpdate({ pinned: list });
+      }).catch(() => {});
+    }
+  }
+  if (changed) {
+    if (typeof renderSidebarOptionsState === "function") renderSidebarOptionsState();
+    renderSessionList();
+  }
+  return changed;
 }
 
 /** 置顶区：跨项目，固定位于侧边栏顶部（项目之上）。
  *  点击其他项目的置顶会话时，主进程会用会话自己的 cwd 起/重挂进程。 */
 function renderPinnedList(matched) {
-  const pinnedItems = state.sessionActiveOnly
+  const pinnedItems = (state.sessionActiveOnly || state.sessionArchivedOnly)
     ? []
-    : matched.filter((s) => state.pinned.has(s.file));
+    : matched.filter((s) => state.pinned.has(s.file) && !state.archived.has(s.file));
   els.pinnedSection.hidden = !pinnedItems.length;
+  if (els.pinnedSectionCount) {
+    els.pinnedSectionCount.textContent = pinnedItems.length ? String(pinnedItems.length) : "";
+  }
+  if (els.btnUnpinAll) {
+    els.btnUnpinAll.hidden = pinnedItems.length < 2;
+  }
   if (!pinnedItems.length) {
     reconcileChildren(els.pinnedList, []);
     return;
@@ -1067,6 +1365,69 @@ function renderPinnedList(matched) {
     desired.push(sessionItemEl(pinnedItems[i], { showProject: true }));
   }
   reconcileChildren(els.pinnedList, desired);
+}
+
+async function unpinAllSessions() {
+  const previous = [...state.pinned].filter((file) => !state.archived.has(file));
+  if (!previous.length) return false;
+  for (const file of previous) {
+    const list = await api.setSessionPinned(file, false).catch(() => null);
+    if (Array.isArray(list)) state.pinned = new Set(list);
+    else state.pinned.delete(file);
+  }
+  renderSessionList();
+  const el = document.createElement("div");
+  el.className = "toast info";
+  el.textContent = `已取消全部 ${previous.length} 个置顶会话 `;
+  const undo = document.createElement("button");
+  undo.type = "button";
+  undo.className = "toast-detail-link toast-action-link";
+  undo.textContent = "撤销";
+  undo.addEventListener("click", async (event) => {
+    event.stopPropagation();
+    undo.disabled = true;
+    try {
+      for (const file of previous) {
+        const list = await api.setSessionPinned(file, true).catch(() => null);
+        if (Array.isArray(list)) state.pinned = new Set(list);
+      }
+      renderSessionList();
+      NotificationCenter.dismiss(el);
+    } finally {
+      undo.disabled = false;
+    }
+  });
+  el.appendChild(undo);
+  NotificationCenter.mount(el, { ms: 6000 });
+  return true;
+}
+
+if (els.btnUnpinAll) {
+  els.btnUnpinAll.addEventListener("click", (event) => {
+    event.stopPropagation();
+    unpinAllSessions();
+  });
+}
+
+let lastArchivedBarActive = null;
+function renderArchivedSessionBar() {
+  const bar = els.archivedSessionBar;
+  const activeFile = state.activeFile || (state.session && state.session.sessionFile);
+  const archived = !!(activeFile && state.archived && state.archived.has(activeFile));
+  if (bar) {
+    bar.hidden = !archived;
+    if (els.btnUnarchiveActiveKbd) {
+      els.btnUnarchiveActiveKbd.textContent = PiPlatform.shortcut("Ctrl+Alt+A");
+    }
+  }
+  if (lastArchivedBarActive !== archived) {
+    lastArchivedBarActive = archived;
+    if (typeof updateSendButtonTip === "function") updateSendButtonTip();
+  }
+}
+
+if (els.btnUnarchiveActive) {
+  els.btnUnarchiveActive.addEventListener("click", () => { archiveActiveSession(); });
 }
 
 let unscopedMoreBtn = null;
@@ -1088,13 +1449,39 @@ function renderSessionList() {
     for (const session of sessions) desired.push(sessionItemEl(session, opts));
   };
   let visible = [];
-  if (state.sessionActiveOnly) {
+  if (state.sessionArchivedOnly) {
+    // 只看已归档：跨工作区平铺，保留清晰的项目徽章（顶部状态条显示计数与返回全部）
+    visible = matched;
+    for (const session of visible) desired.push(sessionItemEl(session, { showProject: true, placement: "archived" }));
+  } else if (state.sessionActiveOnly) {
     // 只看运行中 / 待查看：跨工作区平铺（含置顶会话），工作区树暂时收起
     const running = matched.filter((s) => state.runningSessions.has(s.file));
     const attention = matched.filter((s) => !state.runningSessions.has(s.file) && sessionNeedsAttention(s.file));
     appendStatusGroup("运行中", running, "running", { showProject: true, placement: "running" });
     appendStatusGroup("待查看", attention, "attention", { showProject: true, placement: "attention" });
     visible = [...running, ...attention];
+  } else if (state.sidebarGroupByProject === false) {
+    // 平铺最近会话（反重力风格）：不按项目折叠，每条会话展示清晰的项目徽章
+    const recent = matched.filter((s) => !state.pinned.has(s.file));
+    const expanded = expandedProjectSessionCwds.has("__flat__");
+    visible = expanded ? recent : recent.slice(0, UNSCOPED_SESSION_LIMIT);
+    for (const session of visible) desired.push(sessionItemEl(session, { showProject: true, placement: "flat" }));
+    if (recent.length > UNSCOPED_SESSION_LIMIT) {
+      if (!unscopedMoreBtn) {
+        unscopedMoreBtn = document.createElement("button");
+        unscopedMoreBtn.type = "button";
+        unscopedMoreBtn.innerHTML = `<span></span>${PROJECT_EXPAND_ICON}`;
+      }
+      unscopedMoreBtn.dataset.unscoped = "flat";
+      const cls = "project-session-more" + (expanded ? " expanded" : "");
+      if (unscopedMoreBtn.className !== cls) unscopedMoreBtn.className = cls;
+      const aria = expanded ? "true" : "false";
+      if (unscopedMoreBtn.getAttribute("aria-expanded") !== aria) unscopedMoreBtn.setAttribute("aria-expanded", aria);
+      const label = expanded ? "收起" : `展开显示（${recent.length - UNSCOPED_SESSION_LIMIT}）`;
+      const span = unscopedMoreBtn.firstElementChild;
+      if (span && span.textContent !== label) span.textContent = label;
+      desired.push(unscopedMoreBtn);
+    }
   } else {
     const unscoped = matched.filter((s) => !state.pinned.has(s.file) && isRecentUnscopedSession(s));
     const expanded = expandedProjectSessionCwds.has("");
@@ -1104,9 +1491,9 @@ function renderSessionList() {
       if (!unscopedMoreBtn) {
         unscopedMoreBtn = document.createElement("button");
         unscopedMoreBtn.type = "button";
-        unscopedMoreBtn.dataset.unscoped = "1";
         unscopedMoreBtn.innerHTML = `<span></span>${PROJECT_EXPAND_ICON}`;
       }
+      unscopedMoreBtn.dataset.unscoped = "1";
       const cls = "project-session-more" + (expanded ? " expanded" : "");
       if (unscopedMoreBtn.className !== cls) unscopedMoreBtn.className = cls;
       const aria = expanded ? "true" : "false";
@@ -1124,11 +1511,15 @@ function renderSessionList() {
   }
 
   if (!visible.length && !contentMatchCount) {
-    const label = state.sessionActiveOnly
-      ? "暂无运行中或待查看会话"
-      : contentSearchPending
-        ? "正在搜索会话内容…"
-        : state.sessionFilter.trim() ? "没有匹配的会话" : "暂无未分组会话";
+    const label = state.sessionArchivedOnly
+      ? (state.sessionFilter.trim() ? "没有匹配的已归档会话" : "暂无已归档会话")
+      : state.sessionActiveOnly
+        ? "暂无运行中或待查看会话"
+        : contentSearchPending
+          ? "正在搜索会话内容…"
+          : state.sessionFilter.trim()
+            ? "没有匹配的会话"
+            : state.sidebarGroupByProject === false ? "暂无会话" : "暂无未分组会话";
     if (!unscopedEmptyEl) {
       unscopedEmptyEl = document.createElement("div");
       unscopedEmptyEl.className = "project-session-empty";
@@ -1138,15 +1529,19 @@ function renderSessionList() {
   } else {
     reconcileChildren(els.sessionList, desired);
   }
-  const showUnscoped = state.sessionActiveOnly || !unscopedCollapsed || !!state.sessionFilter.trim();
-  els.unscopedGroup.classList.toggle("active-only", state.sessionActiveOnly);
-  els.unscopedHead.hidden = state.sessionActiveOnly;
+  const flatMode = state.sessionActiveOnly || state.sessionArchivedOnly || state.sidebarGroupByProject === false;
+  const showUnscoped = flatMode || !unscopedCollapsed || !!state.sessionFilter.trim();
+  els.unscopedGroup.classList.toggle("active-only", flatMode);
+  els.unscopedHead.hidden = flatMode;
   els.unscopedHead.setAttribute("aria-expanded", String(showUnscoped));
   els.unscopedHead.classList.toggle("expanded", showUnscoped);
   els.unscopedHead.classList.toggle("active", !!state.cwd && isEmptyProjectCwd(state.cwd));
   els.sessionList.hidden = !showUnscoped;
   renderProjects({ syncTabstop: false, matched });
+  renderSidebarOptionsState();
+  renderArchivedSessionBar();
   ensureSessionRowTabstop();
+  if (isSidebarOptionsMenuOpen()) positionSidebarOptionsMenu();
   if (window.WorkspaceTabs) WorkspaceTabs.render();
 }
 
@@ -1218,8 +1613,8 @@ async function refreshPoolStatus(render = true) {
   applyRunningSessions(running, render);
 }
 
-function pickSessionAfterDelete(sessions, deletedFile, cwd) {
-  const remaining = sessions.filter((session) => session.file !== deletedFile);
+function pickSessionAfterDelete(sessions, deletedFile, cwd, archivedSet = null) {
+  const remaining = sessions.filter((session) => session.file !== deletedFile && !(archivedSet && archivedSet.has(session.file)));
   return remaining.find((session) => session.cwd === cwd) || remaining[0] || null;
 }
 
@@ -1257,11 +1652,16 @@ async function deleteSession(session) {
     const list = await api.setSessionPinned(file, false);
     if (Array.isArray(list)) state.pinned = new Set(list);
   }
+  if (state.archived.has(file)) {
+    const resArchive = await api.setSessionArchived(file, false);
+    if (resArchive && Array.isArray(resArchive.archived)) state.archived = new Set(resArchive.archived);
+  }
+  renderSidebarOptionsState();
   if (window.WorkspaceTabs) WorkspaceTabs.closeSessionTab(file, { activateNext: !isCurrent, force: true });
   renderSessionList();
   toast("会话已删除", "info", 2500);
   if (!isCurrent) return;
-  const next = pickSessionAfterDelete(state.sessions, file, state.cwd);
+  const next = pickSessionAfterDelete(state.sessions, file, state.cwd, state.archived);
   if (next) {
     if (window.WorkspaceTabs) WorkspaceTabs.openSession(next.file);
     else await switchToSession(next.file);
@@ -1384,6 +1784,9 @@ async function fetchSessionSnapshot() {
   const stubs = [...pendingStubs.values()].map((s) => s.entry);
   state.sessions = [...stubs, ...res.sessions];
   if (Array.isArray(res.pinned)) state.pinned = new Set(res.pinned);
+  if (Array.isArray(res.archived)) state.archived = new Set(res.archived);
+  if (typeof res.autoPin === "boolean") state.autoPin = res.autoPin;
+  renderSidebarOptionsState();
   refreshContextReferencePopup();
   return true;
 }
@@ -1407,19 +1810,283 @@ function refreshSessionsDebounced() {
   sessionsTimer = setTimeout(refreshSessions, 1200);
 }
 
-// --- 只看运行中·待查看 / 搜索 / 未分组开合 ---
+// --- 侧边栏显示与筛选选项弹层（分段筛选 / 按项目分组 / 自动置顶） / 搜索 / 未分组开合 ---
 
-function setSessionActiveOnly(on) {
-  state.sessionActiveOnly = !!on;
-  if (els.btnActiveSessions) {
-    els.btnActiveSessions.classList.toggle("active", state.sessionActiveOnly);
-    PiTooltip.setText(els.btnActiveSessions, state.sessionActiveOnly ? "显示全部会话" : "只看运行中 / 待查看");
+const SIDEBAR_ACTIVE_ICON =
+  '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2.1 1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+function renderSidebarOptionsState() {
+  const activeOnly = !!state.sessionActiveOnly;
+  const archivedOnly = !!state.sessionArchivedOnly;
+  const groupByProject = state.sidebarGroupByProject !== false;
+  const autoPin = state.autoPin === true;
+  const archivedCount = state.sessions.reduce((count, s) => count + (state.archived.has(s.file) ? 1 : 0), 0);
+  const activeCount = state.sessions.reduce(
+    (count, s) => count + (!state.archived.has(s.file) && (state.runningSessions.has(s.file) || sessionNeedsAttention(s.file)) ? 1 : 0),
+    0,
+  );
+  if (els.projectsSectionTitle) {
+    const base = groupByProject ? "工作区" : "最近会话";
+    els.projectsSectionTitle.textContent = archivedOnly
+      ? `${base}（已归档）`
+      : activeOnly
+        ? `${base}（进行中）`
+        : base;
   }
+  if (els.btnArchivedSessions) {
+    els.btnArchivedSessions.classList.toggle("active", archivedOnly);
+    els.btnArchivedSessions.setAttribute("aria-pressed", String(archivedOnly));
+    PiTooltip.setText(
+      els.btnArchivedSessions,
+      archivedOnly
+        ? "返回全部会话"
+        : archivedCount > 0 ? `查看已归档会话（${archivedCount}）` : "查看已归档会话",
+    );
+  }
+  if (els.archivedSessionsBadge) {
+    els.archivedSessionsBadge.hidden = archivedCount === 0;
+    els.archivedSessionsBadge.textContent = archivedCount > 99 ? "99+" : String(archivedCount);
+  }
+  if (els.sidebarFilterBanner) {
+    const showBanner = archivedOnly || activeOnly;
+    els.sidebarFilterBanner.hidden = !showBanner;
+    if (showBanner) {
+      if (els.sidebarFilterBannerIcon) {
+        els.sidebarFilterBannerIcon.innerHTML = archivedOnly ? SESSION_ARCHIVE_ICON : SIDEBAR_ACTIVE_ICON;
+      }
+      if (els.sidebarFilterBannerLabel) {
+        els.sidebarFilterBannerLabel.textContent = archivedOnly
+          ? `已归档 · ${archivedCount}`
+          : `进行中与待查看 · ${activeCount}`;
+      }
+    }
+  }
+  if (els.btnActiveSessions) {
+    els.btnActiveSessions.classList.toggle("active", activeOnly || !groupByProject);
+    const tip = archivedOnly
+      ? "显示与筛选选项（仅看已归档）"
+      : activeOnly
+        ? "显示与筛选选项（仅看进行中）"
+        : "显示与筛选选项";
+    PiTooltip.setText(els.btnActiveSessions, tip);
+  }
+  if (els.sidebarFilterAll) els.sidebarFilterAll.setAttribute("aria-pressed", String(!activeOnly && !archivedOnly));
+  if (els.sidebarFilterActive) els.sidebarFilterActive.setAttribute("aria-pressed", String(activeOnly));
+  if (els.sidebarFilterArchived) els.sidebarFilterArchived.setAttribute("aria-pressed", String(archivedOnly));
+  if (els.sidebarArchivedCount) {
+    els.sidebarArchivedCount.hidden = archivedCount === 0;
+    els.sidebarArchivedCount.textContent = String(archivedCount);
+  }
+  if (els.sidebarOptionGroupByProject) els.sidebarOptionGroupByProject.setAttribute("aria-checked", String(groupByProject));
+  if (els.sidebarOptionAutoPin) els.sidebarOptionAutoPin.setAttribute("aria-checked", String(autoPin));
+  if (els.btnAutoPin) {
+    els.btnAutoPin.classList.toggle("active", autoPin);
+    els.btnAutoPin.setAttribute("aria-pressed", String(autoPin));
+    els.btnAutoPin.textContent = autoPin ? "已开启" : "已关闭";
+    els.btnAutoPin.setAttribute("aria-label", autoPin ? "发送消息时自动置顶会话：已开启" : "发送消息时自动置顶会话：已关闭");
+  }
+}
+
+function setSidebarFilterMode(mode) {
+  state.sessionActiveOnly = mode === "active";
+  state.sessionArchivedOnly = mode === "archived";
+  renderSidebarOptionsState();
   renderSessionList();
 }
 
-if (els.btnActiveSessions) {
+function setSessionActiveOnly(on) {
+  setSidebarFilterMode(on ? "active" : "all");
+}
+
+function setSessionArchivedOnly(on) {
+  setSidebarFilterMode(on ? "archived" : "all");
+}
+
+function setSidebarGroupByProject(enabled) {
+  state.sidebarGroupByProject = enabled !== false;
+  saveGroupByProject(state.sidebarGroupByProject);
+  renderSidebarOptionsState();
+  renderSessionList();
+}
+
+function isSidebarOptionsMenuOpen() {
+  return !!(els.sidebarOptionsMenu && !els.sidebarOptionsMenu.classList.contains("hidden"));
+}
+
+function positionSidebarOptionsMenu() {
+  const menu = els.sidebarOptionsMenu;
+  const trigger = els.btnActiveSessions;
+  if (!menu || !trigger) return;
+  const rect = trigger.getBoundingClientRect();
+  const edge = 8;
+  const width = menu.offsetWidth || 268;
+  const height = menu.offsetHeight || 132;
+  let left = rect.left;
+  if (left + width > window.innerWidth - edge) left = rect.right - width;
+  left = Math.max(edge, Math.min(left, window.innerWidth - width - edge));
+  let top = rect.bottom + 6;
+  if (top + height > window.innerHeight - edge) top = Math.max(edge, rect.top - height - 6);
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+  menu.classList.toggle("tip-below", top < 110);
+}
+
+function closeSidebarOptionsMenu({ restoreFocus = false } = {}) {
+  if (!isSidebarOptionsMenuOpen()) return;
+  els.sidebarOptionsMenu.classList.add("hidden");
+  els.sidebarOptionsMenu.classList.remove("show-auto-pin-tip");
+  if (els.btnActiveSessions) {
+    els.btnActiveSessions.classList.remove("open");
+    els.btnActiveSessions.setAttribute("aria-expanded", "false");
+    if (restoreFocus) els.btnActiveSessions.focus();
+  }
+}
+
+function openSidebarOptionsMenu() {
+  const menu = els.sidebarOptionsMenu;
+  const trigger = els.btnActiveSessions;
+  if (!menu || !trigger) return;
+  closeSessionMenu();
+  renderSidebarOptionsState();
+  menu.classList.remove("hidden", "show-auto-pin-tip");
+  trigger.classList.add("open");
+  trigger.setAttribute("aria-expanded", "true");
+  positionSidebarOptionsMenu();
+}
+
+function sidebarOptionRows() {
+  return [els.sidebarOptionGroupByProject, els.sidebarOptionAutoPin].filter(Boolean);
+}
+
+if (els.btnArchivedSessions) {
+  els.btnArchivedSessions.addEventListener("click", (event) => {
+    event.stopPropagation();
+    closeSidebarOptionsMenu();
+    setSessionArchivedOnly(!state.sessionArchivedOnly);
+  });
+}
+
+if (els.btnClearSidebarFilter) {
+  els.btnClearSidebarFilter.addEventListener("click", (event) => {
+    event.stopPropagation();
+    setSidebarFilterMode("all");
+  });
+}
+
+if (els.btnActiveSessions && els.sidebarOptionsMenu) {
+  els.btnActiveSessions.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (isSidebarOptionsMenuOpen()) closeSidebarOptionsMenu();
+    else {
+      openSidebarOptionsMenu();
+      els.sidebarOptionGroupByProject?.focus({ preventScroll: true });
+    }
+  });
+  els.sidebarOptionsMenu.addEventListener("click", (event) => {
+    const filterBtn = event.target.closest("[data-sidebar-filter]");
+    if (!filterBtn) return;
+    event.stopPropagation();
+    setSidebarFilterMode(filterBtn.dataset.sidebarFilter);
+  });
+  els.sidebarOptionGroupByProject?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    setSidebarGroupByProject(state.sidebarGroupByProject === false);
+  });
+  els.sidebarOptionAutoPin?.addEventListener("click", (event) => {
+    if (event.target.closest("#sidebar-auto-pin-info")) return;
+    event.stopPropagation();
+    setAutoPin(!state.autoPin);
+  });
+  els.sidebarAutoPinInfo?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    els.sidebarAutoPinInfo.focus({ preventScroll: true });
+    els.sidebarOptionsMenu.classList.add("show-auto-pin-tip");
+  });
+  els.sidebarAutoPinInfo?.addEventListener("pointerenter", () => {
+    els.sidebarOptionsMenu.classList.add("show-auto-pin-tip");
+  });
+  els.sidebarAutoPinInfo?.addEventListener("pointerleave", () => {
+    if (document.activeElement !== els.sidebarAutoPinInfo) {
+      els.sidebarOptionsMenu.classList.remove("show-auto-pin-tip");
+    }
+  });
+  els.sidebarAutoPinInfo?.addEventListener("focus", () => {
+    els.sidebarOptionsMenu.classList.add("show-auto-pin-tip");
+  });
+  els.sidebarAutoPinInfo?.addEventListener("blur", () => {
+    els.sidebarOptionsMenu.classList.remove("show-auto-pin-tip");
+  });
+  els.sidebarOptionsMenu.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeSidebarOptionsMenu({ restoreFocus: true });
+      return;
+    }
+    if (event.key === "Tab") {
+      closeSidebarOptionsMenu();
+      return;
+    }
+    const rows = sidebarOptionRows();
+    const index = rows.indexOf(document.activeElement);
+    if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+      event.preventDefault();
+      let next = 0;
+      if (event.key === "Home") next = 0;
+      else if (event.key === "End") next = rows.length - 1;
+      else if (index < 0) next = event.key === "ArrowUp" ? rows.length - 1 : 0;
+      else next = (index + (event.key === "ArrowUp" ? -1 : 1) + rows.length) % rows.length;
+      rows[next]?.focus();
+      return;
+    }
+    if ((event.key === "Enter" || event.key === " ") && index >= 0) {
+      event.preventDefault();
+      rows[index].click();
+    }
+  });
+  document.addEventListener("pointerdown", (event) => {
+    if (!isSidebarOptionsMenuOpen()) return;
+    if (els.sidebarOptionsMenu.contains(event.target) || els.btnActiveSessions.contains(event.target)) return;
+    closeSidebarOptionsMenu();
+  }, true);
+  window.addEventListener("blur", () => closeSidebarOptionsMenu());
+  window.addEventListener("resize", () => {
+    if (isSidebarOptionsMenuOpen()) positionSidebarOptionsMenu();
+  });
+  sidebarScrollEl?.addEventListener("scroll", () => closeSidebarOptionsMenu(), { passive: true });
+} else if (els.btnActiveSessions) {
   els.btnActiveSessions.addEventListener("click", () => setSessionActiveOnly(!state.sessionActiveOnly));
+}
+
+if (els.btnAutoPin) {
+  els.btnAutoPin.addEventListener("click", () => { setAutoPin(!state.autoPin); });
+}
+renderSidebarOptionsState();
+
+// 与反重力（Antigravity）一致的一键归档与置顶快捷键：
+// macOS: ⌥⌘A 归档 / ⌥⌘P 置顶；Windows & Linux: Ctrl+Alt+A 归档 / Ctrl+Alt+P（及 Alt+Shift+P）置顶。
+if (typeof Shortcuts !== "undefined" && typeof Shortcuts.register === "function") {
+  Shortcuts.register({
+    keys: "Ctrl+Alt+A",
+    group: "会话与导航",
+    desc: "归档 / 取消归档当前会话",
+    when: () => !Shortcuts.dialogOpen(),
+    run: () => { archiveActiveSession(); },
+  });
+  Shortcuts.register({
+    keys: "Ctrl+Alt+P",
+    group: "会话与导航",
+    desc: "置顶 / 取消置顶当前会话",
+    when: () => !Shortcuts.dialogOpen(),
+    run: () => { togglePinActiveSession(); },
+  });
+  if (typeof PiPlatform !== "undefined" && !PiPlatform.isMac) {
+    Shortcuts.register({
+      keys: "Alt+Shift+P",
+      when: () => !Shortcuts.dialogOpen(),
+      run: () => { togglePinActiveSession(); },
+    });
+  }
 }
 
 /** 搜索框平时收起（DSH 工作区标题行的放大镜），快捷键与命令面板通过这里展开并聚焦 */
@@ -1519,6 +2186,7 @@ function highlightQueryInSnippet(snippet, query) {
 
 function renderContentMatchGroup(target, excludeFiles) {
   const matches = state.sessionSearchMatches.filter(({ file }) => !excludeFiles.has(file)
+    && (state.sessionArchivedOnly ? state.archived.has(file) : !state.archived.has(file))
     && (!state.sessionActiveOnly || state.runningSessions.has(file) || sessionNeedsAttention(file)));
   if (!matches.length) return 0;
   const head = document.createElement("div");

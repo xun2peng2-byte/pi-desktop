@@ -90,7 +90,10 @@ function registerRuntime(deps) {
 function registerFileAndOpeners(deps) {
   let projectOpeners;
   deps.registerFileIpc({
-    openDefaultPath: (target) => projectOpeners.openDefaultPath(target),
+    openDefaultPath: (target, options) => projectOpeners.openDefaultPath(target, options),
+    getWincCommand: (options) => projectOpeners.getOpenerCommand("winc", options),
+    chooseWincCommand: (event) => projectOpeners.chooseWincExecutable(event),
+    launchProjectOpener: deps.launchProjectOpener,
     mapAgentPath: deps.mapAgentPath,
     filePreview: deps.filePreview,
     ipcMain: deps.ipcMain,
@@ -103,6 +106,7 @@ function registerFileAndOpeners(deps) {
     BrowserWindow: deps.BrowserWindow,
     getWindow: deps.getWindow,
     getCurrentCwd: () => deps.channelManager.getCurrentCwd(),
+    getProjects: deps.getProjects,
     fileAccess: deps.fileAccess,
     git: deps.git,
     spawn: deps.spawn,

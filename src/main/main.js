@@ -743,6 +743,17 @@ function initDeferredServices() {
     onChannelEvent: (payload) => {
       if (remoteControl) remoteControl.forwardChannelEvent(payload);
     },
+    onUserMessageSent: (sessionFile) => {
+      const archived = configStore.unarchiveIfNeeded(sessionFile);
+      const pinned = configStore.getAutoPin() ? configStore.ensurePinned(sessionFile) : null;
+      if (pinned || archived) {
+        sendToRenderer("pi:event", {
+          type: "__pin_state__",
+          ...(pinned ? { pinned } : {}),
+          ...(archived ? { archived } : {}),
+        });
+      }
+    },
     smokeLog,
     dev: DEV,
     historyCacheDir: path.join(app.getPath("userData"), "session-history-index"),
@@ -971,6 +982,7 @@ function initDeferredServices() {
     dialog,
     BrowserWindow,
     workspaceCheckpoints,
+    sendToRenderer,
   });
 
   const restartIdleChannels = () => resourceReloader.restartIdleChannels();
@@ -996,6 +1008,7 @@ function initDeferredServices() {
   const platformIpc = registerPlatformIpc({
     piServices,
     filePreview,
+    getProjects,
     getGeneralSettings: () => readGeneralSettings(configStore.load(), defaultEmptyProjectCwd),
     mapAgentPath: (value) => agentRuntime.toHostPath(value),
     ipcMain,

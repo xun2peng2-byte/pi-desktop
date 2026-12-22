@@ -7,6 +7,7 @@ const WINDOWS_NATIVE_EXTENSIONS = new Set([".exe", ".com"]);
 const WINDOWS_SCRIPT_EXTENSIONS = new Set([".cmd", ".bat"]);
 const OPENER_BIN_ENV = "PI_DESKTOP_PROJECT_OPENER_BIN";
 const OPENER_TARGET_ENV = "PI_DESKTOP_PROJECT_OPENER_TARGET";
+const OPENER_ARG_ENV_PREFIX = "PI_DESKTOP_PROJECT_OPENER_ARG_";
 
 function windowsCommandRank(command) {
   const ext = path.extname(String(command)).toLowerCase();
@@ -34,6 +35,8 @@ function selectProjectOpenerCommand(commands, platform = process.platform) {
 
 function createProjectOpenerSpawnSpec(command, target, options = {}) {
   const platform = options.platform || process.platform;
+  const isArgList = Array.isArray(target);
+  const argList = isArgList ? target.map((item) => String(item)) : [String(target)];
   const baseOptions = {
     detached: true,
     stdio: "ignore",
@@ -41,31 +44,52 @@ function createProjectOpenerSpawnSpec(command, target, options = {}) {
   };
 
   if (platform === "darwin" && command.endsWith(".app")) {
-    return { command: "/usr/bin/open", args: ["-a", command, target], options: baseOptions };
+    const args = isArgList && argList.length > 1
+      ? ["-a", command, "--args", ...argList]
+      : ["-a", command, ...argList];
+    return { command: "/usr/bin/open", args, options: baseOptions };
   }
 
   if (platform === "win32" && WINDOWS_SCRIPT_EXTENSIONS.has(path.extname(command).toLowerCase())) {
     const baseEnv = options.env || process.env;
-    const env = {
-      ...baseEnv,
-      [OPENER_BIN_ENV]: command,
-      [OPENER_TARGET_ENV]: target,
-    };
     const comspec = baseEnv.ComSpec || baseEnv.COMSPEC || "cmd.exe";
+    if (!isArgList) {
+      const env = {
+        ...baseEnv,
+        [OPENER_BIN_ENV]: command,
+        [OPENER_TARGET_ENV]: argList[0],
+      };
+      return {
+        command: comspec,
+        args: ["/d", "/s", "/c", `""%${OPENER_BIN_ENV}%" "%${OPENER_TARGET_ENV}%""`],
+        options: {
+          ...baseOptions,
+          env,
+          // cmd.exe parses the text after /c itself. Passing it verbatim preserves
+          // the nested quotes around paths containing spaces or shell metacharacters.
+          windowsVerbatimArguments: true,
+        },
+      };
+    }
+    const env = { ...baseEnv, [OPENER_BIN_ENV]: command };
+    const argTokens = argList.map((value, index) => {
+      const key = `${OPENER_ARG_ENV_PREFIX}${index}`;
+      env[key] = value;
+      return `"%${key}%"`;
+    });
+    const cmdLine = [`"%${OPENER_BIN_ENV}%"`, ...argTokens].join(" ");
     return {
       command: comspec,
-      args: ["/d", "/s", "/c", `""%${OPENER_BIN_ENV}%" "%${OPENER_TARGET_ENV}%""`],
+      args: ["/d", "/s", "/c", `"${cmdLine}"`],
       options: {
         ...baseOptions,
         env,
-        // cmd.exe parses the text after /c itself. Passing it verbatim preserves
-        // the nested quotes around paths containing spaces or shell metacharacters.
         windowsVerbatimArguments: true,
       },
     };
   }
 
-  return { command, args: [target], options: baseOptions };
+  return { command, args: argList, options: baseOptions };
 }
 
 /** Launch an IDE and report both synchronous spawn failures and async ENOENT errors. */

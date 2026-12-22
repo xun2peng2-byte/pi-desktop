@@ -816,6 +816,17 @@ window.TerminalWorkspace = (() => {
       `<span class="tw-git-del">-${stats.del}</span>`;
   }
 
+  function gitFileStatusMeta(file) {
+    if (file?.untracked) return { key: "untracked", cls: "u", glyph: "?", label: "未跟踪" };
+    const raw = String(file?.status || "").trim().toLowerCase();
+    if (raw === "untracked" || raw === "?") return { key: "untracked", cls: "u", glyph: "?", label: "未跟踪" };
+    if (raw === "added" || raw === "a" || raw === "c") return { key: "added", cls: "a", glyph: "A", label: "新增" };
+    if (raw === "deleted" || raw === "d") return { key: "deleted", cls: "d", glyph: "D", label: "删除" };
+    if (raw === "renamed" || raw === "r") return { key: "renamed", cls: "r", glyph: "R", label: "重命名" };
+    if (raw === "conflict" || raw === "u") return { key: "conflict", cls: "c", glyph: "U", label: "冲突" };
+    return { key: "modified", cls: "m", glyph: "M", label: "修改" };
+  }
+
   function gitStatsSignature(stats) {
     if (!stats || !stats.ok) return "none";
     const fileSig = Array.isArray(stats.files)
@@ -4026,7 +4037,8 @@ window.TerminalWorkspace = (() => {
     if (gitStats && gitStats.ok && Array.isArray(gitStats.files)) {
       const gitRoot = gitStats.root || baseCwd;
       for (const f of gitStats.files) {
-        if (!f || !f.path || f.status === "D") continue;
+        const statusMeta = gitFileStatusMeta(f);
+        if (!f || !f.path || statusMeta.key === "deleted") continue;
         const resolved = joinWorkspacePath(gitRoot, f.path);
         const key = normPathKey(resolved);
         if (seen.has(key) || pane.outputClearedPaths?.has(key)) continue;
@@ -4040,7 +4052,7 @@ window.TerminalWorkspace = (() => {
         if (isImage && (!thumb || (!thumb.loading && !thumb.url)) && rightDrawerTab === "outputs") {
           ensureGitImageThumb(resolved);
         }
-        const isNew = !!f.untracked || f.status === "A";
+        const isNew = statusMeta.key === "untracked" || statusMeta.key === "added";
         merged.push({
           resolved,
           name,
@@ -4584,7 +4596,7 @@ window.TerminalWorkspace = (() => {
       return;
     }
     try {
-      const res = await api.gitWorkspaceDiff(cwd, { path: filePath, untracked: !!untracked });
+      const res = await api.gitWorkspaceDiff(cwd, { file: filePath, untracked: !!untracked });
       if (preview !== changesPreview) return;
       changesPreview.loading = false;
       if (!res || res.ok === false) {
@@ -4813,13 +4825,12 @@ window.TerminalWorkspace = (() => {
       return `${header}<div class="tw-empty-filter">工作区干净，没有未提交的改动</div>`;
     }
     const rows = files.map((f) => {
-      const statusCls = f.untracked ? "u" : (f.status === "D" ? "d" : f.status === "A" ? "a" : "m");
-      const statusLabel = f.untracked ? "?" : (f.status || "M");
+      const statusMeta = gitFileStatusMeta(f);
       const statSpan = (f.add || f.del)
         ? `<span class="tw-chg-nums"><em class="tw-git-add">+${f.add}</em> <em class="tw-git-del">-${f.del}</em></span>`
         : "";
       return `<button type="button" class="tw-chg-row" data-chg-file="${esc(f.path)}" data-chg-untracked="${f.untracked ? "1" : "0"}" title="${esc(f.path)}">` +
-        `  <span class="tw-chg-badge is-${statusCls}">${esc(statusLabel)}</span>` +
+        `  <span class="tw-chg-badge is-${statusMeta.cls}" title="${statusMeta.label}">${statusMeta.glyph}</span>` +
         `  <span class="tw-chg-path">${esc(f.path)}</span>` +
         `  ${statSpan}` +
         `</button>`;
@@ -4851,6 +4862,7 @@ window.TerminalWorkspace = (() => {
 
     const prevOutScrollTop = rightDrawerTab === "outputs" ? (drawer.querySelector(".tw-out-scroll")?.scrollTop || 0) : 0;
     const prevChgScrollTop = rightDrawerTab === "changes" ? (drawer.querySelector(".tw-chg-list")?.scrollTop || 0) : 0;
+    const prevTabsScrollLeft = drawer.querySelector(".tw-drawer-tab-strip")?.scrollLeft || 0;
     const activeSearchEl = document.activeElement && drawer.contains(document.activeElement)
       && ["tw-out-search", "tw-exp-search", "tw-wf-search-input"].includes(document.activeElement.id)
       ? {
@@ -4870,19 +4882,27 @@ window.TerminalWorkspace = (() => {
 
     drawer.innerHTML =
       `<div class="tw-drawer-tabs">` +
-      `  <button type="button" class="tw-drawer-tab${rightDrawerTab === "outputs" ? " active" : ""}" data-drawer-tab="outputs">${ICONS.grid}<span>产物</span>${outBadge}</button>` +
-      `  <button type="button" class="tw-drawer-tab${rightDrawerTab === "files" ? " active" : ""}" data-drawer-tab="files">${ICONS.fileTree}<span>文件</span></button>` +
-      `  <button type="button" class="tw-drawer-tab${rightDrawerTab === "changes" ? " active" : ""}" data-drawer-tab="changes">${ICONS.diff}<span>改动</span>${countBadge}</button>` +
-      `  <button type="button" class="tw-drawer-tab${rightDrawerTab === "workflows" ? " active" : ""}" data-drawer-tab="workflows">${ICONS.workflow}<span>工作流</span></button>` +
-      `  <button type="button" class="tw-drawer-tab${rightDrawerTab === "swarm" ? " active" : ""}" data-drawer-tab="swarm">${ICONS.swarm}<span>蜂群</span>${swarmBadge}</button>` +
-      `  <span class="tw-drawer-spacer"></span>` +
-      (rightDrawerTab === "workflows"
-        ? `<button type="button" class="tw-mini-btn" data-wf-open-form="new" title="新建工作流">${ICONS.plus}</button>` +
-          `<button type="button" class="tw-mini-btn" data-wf-open-form="import" title="导入 Warp YAML">${ICONS.importIcon}</button>`
-        : "") +
-      `  <button type="button" class="tw-mini-btn" data-drawer-close title="收起抽屉">${ICONS.close}</button>` +
+      `  <div class="tw-drawer-tab-strip" role="tablist">` +
+      `    <button type="button" class="tw-drawer-tab${rightDrawerTab === "outputs" ? " active" : ""}" data-drawer-tab="outputs">${ICONS.grid}<span>产物</span>${outBadge}</button>` +
+      `    <button type="button" class="tw-drawer-tab${rightDrawerTab === "files" ? " active" : ""}" data-drawer-tab="files">${ICONS.fileTree}<span>文件</span></button>` +
+      `    <button type="button" class="tw-drawer-tab${rightDrawerTab === "changes" ? " active" : ""}" data-drawer-tab="changes">${ICONS.diff}<span>改动</span>${countBadge}</button>` +
+      `    <button type="button" class="tw-drawer-tab${rightDrawerTab === "workflows" ? " active" : ""}" data-drawer-tab="workflows">${ICONS.workflow}<span>工作流</span></button>` +
+      `    <button type="button" class="tw-drawer-tab${rightDrawerTab === "swarm" ? " active" : ""}" data-drawer-tab="swarm">${ICONS.swarm}<span>蜂群</span>${swarmBadge}</button>` +
+      `  </div>` +
+      `  <div class="tw-drawer-actions">` +
+      `    <button type="button" class="tw-mini-btn" data-drawer-close title="收起抽屉" aria-label="收起抽屉">${ICONS.close}</button>` +
+      `  </div>` +
       `</div>` +
       `<div class="tw-drawer-content">${bodyHtml}</div>`;
+
+    const tabStrip = drawer.querySelector(".tw-drawer-tab-strip");
+    if (tabStrip) {
+      if (prevTabsScrollLeft > 0) tabStrip.scrollLeft = prevTabsScrollLeft;
+      const activeTabBtn = tabStrip.querySelector(".tw-drawer-tab.active");
+      if (activeTabBtn && typeof activeTabBtn.scrollIntoView === "function") {
+        activeTabBtn.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+    }
 
     if (rightDrawerTab === "swarm") {
       const contentEl = drawer.querySelector(".tw-drawer-content");
@@ -5010,7 +5030,11 @@ window.TerminalWorkspace = (() => {
       : `<div class="tw-empty-filter">暂无匹配的工作流；支持在项目 <code>.pi/workflows/</code> 或 <code>.warp/workflows/</code> 下放置 YAML</div>`;
 
     return composerHtml +
-      `<div class="tw-wf-search">${ICONS.search}<input type="search" id="tw-wf-search-input" value="${esc(workflowQuery)}" placeholder="搜索工作流模板…" /></div>` +
+      `<div class="tw-drawer-subhead">` +
+      `  <div class="tw-wf-search">${ICONS.search}<input type="search" id="tw-wf-search-input" value="${esc(workflowQuery)}" placeholder="搜索工作流模板…" /></div>` +
+      `  <button type="button" class="tw-mini-btn${workflowComposerMode === "new" ? " active" : ""}" data-wf-open-form="new" title="新建工作流">${ICONS.plus}</button>` +
+      `  <button type="button" class="tw-mini-btn${workflowComposerMode === "import" ? " active" : ""}" data-wf-open-form="import" title="导入 Warp YAML">${ICONS.importIcon}</button>` +
+      `</div>` +
       `<div class="tw-wf-tags">${tags.map((t) => `<button type="button" class="tw-chip${workflowTag === t ? " active" : ""}" data-wf-tag="${t}">${tagLabels[t]}</button>`).join("")}</div>` +
       `<div class="tw-wf-list">${listHtml}</div>`;
   }
@@ -5026,6 +5050,16 @@ window.TerminalWorkspace = (() => {
   }
 
   function bindRightDrawerEvents(drawer) {
+    const tabStrip = drawer.querySelector(".tw-drawer-tab-strip");
+    if (tabStrip) {
+      tabStrip.addEventListener("wheel", (event) => {
+        if (tabStrip.scrollWidth <= tabStrip.clientWidth) return;
+        if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
+          event.preventDefault();
+          tabStrip.scrollLeft += event.deltaY;
+        }
+      }, { passive: false });
+    }
     if (!drawer.dataset.imgErrBound) {
       drawer.dataset.imgErrBound = "1";
       drawer.addEventListener("error", (event) => {

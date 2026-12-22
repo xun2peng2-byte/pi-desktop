@@ -342,9 +342,12 @@ function updateSendButtonTip() {
     els.composerSendMode.hidden = !modeLabel || els.btnSend.classList.contains("hidden") || els.btnSend.disabled;
   }
   if (els.input && !(window.PlanMode && typeof PlanMode.isOn === "function" && PlanMode.isOn())) {
+    const isArchived = !!(state.activeFile && state.archived && state.archived.has(state.activeFile));
     const placeholder = state.isStreaming
       ? (steerAvailable() && queueState().items.length ? PiPlatform.shortcutText("继续输入… Ctrl+Enter 将排队消息全部插话发送") : "继续输入，补充要求或下一步任务…")
-      : "发送消息，@ 引用 · / 命令";
+      : isArchived
+        ? "发送新消息以恢复并继续会话…"
+        : "发送消息，@ 引用 · / 命令";
     els.input.dataset.placeholder = placeholder;
     els.input.setAttribute("aria-placeholder", placeholder);
   }
@@ -699,9 +702,13 @@ async function sendQueueItem(item) {
     setTimeout(() => maybeDrainQueue(), 0);
     return true;
   }
-  if (res.data?.disposition === "queued") return true;
+  if (res.data?.disposition === "queued") {
+    if (typeof ensureSessionAutoPinned === "function") ensureSessionAutoPinned(sendFile, { persist: false });
+    return true;
+  }
   // 发送成功：当前会话立即置顶可见（新会话此时文件尚未落盘，先放占位条目）
   state.activeMsgCount++; // 不等 message_start 回传，避免「发完立刻切走」被误判为空会话
+  if (typeof ensureSessionAutoPinned === "function") ensureSessionAutoPinned(sendFile, { persist: false });
   const referenceTitle = (item.atts || [])
     .filter((attachment) => ["context-reference", "database"].includes(attachment.kind))
     .map((attachment) => `@${attachment.name || "引用"}`)
@@ -843,6 +850,8 @@ async function steerQueueItem(item) {
   if (res.data?.disposition === "handled" && index >= 0) {
     qs.steering.splice(index, 1);
     renderQueueChips();
+  } else if (res.data?.disposition !== "handled" && typeof ensureSessionAutoPinned === "function") {
+    ensureSessionAutoPinned(file, { persist: false });
   }
   return true;
 }

@@ -172,10 +172,19 @@ function customThemeById(id) {
   return appearanceState.customThemes.find((theme) => theme.id === id) || null;
 }
 
+const SYSTEM_DARK_QUERY = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
+
+/** 「跟随系统」按系统深浅色落到 DSH 的 light / dark 配色；其余主题原样返回。 */
+function resolvedThemeId(themeId) {
+  if (themeId !== "system") return themeId;
+  return SYSTEM_DARK_QUERY && SYSTEM_DARK_QUERY.matches ? "dark" : "light";
+}
+
 function activeThemeBase() {
   const custom = customThemeById(appearanceState.activeTheme);
   if (custom) return custom.base;
-  return appearanceState.activeTheme === "light" || appearanceState.activeTheme === "sand" ? "light" : "dark";
+  const resolved = resolvedThemeId(appearanceState.activeTheme);
+  return resolved === "light" || resolved === "sand" ? "light" : "dark";
 }
 
 function hexToRgba(hex, alpha) {
@@ -272,14 +281,6 @@ function applyWallpaper() {
   style.setProperty("--wallpaper-content-opacity", `${contentSurfaceOpacity(background.surfaceOpacity)}%`);
   root.dataset.hasBackground = "true";
   syncImmersiveMode(true);
-}
-
-const SYSTEM_DARK_QUERY = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
-
-/** 「跟随系统」按系统深浅色落到 DSH 的 light / dark 配色；其余主题原样返回。 */
-function resolvedThemeId(themeId) {
-  if (themeId !== "system") return themeId;
-  return SYSTEM_DARK_QUERY && SYSTEM_DARK_QUERY.matches ? "dark" : "light";
 }
 
 if (SYSTEM_DARK_QUERY) {

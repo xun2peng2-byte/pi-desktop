@@ -120,6 +120,7 @@ function registerInitIpc({ ipcMain, app, getStartupRecoveryResult, getStartupWar
       recentCwds: config.recentCwds || [],
       projects: projectState.projects,
       pinnedProjects: projectState.pinnedProjects,
+      autoPin: config.autoPin === true,
       appearance: appearanceStore.getState({ includeImageData: false }),
       home: app.getPath("home"),
       versions: { electron: process.versions.electron, node: process.versions.node },

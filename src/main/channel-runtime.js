@@ -50,14 +50,22 @@ function stripInternalCommandFields(command) {
   return wireCommand;
 }
 
-function recoveryPrompt(value) {
+function messageText(value) {
   const content = value && typeof value === "object" ? value.content : value;
-  const text = typeof content === "string"
+  return typeof content === "string"
     ? content
     : Array.isArray(content)
       ? content.filter((part) => part && typeof part.text === "string").map((part) => part.text).join("\n")
       : "";
-  return text.includes("[[pi-desktop:auto-retry]]");
+}
+
+function recoveryPrompt(value) {
+  return messageText(value).includes("[[pi-desktop:auto-retry]]");
+}
+
+function isSystemRecoveryMessage(value) {
+  const text = messageText(value);
+  return text.includes("[[pi-desktop:auto-retry]]") || text.includes("[[pi-desktop:restart-recovery]]");
 }
 
 function createChannelRuntime(ctx) {
@@ -78,6 +86,7 @@ function createChannelRuntime(ctx) {
     sendToRenderer,
     smokeLog,
     onChannelEvent,
+    onUserMessageSent = null,
     onTurnSettled = null,
     workspaceCheckpoints,
     now,
@@ -225,8 +234,10 @@ function createChannelRuntime(ctx) {
       return { type: "response", success: false, error: "pi 进程未运行" };
     }
     const isPrompt = !!(wireCommand && wireCommand.type === "prompt");
+    const isSteer = !!(wireCommand && wireCommand.type === "steer");
     const isAbort = !!(wireCommand && wireCommand.type === "abort");
     const isRecoveryPrompt = isPrompt && recoveryPrompt(wireCommand.message);
+    const isUserMessage = (isPrompt || isSteer) && !isSystemRecoveryMessage(wireCommand.message);
     if (state.maintenanceActive) return { type: "response", success: false, error: "Pi 正在更新，请稍后重试" };
 
     // 用户主动停止：立即冻结服务端运行态、阻止自动续跑/重启复活，并建立落盘等待栅栏。
@@ -320,6 +331,20 @@ function createChannelRuntime(ctx) {
         pushPoolStatus();
       }
       const response = await channel.client.sendCommand(wireCommand);
+      if (
+        isUserMessage
+        && response
+        && response.success !== false
+        && response.data?.disposition !== "handled"
+        && typeof onUserMessageSent === "function"
+      ) {
+        const messageSessionFile = targetFile || channel.sessionFile;
+        if (messageSessionFile) {
+          try {
+            onUserMessageSent(messageSessionFile);
+          } catch { /* 自动置顶持久化失败不阻断消息发送 */ }
+        }
+      }
       if (isPrompt && response?.success && ["handled", "queued"].includes(response.data?.disposition)) {
         if (!channel.streaming) finishPrompt(channel);
         if (preparedTurn && channel.workspaceTurn === preparedTurn && !channel.streaming) {

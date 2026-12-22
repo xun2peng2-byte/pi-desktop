@@ -7,6 +7,11 @@ const {
   normalizePycharmExecutable,
   parseRegistryInstallLocations,
 } = require("./pycharm-discovery");
+const {
+  buildWincOpenArgs,
+  findWincExecutables,
+  normalizeWincExecutable,
+} = require("./winc-discovery");
 const { errorText } = require("./error-text");
 
 function registerProjectOpenerIpc(deps) {
@@ -28,6 +33,7 @@ function registerProjectOpenerIpc(deps) {
     { id: "cursor", label: "Cursor", bins: ["cursor"] },
     { id: "windsurf", label: "Windsurf", bins: ["windsurf"] },
     { id: "zed", label: "Zed", bins: ["zed"] },
+    { id: "winc", label: "Winc", bins: ["winc"] },
     { id: "sublime", label: "Sublime Text", bins: ["subl", "sublime_text"] },
     { id: "pycharm", label: "PyCharm", bins: ["pycharm", "pycharm64"], toolboxScript: /^pycharm/i },
     { id: "idea", label: "IntelliJ IDEA", bins: ["idea", "idea64"], toolboxScript: /^idea/i },
@@ -215,6 +221,15 @@ function registerProjectOpenerIpc(deps) {
     return [...new Set([...fastCandidates, ...registryCommands])];
   }
   
+  let manualWincCommand = null;
+
+  async function wincCommands(pathIndex = null) {
+    const pathCommands = await commandsOnPath("winc", pathIndex);
+    const knownCommands = findWincExecutables({ platform, env: process.env, fs, path, home: appPath("home") || "" });
+    const manual = manualWincCommand && fs.existsSync(manualWincCommand) ? [manualWincCommand] : [];
+    return [...new Set([...manual, ...pathCommands, ...knownCommands])];
+  }
+
   /** 探测一次并缓存（OpenFileInfo 很少变化）；force 可强制重扫 */
   let openersCache = null;
   let openersInflight = null;
@@ -235,6 +250,11 @@ function registerProjectOpenerIpc(deps) {
           defs.map(async (d) => {
             if (d.id === "pycharm") {
               const candidates = await pycharmCommands(pathIndex);
+              const bin = selectProjectOpenerCommand(candidates, platform);
+              return bin ? { id: d.id, label: d.label, group: d.group, bin } : null;
+            }
+            if (d.id === "winc") {
+              const candidates = await wincCommands(pathIndex);
               const bin = selectProjectOpenerCommand(candidates, platform);
               return bin ? { id: d.id, label: d.label, group: d.group, bin } : null;
             }
@@ -360,16 +380,59 @@ function registerProjectOpenerIpc(deps) {
       .map(({ id, label }) => ({ id, label }));
   }
 
-  async function openDefaultPath(target) {
+  function chooseWincExecutable(event) {
+    if (!dialog || typeof dialog.showOpenDialog !== "function") {
+      return Promise.resolve({ ok: false, error: "当前环境不支持选择文件" });
+    }
+    const parent = event && event.sender && BrowserWindow
+      ? BrowserWindow.fromWebContents(event.sender) || getWindow()
+      : getWindow();
+    return dialog.showOpenDialog(parent, {
+      title: "选择 Winc",
+      defaultPath: platform === "win32"
+        ? (process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "Programs") : process.env.ProgramFiles)
+        : platform === "darwin" ? "/Applications" : "/usr/local/bin",
+      properties: ["openFile", "openDirectory"],
+      filters: platform === "win32" ? [{ name: "Winc", extensions: ["exe", "cmd", "bat"] }] : [],
+    }).then((result) => {
+      if (result.canceled || !result.filePaths[0]) return { cancelled: true };
+      const command = normalizeWincExecutable(result.filePaths[0], { platform, fs, path });
+      if (!command) return { ok: false, error: "所选路径不是有效的 Winc 可执行文件或应用" };
+      manualWincCommand = command;
+      if (openersCache) {
+        const next = openersCache.filter((item) => item.id !== "winc");
+        next.push({ id: "winc", label: "Winc", group: "ide", bin: command });
+        openersCache = next;
+      }
+      return { ok: true, command };
+    });
+  }
+
+  async function getOpenerCommand(id, options = {}) {
+    const list = await detectProjectOpeners(!!(options && options.force));
+    const opener = list.find((item) => item.id === id);
+    return opener ? opener.bin : null;
+  }
+
+  async function openDefaultPath(target, options = {}) {
     const settings = getGeneralSettings();
     if (!settings.defaultFileOpener || settings.defaultFileOpener === "system") return shell.openPath(target);
     const command = settings.defaultFileOpener === "custom" ? settings.customFileOpener
       : (await detectProjectOpeners(false)).find((item) => item.id === settings.defaultFileOpener && item.group === "ide")?.bin;
     if (!command || !fs.existsSync(command)) throw new Error("默认打开应用不可用，请在常规设置中重新选择");
-    await launchProjectOpener(command, target);
+    const launchTarget = settings.defaultFileOpener === "winc" && !options.isDir && options.line
+      ? buildWincOpenArgs({ target, line: options.line, column: options.column })
+      : target;
+    await launchProjectOpener(command, launchTarget);
     return "";
   }
-  return { openProjectWith: (payload) => openProjectWith(null, payload), listDefaultOpeners, openDefaultPath };
+  return {
+    openProjectWith: (payload) => openProjectWith(null, payload),
+    listDefaultOpeners,
+    openDefaultPath,
+    getOpenerCommand,
+    chooseWincExecutable,
+  };
 }
 
 module.exports = { registerProjectOpenerIpc };
