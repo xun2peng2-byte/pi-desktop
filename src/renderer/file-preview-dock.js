@@ -180,7 +180,7 @@ window.FilePreviewDock = (() => {
     // 有未保存的修改时保留编辑器里的内容和读取时的 mtime：否则保存时的冲突检查会失效，覆盖掉磁盘上的新改动
     if (!tab.dirty) {
       Object.assign(tab, fromResult(result));
-      syncEditorDoc(tab);
+      window.PiEditorDocument.sync(tab);
       // 改动列表里的新文件（未跟踪 / 刚 add）没有 HEAD 版本：左边留空，整份都算新增
       tab.baseFixed = base !== undefined;
       if (tab.baseFixed) setBase(tab, base);
@@ -256,19 +256,19 @@ window.FilePreviewDock = (() => {
 
   async function reload(tab, { silent = false } = {}) {
     if (!tab) return;
+    const version = tab.version;
     tab.loading = !silent;
     if (!silent) render();
     const result = await ctx.api.previewRead(tab.token);
     tab.loading = false;
-    if (!tabs.includes(tab)) return;
+    if (!tabs.includes(tab) || version !== tab.version || tab.saving) return;
     if (!result || !result.ok) {
       tab.error = (result && result.error) || "读取失败";
       tab.missing = !!(result && result.exists === false);
     } else {
       Object.assign(tab, fromResult(result));
       tab.version += 1;
-      syncEditorDoc(tab);
-      tab.dirty = false;
+      window.PiEditorDocument.sync(tab);
       tab.basePromise = null;
     }
     if (tab.token === activeToken) render({ keepScroll: true });
@@ -295,7 +295,7 @@ window.FilePreviewDock = (() => {
     pollBusy = true;
     try {
       const info = await ctx.api.previewStat(tab.token);
-      if (!info || !info.ok || !tabs.includes(tab)) return;
+      if (!info || !info.ok || !tabs.includes(tab) || tab.dirty) return;
       if (!info.exists) {
         if (!tab.missing) {
           tab.missing = true;
@@ -656,8 +656,7 @@ window.FilePreviewDock = (() => {
       E.keymap.of([...E.defaultKeymap, ...E.historyKeymap, ...E.searchKeymap, E.indentWithTab]),
       readOnly,
       E.EditorView.updateListener.of((update) => {
-        if (!update.docChanged) return;
-        tab.dirty = true;
+        if (!update.docChanged || !window.PiEditorDocument.edited(tab)) return;
         renderTabs();
         renderHead();
       }),
@@ -737,14 +736,6 @@ window.FilePreviewDock = (() => {
     });
   }
 
-  /** 磁盘内容变了（自动刷新 / 手动重读）：作为一次编辑替换进文档，保留撤销历史与滚动位置。 */
-  function syncEditorDoc(tab) {
-    if (!tab.view) return;
-    const current = tab.view.state.doc.toString();
-    const next = (tab.text || "").replace(/\r\n?/g, "\n");
-    if (current !== next) tab.view.dispatch({ changes: { from: 0, to: current.length, insert: next } });
-  }
-
   /** 预览类视图（Markdown、表格）用编辑器里的最新内容，而不是上次读盘的内容。 */
   function currentText(tab) {
     return tab.view ? tab.view.state.doc.toString() : tab.text || "";
@@ -772,21 +763,15 @@ window.FilePreviewDock = (() => {
 
   async function save(tab) {
     if (!tab.view || !tab.dirty) return;
-    const text = tab.eol === "\r\n" ? tab.view.state.doc.toString().replace(/\n/g, "\r\n") : tab.view.state.doc.toString();
-    const result = await ctx.api.previewWrite(tab.token, text, tab.mtimeMs);
-    if (!result || !result.ok) {
-      toast((result && result.error) || "保存失败", "error");
+    const result = await window.PiEditorDocument.save(tab, ctx.api);
+    if (!result) return;
+    if (!result.ok) {
+      toast(result.error || "保存失败", "error");
       return;
     }
-    tab.dirty = false;
-    tab.confirmDiscard = false;
-    tab.confirmClose = false;
-    tab.text = text;
-    tab.mtimeMs = result.mtimeMs;
-    tab.size = result.size;
     renderTabs();
     renderHead();
-    toast("已保存");
+    if (!tab.dirty) toast("已保存");
   }
 
   function parseDelimited(text, delimiter) {

@@ -579,7 +579,7 @@ window.EditorPanel = (() => {
   }
 
   function onDocumentKeydown(event) {
-    if (!isOpen) return;
+    if (!isOpen || event.defaultPrevented) return;
     if (event.key === "Escape") {
       if (quickOpen) {
         event.preventDefault();
@@ -1406,7 +1406,7 @@ window.EditorPanel = (() => {
     };
     if (!tab.dirty) {
       Object.assign(tab, fromPreviewResult(res));
-      syncEditorDoc(tab);
+      window.PiEditorDocument.sync(tab);
       tab.basePromise = null;
     }
     tab.displayPath = relativeToRoot(res.resolved, ws.cwd);
@@ -1460,7 +1460,9 @@ window.EditorPanel = (() => {
 
   async function reloadTab(tab) {
     if (!tab || !ctx?.api?.previewRead) return;
+    const version = tab.version;
     const res = await ctx.api.previewRead(tab.token);
+    if (tab.saving || version !== tab.version) return;
     if (!res || !res.ok) {
       tab.missing = !!(res && res.exists === false);
       tab.error = (res && res.error) || "读取文件失败";
@@ -1470,13 +1472,9 @@ window.EditorPanel = (() => {
       return;
     }
     Object.assign(tab, fromPreviewResult(res));
-    tab.dirty = false;
-    tab.confirmClose = false;
-    tab.confirmDiscard = false;
     tab.version += 1;
-    syncEditorDoc(tab);
+    window.PiEditorDocument.sync(tab);
     tab.basePromise = null;
-    if (isTextTab(tab)) loadBase(tab);
     if (activeTab() === tab) {
       renderTabs();
       renderSubhead();
@@ -1503,7 +1501,7 @@ window.EditorPanel = (() => {
     pollBusy = true;
     try {
       const info = await ctx.api.previewStat(tab.token);
-      if (!info || !info.ok || activeTab() !== tab) return;
+      if (!info || !info.ok || activeTab() !== tab || tab.saving) return;
       if (!info.exists) {
         if (!tab.missing) {
           tab.missing = true;
@@ -1943,10 +1941,8 @@ window.EditorPanel = (() => {
             statusDirty = true;
           }
         }
-        if (update.docChanged) {
-          const wasDirty = !!tab.dirty;
-          tab.dirty = true;
-          tab.confirmClose = false;
+        const wasDirty = tab.dirty;
+        if (update.docChanged && window.PiEditorDocument.edited(tab)) {
           if (!wasDirty) {
             renderTabs();
             renderSubhead();
@@ -2062,13 +2058,6 @@ window.EditorPanel = (() => {
     tab.view.focus();
   }
 
-  function syncEditorDoc(tab) {
-    if (!tab.view) return;
-    const current = tab.view.state.doc.toString();
-    const next = (tab.text || "").replace(/\r\n?/g, "\n");
-    if (current !== next) tab.view.dispatch({ changes: { from: 0, to: current.length, insert: next } });
-  }
-
   function currentText(tab) {
     return tab.view ? tab.view.state.doc.toString() : tab.text || "";
   }
@@ -2092,25 +2081,17 @@ window.EditorPanel = (() => {
 
   async function save(tab) {
     if (!tab || !tab.view || !tab.dirty || tab.truncated) return;
-    const docText = tab.view.state.doc.toString();
-    const text = tab.eol === "\r\n" ? docText.replace(/\n/g, "\r\n") : docText;
-    const res = await ctx.api.previewWrite(tab.token, text, tab.mtimeMs);
-    if (!res || !res.ok) {
-      ctx?.toast?.((res && res.error) || "保存失败", "error");
+    const res = await window.PiEditorDocument.save(tab, ctx.api);
+    if (!res) return;
+    if (!res.ok) {
+      ctx?.toast?.(res.error || "保存失败", "error");
       return;
     }
-    tab.dirty = false;
-    tab.stale = false;
-    tab.confirmClose = false;
-    tab.confirmDiscard = false;
-    tab.text = text;
-    tab.mtimeMs = res.mtimeMs;
-    tab.size = res.size;
     renderTabs();
     renderSubhead();
     renderStatusBar();
     if (currentCwd) refreshGitInfo(currentCwd);
-    ctx?.toast?.("已保存");
+    if (!tab.dirty) ctx?.toast?.("已保存");
   }
 
   function cursorPositionFor(tab) {
