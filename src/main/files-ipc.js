@@ -7,13 +7,16 @@ const { createWorkspaceEntrySearch } = require("./workspace-files");
 const { webUrl } = require("./ipc-security");
 const { registerFilePreviewIpc } = require("./file-preview");
 const { registerWincIpc } = require("./winc-ipc");
+const { describeDefaultOpener } = require("./default-opener");
 const { errorText } = require("./error-text");
 
 function registerFileIpc(deps) {
   const {
     ipcMain, shell, path, resolveChatFile, clipboard, fs, dialog, BrowserWindow,
     getWindow, getCurrentCwd, getProjects = () => [], fileAccess, spawn, platform = process.platform,
-    openDefaultPath = (target) => shell.openPath(target), mapAgentPath = (value) => value,
+    openDefaultPath = (target) => shell.openPath(target),
+    getDefaultOpenerInfo = (target) => describeDefaultOpener(target, { platform, fs, path }),
+    mapAgentPath = (value) => value,
     git, searchWorkspaceEntries = createWorkspaceEntrySearch({ fs, path, git }), filePreview,
     getWincCommand = null, chooseWincCommand = null, launchProjectOpener = null,
     readWindowsClipboardFiles: customReadWindowsClipboardFiles,
@@ -175,6 +178,26 @@ function registerFileIpc(deps) {
       return { ok: true, revealed: true, resolved: info.resolved, isDir: false };
     } catch (err) {
       return { ok: false, error: errorText(err) };
+    }
+  });
+
+  ipcMain.handle("files:defaultOpener", async (_e, payload) => {
+    try {
+      const { info, result } = await resolveExistingFile(payload);
+      if (result) return result;
+      const opener = await getDefaultOpenerInfo(info.resolved);
+      return {
+        ok: true,
+        resolved: info.resolved,
+        isDir: info.isDir,
+        mode: opener.mode || "system",
+        appName: opener.appName || "",
+        source: opener.source || "system",
+        forcedSystem: !!opener.forcedSystem,
+        available: opener.available !== false,
+      };
+    } catch (error) {
+      return { ok: false, error: errorText(error) };
     }
   });
 

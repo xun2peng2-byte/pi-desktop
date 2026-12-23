@@ -23,6 +23,7 @@
   // xterm 自动回复（DA1/DA2/XTVERSION/DSR/DECRPM/OSC 10-12/Kitty 键盘）与焦点/鼠标报告，不视为用户键入。
   const TERM_AUTO_REPLY_RE = /^(?:\x1b\[[IO]|\x1b\[<[\d;]+[Mm]|\x1b\[M[\s\S]{3}|\x1b\[\d+;\d+;\d+M|\x1b\[\d+;\d+R|\x1b\[[?>=]?[\d;]*c|\x1bP>\|[\s\S]*?\x1b\\|\x1b\[\?\d+;\d+\$y|\x1b\]1[012];[\s\S]*?(?:\x07|\x1b\\)|\x1b\[\?\d+u)+$/;
   const KITTY_ENTER_RE = /\x1b\[13(?:;\d+)?u/;
+  const UI_REPORT_RE = /^(?:\x1b\[[IO]|\x1b\[<\d+;\d+;\d+[Mm]|\x1b\[M[\s\S]{3}|\x1b\[\d+;\d+;\d+M)+$/;
 
   const CLEAR_PATTERNS = [
     "\x1b[2J",
@@ -534,6 +535,13 @@
     return typeof data === "string" && data.length > 0 && TERM_AUTO_REPLY_RE.test(data);
   }
 
+  // OpenConsole 会重新开启焦点上报。仅在 PSReadLine 已接管时拦下纯鼠标/焦点报告，
+  // 保留前台 TUI 的交互、设备查询应答以及用户粘贴的普通文本。
+  function isStalePowerShellReport(data, integration, phase) {
+    return integration === "powershell" && (phase === "done" || phase === "prompt" || phase === "input")
+      && UI_REPORT_RE.test(data);
+  }
+
   function hasIncompleteTrailingEscape(str) {
     const len = str.length;
     if (!len) return false;
@@ -780,6 +788,7 @@
     maxBytes = DEFAULT_CONPTY_HOLD_MAX_BYTES,
   }) {
     let active = false;
+    let waitForRestore = false;
     let sawClear = false;
     let sawRedrawBody = false;
     let wasInSyncAtBegin = false;
@@ -848,11 +857,12 @@
         if (typeof data !== "string" || !data) return;
         updateStreamTracking(data);
       },
-      begin() {
+      begin({ temporary = false } = {}) {
         if (!active && !chunks.length) {
           wasInSyncAtBegin = streamInSync;
         }
         active = true;
+        waitForRestore = temporary;
         sawClear = false;
         sawRedrawBody = false;
         scheduleFlush(holdMs);
@@ -866,6 +876,8 @@
           flush();
           return;
         }
+        // 请求全屏重绘时只展示恢复原高度后的画面，字节上限、输入和超时仍可提前释放。
+        if (waitForRestore) return;
         const inspected = inspectResizeClearRedraw(combined, data, sawClear, prevTailLen);
         if (inspected.sawClear) {
           sawClear = true;
@@ -895,6 +907,7 @@
 
   return {
     isTerminalAutoReply,
+    isStalePowerShellReport,
     stripControlForVisibility,
     resetStuckUserScrolling,
     syncViewport,

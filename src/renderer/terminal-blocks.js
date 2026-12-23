@@ -1757,6 +1757,16 @@
       this.onAltScreen(this.inAltScreen || this.inTuiMode);
     }
 
+    /** 外部同步当前窗格工作目录（如自然语言/AI 切换项目后），清空旧分支并通知元数据刷新。 */
+    setCwd(nextCwd) {
+      const value = typeof nextCwd === "string" ? nextCwd.trim() : "";
+      if (!value || value === this.cwd) return false;
+      this.cwd = value;
+      this.gitBranch = "";
+      this.onMeta(this.snapshotMeta());
+      return true;
+    }
+
     snapshotMeta() {
       return {
         cwd: this.cwd,
@@ -2182,6 +2192,170 @@
   }
 
   // ---------------------------------------------------------------------------
+  // 6.5 自然语言 / AI 终端工作目录切换意图与确认提取
+  // ---------------------------------------------------------------------------
+
+  const NL_DIR_NEGATION_RE = /(?:不要|别|不用|无需|不必|不要再|取消|撤销|don'?t|do\s+not|never)\s*(?:切换|切到|切回|改到|改为|进入|switch|change|cd)/i;
+  const NL_DIR_CN_VERB_RE = /(?:切换到|切换至|切换为|切到|切回|切换|转到|换到|改到|改为|进入|跳转到|移到|定位到)/;
+  const NL_DIR_EN_VERB_RE = /\b(?:switch(?:\s+(?:over|back))?|change|move|go|jump|enter|cd|set)\b/i;
+  const NL_DIR_NOUN_RE = /(?:工作目录|工作区|工作目标|项目目录|目标项目|目标目录|当前目录|前端项目|后端项目|子项目|项目|工程|仓库|目录|文件夹|路径|\bproject\b|\bworkspace\b|\bworking\s+dir(?:ectory)?\b|\bdirectory\b|\bfolder\b|\brepo(?:sitory)?\b|\bcwd\b|\bdir\b|\bpath\b)/i;
+  const NL_DIR_NON_TARGET_RE = /(?:分支|\bbranch\b|模型|\bmodel\b|主题|\btheme\b|模式|\bmode\b|账号|\baccount\b|代理|\bproxy\b|标签|\btab\b|窗口|\bwindow\b|语言|\blanguage\b|数据库|\bdatabase\b|\bschema\b|数据表|端口|\bport\b|版本|\bversion\b|权限|\bpermission\b|通道|\bchannel\b|字体|\bfont\b|配色|\bcolor\b|布局|\blayout\b|视图|\bview\b)/i;
+  const NL_DIR_SHELL_CMD_RE = /^(?:git|nvm|fnm|conda|pyenv|rbenv|kubectl|docker|npm|pnpm|yarn|pip|cargo|go|python|node|sudo)\s+/i;
+
+  const NL_DIR_EXPLICIT_PATH_RE = /(?:[A-Za-z]:[\\/][^\s"'`<>|，。；：！？（）()【】\[\]]+|\\\\[^\s"'`<>|，。；：！？（）()【】\[\]]+|(?:~|\.\.?)(?:[\\/][^\s"'`<>|，。；：！？（）()【】\[\]]+)+|(?<![A-Za-z0-9:/.])\/(?:[A-Za-z0-9._\-\u4e00-\u9fa5]+\/)+[A-Za-z0-9._\-\u4e00-\u9fa5]*)/g;
+
+  const NL_DIR_CN_TARGET_RE = /(?:切换(?:工作(?:目录|目标|区)|当前(?:工作)?目录|目标(?:项目|目录)|前端项目|后端项目|项目|目录)?(?:到|至|为)|切到|切回|进入|转到|换到|改到|改为|跳转到|移到|定位到)\s*(?:目标|当前|前端|后端|子|新|另一个)?\s*(?:工作目录|工作区|项目目录|目录|项目|仓库|工程|文件夹)?\s*[：:「『"'`]?([^\s"'`「」『』《》()（）\[\]【】，。；：！？,]+(?:[\\/][^\s"'`「」『』《》()（）\[\]【】，。；：！？,]+)*)/;
+  const NL_DIR_EN_TARGET_RE = /\b(?:switch(?:\s+(?:over|back))?|change|move|go|jump|enter|cd|set)(?:\s+(?:the\s+)?(?:current\s+)?(?:working\s+dir(?:ectory)?|workspace|target\s+project|project|dir(?:ectory)?|folder|repo(?:sitory)?|cwd))?\s+(?:to|into|in)\s+(?:the\s+)?(?:project\s+|workspace\s+|working\s+dir(?:ectory)?\s+|dir(?:ectory)?\s+|folder\s+|repo(?:sitory)?\s+)?[`"']?([^\s`"'，。；：！？,]+)/i;
+
+  const AGENT_DIR_CONFIRM_CN_RE = /(?:已|已经|现已|成功|当前)(?:为你|帮你)?(?:将)?(?:工作(?:目标|目录|区)|当前(?:工作)?目录|目标(?:项目|目录)|项目|目录)?(?:已)?(?:切换|切|改|调整|定位|设定)(?:工作(?:目标|目录|区)|目标(?:项目|目录))?(?:到|至|为)|(?:当前(?:工作)?目录|工作(?:目标|目录|区))\s*(?:已|已经|现)?(?:切换(?:到|至|为)|改为|设(?:定)?为|位于)/;
+  const AGENT_DIR_CONFIRM_EN_RE = /\b(?:switched|changed|moved|set)\s+(?:the\s+)?(?:current\s+)?(?:working\s+dir(?:ectory)?|workspace|work(?:ing)?\s+target|target\s+project|project|cwd)\s+to\b|\b(?:now\s+working\s+in|working\s+directory\s+(?:is\s+now|has\s+been\s+(?:changed|switched)\s+to|set\s+to))\b/i;
+
+  function escapeRegExpLiteral(str) {
+    return String(str || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+
+  function cleanDirCandidate(raw) {
+    let s = String(raw || "").trim()
+      .replace(/^[`"'“‘「『《(（\[【]+/, "")
+      .replace(/[`"'”’」』》)）\]】.,;:!?，。；：！？]+$/, "")
+      .trim();
+    if (!s || s.length > 512) return "";
+    // 去掉中文口语后缀（仅对非路径的裸名生效）
+    if (!s.includes("/") && !s.includes("\\")) {
+      s = s.replace(/(?:这个|那个)?(?:目录|项目|文件夹|工作区|仓库|里边|里面|里|中|下|去|吧|了|呢|啊|呀)+$/, "").trim();
+    }
+    return s;
+  }
+
+  function extractExplicitPaths(text) {
+    const out = [];
+    const src = String(text || "");
+    NL_DIR_EXPLICIT_PATH_RE.lastIndex = 0;
+    let m;
+    while ((m = NL_DIR_EXPLICIT_PATH_RE.exec(src)) !== null) {
+      const cleaned = cleanDirCandidate(m[0]);
+      if (!cleaned) continue;
+      if (/^https?:\/\//i.test(cleaned) || /^pi:\/\//i.test(cleaned)) continue;
+      if (!out.includes(cleaned)) out.push(cleaned);
+    }
+    return out;
+  }
+
+  function matchKnownProjectPaths(text, knownProjects = []) {
+    if (!text || !Array.isArray(knownProjects) || !knownProjects.length) return [];
+    const entries = [];
+    for (const raw of knownProjects) {
+      if (typeof raw !== "string" || !raw.trim()) continue;
+      const full = raw.trim();
+      const base = full.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "";
+      if (!base || base.length < 2) continue;
+      entries.push({ full, base });
+    }
+    entries.sort((a, b) => b.base.length - a.base.length);
+
+    const matched = [];
+    const lowerText = text.toLowerCase();
+    for (const item of entries) {
+      const lowerBase = item.base.toLowerCase();
+      if (!lowerText.includes(lowerBase)) continue;
+      const isAscii = /^[A-Za-z0-9._-]+$/.test(item.base);
+      if (isAscii) {
+        // 允许紧跟在中文字符后面（如“切换到前端项目Web_Cloud_Smart_Healthcare”），但不匹配更长英文标识符的片段
+        const re = new RegExp(`(?<![A-Za-z0-9_-])${escapeRegExpLiteral(item.base)}(?![A-Za-z0-9_-])`, "i");
+        if (!re.test(text)) continue;
+      }
+      if (!matched.includes(item.full)) matched.push(item.full);
+    }
+    return matched;
+  }
+
+  /**
+   * 识别终端中的自然语言工作目录/项目切换意图并提取候选目标（路径或项目名）。
+   * 返回 null 表示非切换目录意图；返回 { intent: true, candidates: string[] } 表示命中。
+   */
+  function extractNaturalLanguageDirSwitch(rawText, knownProjects = []) {
+    const text = String(rawText || "").trim();
+    if (!text || text.length > 500) return null;
+    if (text.startsWith("/") || NL_DIR_SHELL_CMD_RE.test(text)) return null;
+
+    const clauses = text.split(/[，。；;\n]+/).map((c) => c.trim()).filter(Boolean);
+    for (const clause of clauses) {
+      if (NL_DIR_NEGATION_RE.test(clause)) continue;
+      const hasCnVerb = NL_DIR_CN_VERB_RE.test(clause);
+      const hasEnVerb = NL_DIR_EN_VERB_RE.test(clause);
+      if (!hasCnVerb && !hasEnVerb) continue;
+
+      const explicitPaths = extractExplicitPaths(clause);
+      const knownMatches = matchKnownProjectPaths(clause, knownProjects);
+      const hasDirNoun = NL_DIR_NOUN_RE.test(clause);
+      const hasNonTarget = NL_DIR_NON_TARGET_RE.test(clause);
+
+      // 明确提到分支/模型/主题等非目录目标且无目录词与显式路径时直接排除
+      if (hasNonTarget && !hasDirNoun && !explicitPaths.length && !knownMatches.length) {
+        continue;
+      }
+      // 既没有目录/项目词，也没有显式路径或已知项目名时，避免误触发（如“进入登录页面”“切换到下一行”）
+      if (!hasDirNoun && !explicitPaths.length && !knownMatches.length) {
+        continue;
+      }
+
+      const candidates = [];
+      const pushCandidate = (v) => {
+        const clean = cleanDirCandidate(v);
+        if (!clean || clean.length < 2) return;
+        if (NL_DIR_NON_TARGET_RE.test(clean) && !clean.includes("/") && !clean.includes("\\")) return;
+        if (!candidates.includes(clean)) candidates.push(clean);
+      };
+
+      for (const p of explicitPaths) pushCandidate(p);
+      for (const p of knownMatches) pushCandidate(p);
+
+      const cnMatch = NL_DIR_CN_TARGET_RE.exec(clause);
+      if (cnMatch && cnMatch[1]) pushCandidate(cnMatch[1]);
+      const enMatch = NL_DIR_EN_TARGET_RE.exec(clause);
+      if (enMatch && enMatch[1]) pushCandidate(enMatch[1]);
+
+      return { intent: true, candidates };
+    }
+    return null;
+  }
+
+  /**
+   * 从 CLI Agent 视口最近文本中提取明确的“已切换工作目录/项目”确认路径。
+   * 自底向上扫描，优先返回最新一条确认中的路径或已知工作区候选。
+   */
+  function extractAgentDirSwitchConfirmation(lines, knownProjects = []) {
+    if (!Array.isArray(lines) || !lines.length) return [];
+    const cleaned = lines.map((line) => stripAnsi(String(line || "")).trim()).filter(Boolean);
+    for (let i = cleaned.length - 1; i >= 0; i -= 1) {
+      const line = cleaned[i];
+      // 跳过用户提示行、思考行、命令日志行与 TUI 状态栏
+      if (/^(?:>|❯|\$|PS\s|•\s*(?:READY|WORKING|Ran\b|Explored\b)|○\s*Thought\b|ctx\s)/i.test(line)) continue;
+      const cnMatch = AGENT_DIR_CONFIRM_CN_RE.exec(line);
+      const enMatch = cnMatch ? null : AGENT_DIR_CONFIRM_EN_RE.exec(line);
+      const hit = cnMatch || enMatch;
+      if (!hit) continue;
+
+      let tail = line.slice(hit.index + hit[0].length);
+      // 兼容窄屏折行：若下一行是普通续行（非新段落/列表项/提示符），拼接后提取路径
+      const next = cleaned[i + 1] || "";
+      if (next && !/^(?:>|❯|\$|•|○|-|\*|\d+\.|ctx\s|\[)/i.test(next)) {
+        tail = `${tail}${/[\\/]$/.test(tail) ? "" : " "}${next}`;
+      }
+
+      const candidates = [];
+      for (const p of extractExplicitPaths(tail)) {
+        if (!candidates.includes(p)) candidates.push(p);
+      }
+      for (const p of matchKnownProjectPaths(tail, knownProjects)) {
+        if (!candidates.includes(p)) candidates.push(p);
+      }
+      if (candidates.length) return candidates;
+    }
+    return [];
+  }
+
+  // ---------------------------------------------------------------------------
   // 7. 交互式 CLI Agent 会话活跃状态追踪（LIVE 徽标精确判定）
   // ---------------------------------------------------------------------------
   // 交互式 Agent CLI（agy / claude / codex / gemini / pi 等）在单轮对话结束后
@@ -2361,6 +2535,7 @@
   function createAgentActivityTracker(options = {}) {
     const nowFn = typeof options.now === "function" ? options.now : () => Date.now();
     const onChange = typeof options.onChange === "function" ? options.onChange : () => {};
+    const onPromptSubmit = typeof options.onPromptSubmit === "function" ? options.onPromptSubmit : null;
     const bootGraceMs = Number.isFinite(options.bootGraceMs) ? options.bootGraceMs : 2500;
     const echoSuppressMs = Number.isFinite(options.echoSuppressMs) ? options.echoSuppressMs : 450;
     const uiRepaintSuppressMs = Number.isFinite(options.uiRepaintSuppressMs) ? options.uiRepaintSuppressMs : 500;
@@ -2388,7 +2563,10 @@
       promptTitle = shortTitle(task);
       options.onPromptTitle(promptTitle, agentTitleRequest(head, task));
     }
-    if (initialPrompt) notePrompt(prompt);
+    if (initialPrompt) {
+      notePrompt(prompt);
+      if (onPromptSubmit) onPromptSubmit(prompt);
+    }
     const startedAt = nowFn();
 
     let busy = initialPrompt;
@@ -2727,6 +2905,7 @@
         if (/^\/(?:login|auth|api-key)(?:\s|$)/i.test(trimmed)) allowInputTitle = false;
         if (trimmed.length > 0 && !isSlashCmd) {
           if (allowInputTitle) notePrompt(trimmed);
+          if (onPromptSubmit) onPromptSubmit(trimmed);
           submitPendingUntil = ts + submitPendingMs;
           if (protocolState === "idle") protocolState = "unknown";
           if (titleState === "idle") titleState = "unknown";
@@ -2856,10 +3035,13 @@
     classifyInput,
     isValidCommandForErrorUnderline,
     isInteractiveCommand,
+    commandHead,
     isAgentCommand,
     hasInitialAgentPrompt,
     classifyAgentViewport,
     createAgentActivityTracker,
+    extractNaturalLanguageDirSwitch,
+    extractAgentDirSwitchConfirmation,
     createLiveStartGate,
     layout: {
       createLeaf,

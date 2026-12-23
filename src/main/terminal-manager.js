@@ -526,6 +526,13 @@ class TerminalManager {
         return { ok: false, error: errorText(error) };
       }
     });
+    ipcMain.handle("terminal:resolveDirectory", async (event, id, request) => {
+      try {
+        return { ok: true, ...(await this.resolveTargetDirectoryAsync(event.sender, id, request)) };
+      } catch (error) {
+        return { ok: false, error: errorText(error) };
+      }
+    });
     ipcMain.handle("terminal:workflowsList", (_event, cwd) => this.result(() => ({
       workflows: this.workflows ? this.workflows.list(typeof cwd === "string" ? cwd : "") : [],
     })));
@@ -1150,6 +1157,120 @@ class TerminalManager {
       }
     }
     return false;
+  }
+
+  async isDirectoryAsync(targetPath) {
+    if (typeof targetPath !== "string" || !targetPath) return false;
+    const statAsync = this.fs && this.fs.promises && typeof this.fs.promises.stat === "function"
+      ? this.fs.promises.stat
+      : null;
+    try {
+      const stat = statAsync ? await statAsync(targetPath) : this.fs.statSync(targetPath);
+      return !!(stat && stat.isDirectory());
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * 异步解析并校验自然语言或终端确认输出中的目标工作目录。
+   * 仅接受真实存在的文件夹；syncSession 为 true 时同步更新主进程 session.cwd。
+   */
+  async resolveTargetDirectoryAsync(sender, id, request = {}) {
+    let session = null;
+    if (typeof id === "string" && id && this.sessions.has(id)) {
+      try {
+        session = this.ownedSession(sender, id);
+      } catch {
+        session = null;
+      }
+    }
+    const payload = request && typeof request === "object" ? request : {};
+    const baseCwd = await this.resolveExistingDirAsync(payload.cwd, (session && session.cwd) || this.homeDir);
+    const rawCandidates = Array.isArray(payload.candidates) ? payload.candidates.slice(0, 10) : [];
+    const rawProjects = Array.isArray(payload.projects) ? payload.projects.slice(0, 80) : [];
+    const projects = rawProjects
+      .filter((p) => typeof p === "string" && p.trim())
+      .map((p) => this.path.resolve(p.trim()));
+
+    const checkDir = async (candidatePath) => {
+      if (!candidatePath) return "";
+      const resolved = this.path.resolve(candidatePath);
+      return (await this.isDirectoryAsync(resolved)) ? resolved : "";
+    };
+
+    let matched = "";
+    for (const raw of rawCandidates) {
+      let token = String(raw || "").trim()
+        .replace(/^[`"'“‘「『《(（\[【]+/, "")
+        .replace(/[`"'”’」』》)）\]】.,;:!?，。；：！？]+$/, "")
+        .trim();
+      if (!token || token.length > 512) continue;
+
+      if (token === "~" || token.startsWith("~/") || token.startsWith("~\\")) {
+        token = this.path.join(this.homeDir, token.slice(2));
+      }
+
+      const isExplicitPath = this.path.isAbsolute(token)
+        || /^[A-Za-z]:[\\/]/.test(token)
+        || token.startsWith("\\\\")
+        || token.startsWith("./")
+        || token.startsWith(".\\")
+        || token.startsWith("../")
+        || token.startsWith("..\\")
+        || token.includes("/")
+        || token.includes("\\");
+
+      if (isExplicitPath) {
+        const direct = await checkDir(this.path.isAbsolute(token) || /^[A-Za-z]:[\\/]/.test(token) ? token : this.path.resolve(baseCwd, token));
+        if (direct) {
+          matched = direct;
+          break;
+        }
+        continue;
+      }
+
+      // 裸项目名：优先匹配已知工作区列表（精确名 -> 唯一子串）
+      const lower = token.toLowerCase();
+      const exactProj = projects.find((proj) => this.path.basename(proj).toLowerCase() === lower);
+      if (exactProj) {
+        const ok = await checkDir(exactProj);
+        if (ok) {
+          matched = ok;
+          break;
+        }
+      }
+      if (lower.length >= 3) {
+        const partialProjs = projects.filter((proj) => this.path.basename(proj).toLowerCase().includes(lower));
+        if (partialProjs.length === 1) {
+          const ok = await checkDir(partialProjs[0]);
+          if (ok) {
+            matched = ok;
+            break;
+          }
+        }
+      }
+
+      // 其次检查当前目录的同级目录与直接子目录
+      const parentDir = this.path.dirname(baseCwd);
+      if (parentDir && parentDir !== baseCwd) {
+        const sibling = await checkDir(this.path.join(parentDir, token));
+        if (sibling) {
+          matched = sibling;
+          break;
+        }
+      }
+      const child = await checkDir(this.path.join(baseCwd, token));
+      if (child) {
+        matched = child;
+        break;
+      }
+    }
+
+    if (matched && payload.syncSession === true && session) {
+      session.cwd = matched;
+    }
+    return { cwd: matched };
   }
 
   /** 对单个命令块的输出与退出码进行 AI 排障与修复建议。 */

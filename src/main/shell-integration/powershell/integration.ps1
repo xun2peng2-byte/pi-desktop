@@ -98,6 +98,11 @@ function global:prompt {
 
   if ($global:__piSiHasPrompted) {
     $prefix += "${e}]133;D;${exitCode}${b}"
+    if ($env:OS -eq 'Windows_NT') {
+      # TUI 异常退出时 ConPTY 和 xterm 都可能还在备用屏。由 shell 输出复位，不能只改前端。
+      # ESC 7 保存当前缓冲区的光标，避免已在主屏时 1049l 把提示符拉回旧位置。
+      $prefix += "${e}7${e}[?1049l${e}[?1000;1002;1003;1004;1006;1016;2004l${e}[?25h${e}[0m${e}[?2026l"
+    }
   }
   $global:__piSiHasPrompted = $true
   $global:__piSiRunning = $false

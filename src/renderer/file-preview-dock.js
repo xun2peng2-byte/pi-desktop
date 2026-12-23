@@ -76,6 +76,10 @@ window.FilePreviewDock = (() => {
       const tab = event.target.closest("[data-fp-tab]");
       if (event.button === 1 && tab) closeTab(tab.dataset.fpTab);
     });
+    fileActions.addEventListener("click", () => {
+      const tab = activeTab();
+      if (tab) refreshDefaultOpener(tab);
+    });
     UiMenu.bind(fileActions, fileMenu, {
       onSelect(act) {
         fileActions.focus();
@@ -199,6 +203,7 @@ window.FilePreviewDock = (() => {
     const focusPreview = els.sessionInspector.contains(document.activeElement);
     selectInspectorTab("preview");
     if (wasOpen) render();
+    refreshDefaultOpener(tab);
     if (focusPreview) tabsEl.querySelector(".fp-tab.active .fp-tab-select")?.focus();
     remember();
     return true;
@@ -249,6 +254,7 @@ window.FilePreviewDock = (() => {
       els.sessionInspectorTabs.querySelector('[aria-pressed="true"]')?.focus();
       scheduleInspectorWorkspaceRefresh(0);
     } else {
+      refreshDefaultOpener(activeTab());
       tabsEl.querySelector(".fp-tab.active .fp-tab-select")?.focus();
     }
     remember();
@@ -271,7 +277,10 @@ window.FilePreviewDock = (() => {
       tab.dirty = false;
       tab.basePromise = null;
     }
-    if (tab.token === activeToken) render({ keepScroll: true });
+    if (tab.token === activeToken) {
+      render({ keepScroll: true });
+      refreshDefaultOpener(tab);
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -437,6 +446,66 @@ window.FilePreviewDock = (() => {
     return options.some(([value]) => value === tab.mode) ? tab.mode : options[0][0];
   }
 
+  function defaultOpenerCopy(tab) {
+    const opener = tab && tab.defaultOpener;
+    const appName = opener && opener.ok && typeof opener.appName === "string" ? opener.appName.trim() : "";
+    const isSettings = !!(opener && opener.ok && opener.source === "settings");
+    if (appName) {
+      return {
+        button: `用默认应用打开（${appName}）`,
+        truncated: `用 ${appName} 打开完整文件`,
+        tip: isSettings
+          ? `用常规设置默认应用打开：${appName}（可在设置中修改）`
+          : `用系统默认应用打开：${appName}`,
+        menu: isSettings ? `用 ${appName} 打开` : `用默认应用打开（${appName}）`,
+      };
+    }
+    if (opener && opener.ok) {
+      return {
+        button: "用系统默认应用打开",
+        truncated: "用系统默认应用打开完整文件",
+        tip: "用系统默认应用打开",
+        menu: "用系统默认应用打开",
+      };
+    }
+    return {
+      button: "用默认应用打开",
+      truncated: "用默认应用打开完整文件",
+      tip: "用默认应用打开",
+      menu: "用默认应用打开",
+    };
+  }
+
+  function applyDefaultOpenerCopy(tab) {
+    if (!tab || tab.token !== activeToken) return;
+    const copy = defaultOpenerCopy(tab);
+    const menuOpenBtn = fileMenu && fileMenu.querySelector('[data-act="open"]');
+    if (menuOpenBtn) {
+      menuOpenBtn.textContent = copy.menu;
+      menuOpenBtn.title = copy.tip;
+    }
+    for (const btn of bodyEl.querySelectorAll('[data-fp-act="open"]')) {
+      btn.setAttribute("data-tip", copy.tip);
+      const label = btn.querySelector("[data-fp-open-label]");
+      if (label) label.textContent = copy.button;
+      else if (btn.classList.contains("fp-link")) btn.textContent = copy.truncated;
+    }
+  }
+
+  function refreshDefaultOpener(tab) {
+    if (!tab || !tab.resolved || !ctx || !ctx.api || typeof ctx.api.getDefaultOpener !== "function") return;
+    const targetPath = tab.resolved;
+    const seq = (tab.openerSeq || 0) + 1;
+    tab.openerSeq = seq;
+    Promise.resolve(ctx.api.getDefaultOpener(targetPath, "", ""))
+      .then((res) => {
+        if (!tabs.includes(tab) || tab.openerSeq !== seq || tab.resolved !== targetPath) return;
+        tab.defaultOpener = res && res.ok ? res : { ok: false };
+        applyDefaultOpenerCopy(tab);
+      })
+      .catch(() => { /* ignore */ });
+  }
+
   function renderHead() {
     const tab = activeTab();
     if (!tab) {
@@ -475,6 +544,12 @@ window.FilePreviewDock = (() => {
     const diffMenuItem = fileMenu?.querySelector('[data-act="diff-winc"]');
     if (diffMenuItem) diffMenuItem.hidden = tab.base == null;
     headEl.innerHTML = segmented + scripts + diffNav + wrap + wincBtn + saveBtn;
+    const copy = defaultOpenerCopy(tab);
+    const menuOpenBtn = fileMenu && fileMenu.querySelector('[data-act="open"]');
+    if (menuOpenBtn) {
+      menuOpenBtn.textContent = copy.menu;
+      menuOpenBtn.title = copy.tip;
+    }
   }
 
   function renderBody() {
@@ -493,11 +568,12 @@ window.FilePreviewDock = (() => {
       return;
     }
     const mode = currentMode(tab);
+    const openerCopy = defaultOpenerCopy(tab);
     const wincInlineLink = ctx?.api?.wincOpen
       ? ` · <button type="button" class="fp-link" data-fp-act="open-winc">用 Winc 打开</button>`
       : "";
     const notice = tab.truncated
-      ? `<div class="fp-notice">文件较大，只显示前 2 MB。<button type="button" class="fp-link" data-fp-act="open">用默认应用打开完整文件</button>${wincInlineLink}</div>`
+      ? `<div class="fp-notice">文件较大，只显示前 2 MB。<button type="button" class="fp-link" data-fp-act="open" data-tip="${escapeHtml(openerCopy.tip)}">${escapeHtml(openerCopy.truncated)}</button>${wincInlineLink}</div>`
       : "";
     const bust = `v=${encodeURIComponent(String(tab.mtimeMs || 0))}`;
     switch (tab.kind) {
@@ -526,7 +602,10 @@ window.FilePreviewDock = (() => {
           : "";
         bodyEl.innerHTML = `<div class="fp-empty"><div class="fp-empty-title">${escapeHtml(tab.name)}</div>` +
           `<div>${tab.kind === "office" ? "Office 文档暂不支持在侧栏预览" : tab.kind === "too-large" ? "文件过大，无法在侧栏预览" : "该格式文件暂时无法预览"}（${formatSize(tab.size)}）</div>` +
-          `<div class="fp-empty-actions"><button type="button" class="fp-btn" data-fp-act="open">${ICONS.open}<span>用默认应用打开</span></button>${wincAction}</div></div>`;
+          `<div class="fp-empty-actions">` +
+          `<button type="button" class="fp-btn" data-fp-act="open" data-tip="${escapeHtml(openerCopy.tip)}">${ICONS.open}<span data-fp-open-label>${escapeHtml(openerCopy.button)}</span></button>` +
+          `<button type="button" class="fp-btn" data-fp-act="open-with"><span>选择其他应用…</span></button>` +
+          `${wincAction}</div></div>`;
         return;
       }
       default:
@@ -948,6 +1027,7 @@ window.FilePreviewDock = (() => {
     if (!tabEl || tabEl.dataset.fpTab === activeToken) return;
     activeToken = tabEl.dataset.fpTab;
     render();
+    refreshDefaultOpener(activeTab());
     tabsEl.querySelector(".fp-tab.active .fp-tab-select")?.focus();
     remember();
     pollActive();
@@ -1057,6 +1137,12 @@ window.FilePreviewDock = (() => {
       }
       if (act === "open") {
         const result = await ctx.api.openPath(tab.resolved, "", "");
+        if (!result || !result.ok) toast((result && result.error) || "打开失败，请重试", "error");
+        return;
+      }
+      if (act === "open-with") {
+        const result = await ctx.api.openPathWith(tab.resolved);
+        if (result && result.cancelled) return;
         if (!result || !result.ok) toast((result && result.error) || "打开失败，请重试", "error");
         return;
       }

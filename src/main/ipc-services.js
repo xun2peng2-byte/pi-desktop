@@ -91,6 +91,7 @@ function registerFileAndOpeners(deps) {
   let projectOpeners;
   deps.registerFileIpc({
     openDefaultPath: (target, options) => projectOpeners.openDefaultPath(target, options),
+    getDefaultOpenerInfo: (target) => projectOpeners.getDefaultOpenerInfo(target),
     getWincCommand: (options) => projectOpeners.getOpenerCommand("winc", options),
     chooseWincCommand: (event) => projectOpeners.chooseWincExecutable(event),
     launchProjectOpener: deps.launchProjectOpener,

@@ -421,6 +421,64 @@ window.TerminalFilePreview = (() => {
       if (active) active.scrollIntoView({ block: "nearest", inline: "nearest" });
     }
 
+    function defaultOpenerCopy(tab) {
+      const opener = tab && tab.defaultOpener;
+      const appName = opener && opener.ok && typeof opener.appName === "string" ? opener.appName.trim() : "";
+      const isSettings = !!(opener && opener.ok && opener.source === "settings");
+      if (appName) {
+        return {
+          button: `用默认应用打开（${appName}）`,
+          truncated: `用 ${appName} 打开完整文件`,
+          tip: isSettings
+            ? `用常规设置默认应用打开：${appName}（可在设置中修改）`
+            : `用系统默认应用打开：${appName}`,
+        };
+      }
+      if (opener && opener.ok) {
+        return {
+          button: "用系统默认应用打开",
+          truncated: "用系统默认应用打开完整文件",
+          tip: "用系统默认应用打开",
+        };
+      }
+      return {
+        button: "用默认应用打开",
+        truncated: "用默认应用打开完整文件",
+        tip: "用默认应用打开",
+      };
+    }
+
+    function applyDefaultOpenerCopy(tab) {
+      if (!tab || tab.token !== activeToken) return;
+      const copy = defaultOpenerCopy(tab);
+      const headBtn = headEl.querySelector('[data-tfp-act="open"]');
+      if (headBtn) {
+        headBtn.setAttribute("aria-label", copy.button);
+        headBtn.setAttribute("data-tip", copy.tip);
+      }
+      for (const btn of bodyEl.querySelectorAll('[data-tfp-act="open"]')) {
+        btn.setAttribute("data-tip", copy.tip);
+        const label = btn.querySelector("[data-tfp-open-label]");
+        if (label) label.textContent = copy.button;
+        else if (btn.classList.contains("fp-link")) btn.textContent = copy.truncated;
+      }
+    }
+
+    function refreshDefaultOpener(tab) {
+      const api = getApi();
+      if (!tab || !tab.resolved || !api || typeof api.getDefaultOpener !== "function") return;
+      const targetPath = tab.resolved;
+      const seq = (tab.openerSeq || 0) + 1;
+      tab.openerSeq = seq;
+      Promise.resolve(api.getDefaultOpener(targetPath, "", ""))
+        .then((res) => {
+          if (!tabs.includes(tab) || tab.openerSeq !== seq || tab.resolved !== targetPath) return;
+          tab.defaultOpener = res && res.ok ? res : { ok: false };
+          applyDefaultOpenerCopy(tab);
+        })
+        .catch(() => { /* ignore */ });
+    }
+
     function renderHead() {
       const tab = activeTab();
       if (!tab) {
@@ -476,11 +534,12 @@ window.TerminalFilePreview = (() => {
       const imageLightboxBtn = tab.kind === "image" && tab.url
         ? `<button type="button" class="fp-icon" data-image-preview aria-label="大图预览" data-tip="全屏大图预览（支持缩放、复制与另存为）">${ICONS.expand}<img src="${imgBustUrl}" alt="${escapeHtml(tab.name)}" crossorigin="anonymous" hidden /></button>`
         : "";
+      const openerCopy = defaultOpenerCopy(tab);
       const commonBtns =
         `<button type="button" class="fp-icon" data-tfp-act="reload" aria-label="重新读取" data-tip="重新读取文件">${ICONS.reload}</button>` +
         `<button type="button" class="fp-icon" data-tfp-act="copy" aria-label="复制路径" data-tip="复制绝对路径">${ICONS.copy}</button>` +
         `<button type="button" class="fp-icon" data-tfp-act="reveal" aria-label="显示文件位置" data-tip="在文件管理器中定位">${ICONS.folder}</button>` +
-        `<button type="button" class="fp-icon" data-tfp-act="open" aria-label="用默认应用打开" data-tip="用系统默认应用打开">${ICONS.open}</button>`;
+        `<button type="button" class="fp-icon" data-tfp-act="open" aria-label="${escapeHtml(openerCopy.button)}" data-tip="${escapeHtml(openerCopy.tip)}">${ICONS.open}</button>`;
 
       headEl.innerHTML = segmented + scripts + diffNav + wrap + saveBtn + imageLightboxBtn + commonBtns;
     }
@@ -504,8 +563,9 @@ window.TerminalFilePreview = (() => {
       const staleNotice = tab.dirty && tab.stale
         ? `<div class="fp-notice tw-fp-stale-notice">文件已在磁盘上更新，当前保留你的未保存修改。<button type="button" class="fp-link" data-tfp-act="reload-force">重新读取覆盖</button></div>`
         : "";
+      const openerCopy = defaultOpenerCopy(tab);
       const truncNotice = tab.truncated
-        ? `<div class="fp-notice">文件较大，只显示前 2 MB。<button type="button" class="fp-link" data-tfp-act="open">用默认应用打开完整文件</button></div>`
+        ? `<div class="fp-notice">文件较大，只显示前 2 MB。<button type="button" class="fp-link" data-tfp-act="open" data-tip="${escapeHtml(openerCopy.tip)}">${escapeHtml(openerCopy.truncated)}</button></div>`
         : "";
       const notice = staleNotice + truncNotice;
       const bust = `v=${encodeURIComponent(String(tab.mtimeMs || 0))}&r=${tab.version}`;
@@ -524,12 +584,14 @@ window.TerminalFilePreview = (() => {
               if (tab.zoom) applyImageZoom(tab, box, img);
             }, { once: true });
             img.addEventListener("error", () => {
+              const imgOpener = defaultOpenerCopy(tab);
               bodyEl.innerHTML = `<div class="fp-empty">`
                 + `<div class="fp-empty-title">${escapeHtml(tab.name)}</div>`
                 + `<div>无法显示这张图片</div>`
                 + `<div class="fp-empty-actions">`
                 + `<button type="button" class="fp-btn" data-tfp-act="reload">${ICONS.reload}<span>重试</span></button>`
-                + `<button type="button" class="fp-btn" data-tfp-act="open">${ICONS.open}<span>用默认应用打开</span></button>`
+                + `<button type="button" class="fp-btn" data-tfp-act="open" data-tip="${escapeHtml(imgOpener.tip)}">${ICONS.open}<span data-tfp-open-label>${escapeHtml(imgOpener.button)}</span></button>`
+                + `<button type="button" class="fp-btn" data-tfp-act="open-with"><span>选择其他应用…</span></button>`
                 + `</div></div>`;
             }, { once: true });
           }
@@ -549,7 +611,10 @@ window.TerminalFilePreview = (() => {
         case "too-large":
           bodyEl.innerHTML = `<div class="fp-empty"><div class="fp-empty-title">${escapeHtml(tab.name)}</div>`
             + `<div>${tab.kind === "office" ? "Office 文档暂不支持在侧栏预览" : tab.kind === "too-large" ? "文件过大，无法在侧栏预览" : "该格式文件暂时无法预览"}（${formatSize(tab.size)}）</div>`
-            + `<button type="button" class="fp-btn" data-tfp-act="open">${ICONS.open}<span>用默认应用打开</span></button></div>`;
+            + `<div class="fp-empty-actions">`
+            + `<button type="button" class="fp-btn" data-tfp-act="open" data-tip="${escapeHtml(openerCopy.tip)}">${ICONS.open}<span data-tfp-open-label>${escapeHtml(openerCopy.button)}</span></button>`
+            + `<button type="button" class="fp-btn" data-tfp-act="open-with"><span>选择其他应用…</span></button>`
+            + `</div></div>`;
           return;
         default:
           break;
@@ -656,8 +721,12 @@ window.TerminalFilePreview = (() => {
         tab.confirmClose = false;
         tab.basePromise = null;
       }
-      if (tab.token === activeToken) render({ keepScroll: true });
-      else renderTabs();
+      if (tab.token === activeToken) {
+        render({ keepScroll: true });
+        refreshDefaultOpener(tab);
+      } else {
+        renderTabs();
+      }
     }
 
     async function open({ path, cwd = "", context = "", line = null, base, displayPath, source = false, silentNotFound = false } = {}) {
@@ -696,6 +765,7 @@ window.TerminalFilePreview = (() => {
       }
       activeToken = tab.token;
       render();
+      refreshDefaultOpener(tab);
       if (visible) startPolling();
       onStateChange({ reason: "open", tab });
       return true;
@@ -726,6 +796,7 @@ window.TerminalFilePreview = (() => {
         return;
       }
       render();
+      refreshDefaultOpener(activeTab());
       onStateChange({ reason: "close" });
     }
 
@@ -834,6 +905,12 @@ window.TerminalFilePreview = (() => {
         if (act === "open") {
           const result = await api?.openPath?.(tab.resolved, "", "");
           if (!result || !result.ok) toast((result && result.error) || "打开失败，请重试", "error");
+          return;
+        }
+        if (act === "open-with") {
+          const result = await api?.openPathWith?.(tab.resolved);
+          if (result && result.cancelled) return;
+          if (!result || !result.ok) toast((result && result.error) || "打开失败，请重试", "error");
         }
       } catch (error) {
         toast((error && error.message) || "操作失败", "error");
@@ -855,6 +932,7 @@ window.TerminalFilePreview = (() => {
       if (!tabEl || tabEl.dataset.tfpTab === activeToken) return;
       activeToken = tabEl.dataset.tfpTab;
       render();
+      refreshDefaultOpener(activeTab());
       pollActive();
     });
 

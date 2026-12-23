@@ -74,6 +74,8 @@ window.TerminalWorkspace = (() => {
     "sshw-resizing",
   ];
   const AGENT_VIEWPORT_INSPECT_MS = 140;
+  const AGY_LOG_SETTLE_MS = 180;
+  const AGY_RESIZE_PULSE_MS = 100;
   const FLOW_ACK_THRESHOLD = 16 * 1024;
   const FLOW_ACK_FLUSH_MS = 40;
   const MAX_XTERM_SNAPSHOT_LINES = 400;
@@ -1233,12 +1235,109 @@ window.TerminalWorkspace = (() => {
 
   function clearAgentActivity(pane) {
     if (!pane) return;
+    pane.agyScreenWatch?.dispose();
+    pane.agyScreenWatch = null;
     clearTimeout(pane.agentIdleTimer);
     pane.agentIdleTimer = 0;
     clearTimeout(pane.agentViewportTimer);
     pane.agentViewportTimer = 0;
     pane.agentLastDataAt = 0;
+    pane.dirSwitchWatchUntil = 0;
+    pane.lastAgentDirConfirmSig = "";
     pane.agentActivity = null;
+  }
+
+  function knownProjectPaths() {
+    return Array.isArray(ctx?.state?.projects)
+      ? ctx.state.projects.filter((p) => typeof p === "string" && p.trim())
+      : [];
+  }
+
+  function formatCdCommandForPane(pane, dir) {
+    const target = String(dir || "").trim();
+    if (!target) return "";
+    const shellKind = String(pane?.integration || pane?.stream?.shell || "").toLowerCase();
+    if (shellKind.includes("powershell") || shellKind.includes("pwsh")) {
+      return `Set-Location -LiteralPath '${target.replace(/'/g, "''")}'`;
+    }
+    if (/\bcmd\b|command prompt/i.test(shellKind)) {
+      return `cd /d "${target.replace(/"/g, '""')}"`;
+    }
+    return `cd -- '${target.replace(/'/g, "'\\''")}'`;
+  }
+
+  function applySyncedPaneCwd(pane, resolvedDir, { fromAgent = false, notify = true } = {}) {
+    if (!pane || pane.disposed || pane.exited || pane.kind !== "local" || !resolvedDir) return false;
+    const current = pane.stream?.cwd || "";
+    if (normPathKey(resolvedDir) === normPathKey(current)) {
+      if (fromAgent) pane.syncedAgentCwd = resolvedDir;
+      return false;
+    }
+    if (fromAgent) pane.syncedAgentCwd = resolvedDir;
+    const changed = typeof pane.stream?.setCwd === "function"
+      ? pane.stream.setCwd(resolvedDir)
+      : false;
+    if (changed && notify && pane === activePane() && ctx?.toast) {
+      ctx.toast(`终端工作目录已同步至 ${shortDir(resolvedDir)}`, "info", 2400);
+    }
+    return changed;
+  }
+
+  async function resolveAndSyncPaneDir(pane, candidates, { fromAgent = true, notify = true } = {}) {
+    if (!pane || pane.disposed || pane.exited || pane.kind !== "local") return "";
+    if (!api || typeof api.terminalResolveDirectory !== "function") return "";
+    if (!Array.isArray(candidates) || !candidates.length) return "";
+    const seq = (pane.dirSwitchSeq || 0) + 1;
+    pane.dirSwitchSeq = seq;
+    let res;
+    try {
+      res = await api.terminalResolveDirectory(pane.sessionId, {
+        candidates,
+        cwd: pane.stream?.cwd || currentProjectCwd(),
+        projects: knownProjectPaths(),
+        syncSession: true,
+      });
+    } catch {
+      return "";
+    }
+    if (pane.disposed || pane.exited || pane.dirSwitchSeq !== seq) return "";
+    if (!res || !res.ok || !res.cwd) return "";
+    applySyncedPaneCwd(pane, res.cwd, { fromAgent, notify });
+    return res.cwd;
+  }
+
+  function inspectAgentPromptForDirSwitch(pane, promptText) {
+    if (!pane || pane.disposed || pane.exited || pane.kind !== "local") return;
+    if (typeof TerminalBlocks?.extractNaturalLanguageDirSwitch !== "function") return;
+    const hit = TerminalBlocks.extractNaturalLanguageDirSwitch(promptText, knownProjectPaths());
+    if (!hit || !hit.intent) return;
+    pane.dirSwitchWatchUntil = Date.now() + 90_000;
+    if (hit.candidates && hit.candidates.length) {
+      resolveAndSyncPaneDir(pane, hit.candidates, { fromAgent: true, notify: true }).catch(() => {});
+    }
+  }
+
+  function inspectAgentViewportForDirSwitch(pane, lines) {
+    if (!pane || pane.disposed || pane.exited || pane.kind !== "local") return;
+    if (typeof TerminalBlocks?.extractAgentDirSwitchConfirmation !== "function") return;
+    const candidates = TerminalBlocks.extractAgentDirSwitchConfirmation(lines, knownProjectPaths());
+    if (!candidates.length) return;
+    const sig = candidates.join("|");
+    if (sig === pane.lastAgentDirConfirmSig) return;
+    pane.lastAgentDirConfirmSig = sig;
+    resolveAndSyncPaneDir(pane, candidates, { fromAgent: true, notify: true }).catch(() => {});
+  }
+
+  function schedulePostAgentShellCd(pane, targetDir) {
+    if (!pane || pane.disposed || pane.exited || pane.kind !== "local" || !targetDir) return;
+    clearTimeout(pane.pendingShellCdTimer);
+    pane.pendingShellCdTimer = setTimeout(() => {
+      pane.pendingShellCdTimer = 0;
+      if (pane.disposed || pane.exited || isPaneLive(pane)) return;
+      if (normPathKey(pane.stream?.cwd || "") === normPathKey(targetDir)) return;
+      const cdCmd = formatCdCommandForPane(pane, targetDir);
+      if (cdCmd) executeShellCommand(pane, cdCmd);
+    }, 140);
   }
 
   function captureAgentViewportLines(pane, maxLines = 18) {
@@ -1271,7 +1370,9 @@ window.TerminalWorkspace = (() => {
     pane.agentIdleTimer = setTimeout(() => {
       pane.agentIdleTimer = 0;
       if (!pane.agentActivity || pane.exited) return;
-      pane.agentActivity.onViewportSnapshot(captureAgentViewportLines(pane));
+      const lines = captureAgentViewportLines(pane, 28);
+      pane.agentActivity.onViewportSnapshot(lines.slice(-18));
+      inspectAgentViewportForDirSwitch(pane, lines);
       pane.agentActivity.tick();
       scheduleAgentIdleCheck(pane);
     }, delay);
@@ -1283,7 +1384,9 @@ window.TerminalWorkspace = (() => {
     pane.agentViewportTimer = setTimeout(() => {
       pane.agentViewportTimer = 0;
       if (!pane.agentActivity || pane.exited) return;
-      pane.agentActivity.onViewportSnapshot(captureAgentViewportLines(pane));
+      const lines = captureAgentViewportLines(pane, 28);
+      pane.agentActivity.onViewportSnapshot(lines.slice(-18));
+      inspectAgentViewportForDirSwitch(pane, lines);
       scheduleAgentIdleCheck(pane);
       if (pane.agentLastDataAt && Date.now() - pane.agentLastDataAt < 60) {
         scheduleAgentViewportInspect(pane);
@@ -1308,16 +1411,54 @@ window.TerminalWorkspace = (() => {
     renderTabs();
   }
 
+  // agy 全屏用 DEC 2026 包裹差量更新。共享控制台的进程在帧外换行会滚走底栏，
+  // xterm.refresh() 只会重画已损坏的缓冲区，需要让 agy 本身重新输出完整画面。
+  function watchAgyScreen(pane) {
+    const term = pane.terminal;
+    let timer = 0;
+    // 切换屏幕也会产生 scroll；正常启动或程序自行整屏重绘时取消待处理的恢复。
+    const clear = term.parser.registerCsiHandler({ final: "J" }, ([mode]) => {
+      if (mode === 2) clearTimeout(timer);
+      return false;
+    });
+    const scroll = term.onScroll(() => {
+      const buf = term.buffer.active;
+      if (buf.type !== "alternate" || buf.cursorY !== term.rows - 1) return;
+      if (term.modes.synchronizedOutputMode || pane.resizeTimer) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (term.buffer.active.type !== "alternate" || pane.resizeHold?.isActive()) return;
+        // 只临时减少 PTY 一行，不改变列宽。实际布局变化会通过 syncPtyDimensions 接管恢复。
+        pane.resizeTimer = setTimeout(() => syncPtyDimensions(pane, term.cols, term.rows), AGY_RESIZE_PULSE_MS);
+        sendPtyResizeNow(pane, term.cols, term.rows - 1);
+      }, AGY_LOG_SETTLE_MS);
+    });
+    return {
+      dispose() {
+        scroll.dispose();
+        clear.dispose();
+        clearTimeout(timer);
+        if (pane.resizeTimer && !pane.exited) syncPtyDimensions(pane, term.cols, term.rows);
+      },
+    };
+  }
+
   function startAgentActivityForBlock(pane, block) {
     clearAgentActivity(pane);
     const cmd = agentCommandForBlock(block);
     if (!cmd) return;
+    if (pane.windowsPty?.backend === "conpty" && TerminalBlocks.commandHead(cmd).base === "agy") {
+      pane.agyScreenWatch = watchAgyScreen(pane);
+    }
     pane.agentActivity = TerminalBlocks.createAgentActivityTracker({
       command: cmd,
       onPromptTitle: (title, request) => {
         block.promptTitle = title;
         renderTabs();
         summarizePaneTitle(pane, block, request).catch((error) => console.warn("终端标题请求失败", error));
+      },
+      onPromptSubmit: (promptText) => {
+        inspectAgentPromptForDirSwitch(pane, promptText);
       },
       onChange: () => {
         updatePaneMeta(pane);
@@ -1710,9 +1851,15 @@ window.TerminalWorkspace = (() => {
       hasFittedOnce: false,
       stream: null,
       agentActivity: null,
+      agyScreenWatch: null,
       agentIdleTimer: 0,
       agentViewportTimer: 0,
       agentLastDataAt: 0,
+      dirSwitchSeq: 0,
+      dirSwitchWatchUntil: 0,
+      lastAgentDirConfirmSig: "",
+      syncedAgentCwd: "",
+      pendingShellCdTimer: 0,
       richInputOpen: false,
       exited: false,
       disposed: false,
@@ -1772,6 +1919,7 @@ window.TerminalWorkspace = (() => {
 
     terminal.onData((data) => {
       if (pane.exited) return;
+      if (pane.windowsPty && TerminalXterm.isStalePowerShellReport(data, pane.integration, pane.stream.phase)) return;
       sendPtyInput(pane, data);
     });
     terminal.attachCustomKeyEventHandler((event) => handleXtermKeyEvent(pane, event));
@@ -2191,7 +2339,7 @@ window.TerminalWorkspace = (() => {
     }
   }
 
-  function sendRichInput(pane) {
+  async function sendRichInput(pane) {
     if (!pane || pane.exited) return;
     const ta = pane.el.querySelector("[data-pane-rich-textarea]");
     if (!ta) return;
@@ -2204,6 +2352,33 @@ window.TerminalWorkspace = (() => {
     const useBracketed = clean.includes("\n") && !!pane.terminal?.modes?.bracketedPasteMode;
     ta.value = "";
     toggleRichInput(pane, false);
+
+    // 底层 shell 空闲且输入为自然语言切目录时，直接解析为真实目录并执行 cd
+    if (pane.kind === "local" && !pane.agentActivity && !isPaneLive(pane)
+      && typeof TerminalBlocks?.extractNaturalLanguageDirSwitch === "function"
+      && api && typeof api.terminalResolveDirectory === "function") {
+      const hit = TerminalBlocks.extractNaturalLanguageDirSwitch(clean, knownProjectPaths());
+      if (hit && hit.candidates && hit.candidates.length) {
+        try {
+          const res = await api.terminalResolveDirectory(pane.sessionId, {
+            candidates: hit.candidates,
+            cwd: pane.stream?.cwd || currentProjectCwd(),
+            projects: knownProjectPaths(),
+            syncSession: true,
+          });
+          if (!pane.disposed && !pane.exited && res && res.ok && res.cwd) {
+            const cdCmd = formatCdCommandForPane(pane, res.cwd);
+            if (cdCmd) {
+              executeShellCommand(pane, cdCmd);
+              return;
+            }
+          }
+        } catch {
+          // 解析失败时按原样发送
+        }
+      }
+    }
+
     if (useBracketed) {
       // 剥离用户文本里可能夹带的括号粘贴标记，并将提交回车与粘贴块分离，避免 Ink / agy / claude 吞掉末尾 Enter。
       const safe = clean.replace(/\x1b\[20[01]~/g, "");
@@ -2225,8 +2400,12 @@ window.TerminalWorkspace = (() => {
         const picked = await api.pickFolder();
         const dir = typeof picked === "string" ? picked : (picked && picked.path) || "";
         if (dir) {
-          const quoted = dir.includes(" ") ? `"${dir.replace(/"/g, '\\"')}"` : dir;
-          executeShellCommand(pane, `cd ${quoted}`);
+          if (pane.agentActivity) {
+            await resolveAndSyncPaneDir(pane, [dir], { fromAgent: true, notify: true });
+          } else {
+            const cdCmd = formatCdCommandForPane(pane, dir);
+            if (cdCmd) executeShellCommand(pane, cdCmd);
+          }
           return;
         }
       } catch {
@@ -2529,11 +2708,14 @@ window.TerminalWorkspace = (() => {
       return;
     }
     if (ev.type === "block_finished") {
+      const pendingAgentCwd = pane.syncedAgentCwd || "";
+      pane.syncedAgentCwd = "";
       clearAgentActivity(pane);
       if (pane.kind === "local") gitRequests.delete(pane.stream.cwd || currentProjectCwd());
       scheduleGitRefresh(pane);
       updatePaneFooter(pane);
       if (activePane() === pane) syncSwarmContext();
+      if (pendingAgentCwd) schedulePostAgentShellCd(pane, pendingAgentCwd);
       return;
     }
     if (ev.type === "cleared" || ev.type === "block_removed") {
@@ -3071,7 +3253,7 @@ window.TerminalWorkspace = (() => {
     pane.agentActivity?.onResize();
     if (pane.kind === "ssh") return api.sshShellResize(pane.sessionId, safeCols, safeRows).catch(() => {});
     if (pane.windowsPty?.backend === "conpty" && pane.xtermOpened && pane.hasFittedOnce && pane.resizeHold) {
-      pane.resizeHold.begin();
+      pane.resizeHold.begin({ temporary: !!pane.resizeTimer });
     }
     return api.terminalResize(pane.sessionId, safeCols, safeRows).catch(() => {});
   }
@@ -3151,9 +3333,11 @@ window.TerminalWorkspace = (() => {
     clearTimeout(pane.ackTimer);
     clearTimeout(pane.resizeTimer);
     clearTimeout(pane.mediaScanTimer);
+    clearTimeout(pane.pendingShellCdTimer);
     pane.ackTimer = 0;
     pane.resizeTimer = 0;
     pane.mediaScanTimer = 0;
+    pane.pendingShellCdTimer = 0;
     pane.pendingAckBytes = 0;
     pane.resizeHold?.dispose();
     pane.scrollGuard?.dispose();

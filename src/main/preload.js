@@ -106,6 +106,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   terminalStatus: (id) => ipcRenderer.invoke("terminal:status", id),
   terminalComplete: (id, request) => ipcRenderer.invoke("terminal:complete", id, request || {}),
   terminalValidate: (id, request) => ipcRenderer.invoke("terminal:validate", id, request || {}),
+  terminalResolveDirectory: (id, request) => ipcRenderer.invoke("terminal:resolveDirectory", id, request || {}),
   terminalRemember: (id, command) => ipcRenderer.invoke("terminal:remember", id, command),
   terminalHistory: (id, options) => ipcRenderer.invoke("terminal:history", id, options || {}),
   terminalAiCommand: (id, request) => ipcRenderer.invoke("terminal:ai", id, request || {}),
@@ -488,6 +489,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   showItem: (p) => ipcRenderer.invoke("shell:showItem", p),
   // Chat file references: context helps resolve a displayed basename against an explicit directory in the message.
   openPath: (p, cwd, context) => ipcRenderer.invoke("files:openPath", { path: p, cwd, context }),
+  getDefaultOpener: (p, cwd, context) => ipcRenderer.invoke("files:defaultOpener", { path: p, cwd, context }),
   revealPath: (p) => ipcRenderer.invoke("files:revealPath", { path: p }),
   copyPath: (p) => ipcRenderer.invoke("files:copyPath", { path: p }),
   copyFile: (p) => ipcRenderer.invoke("files:copyFile", { path: p }),

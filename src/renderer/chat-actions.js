@@ -81,6 +81,25 @@ function openFileContextMenu(chip, x, y) {
   menu.style.left = Math.max(4, Math.min(x, window.innerWidth - menu.offsetWidth - 4)) + "px";
   menu.style.top = Math.max(4, Math.min(y, window.innerHeight - menu.offsetHeight - 4)) + "px";
   fileContextMenuEl = menu;
+  if (typeof api.getDefaultOpener === "function") {
+    const isDir = chip.classList.contains("file-chip--dir");
+    Promise.resolve(api.getDefaultOpener(resolved, "", ""))
+      .then((res) => {
+        if (fileContextMenuEl !== menu || !menu.isConnected || !res || !res.ok) return;
+        const openBtn = menu.querySelector('[data-act="open"]');
+        if (!openBtn) return;
+        const appName = typeof res.appName === "string" ? res.appName.trim() : "";
+        if (!appName) return;
+        openBtn.textContent = isDir
+          ? `打开文件夹（${appName}）`
+          : res.source === "settings" ? `用 ${appName} 打开` : `用默认应用打开（${appName}）`;
+        openBtn.title = res.source === "settings"
+          ? `用常规设置默认应用打开：${appName}（可在设置中修改）`
+          : `用系统默认应用打开：${appName}`;
+        menu.style.left = Math.max(4, Math.min(x, window.innerWidth - menu.offsetWidth - 4)) + "px";
+      })
+      .catch(() => { /* ignore */ });
+  }
   menu.addEventListener("click", (event) => {
     const button = event.target.closest("[data-act]");
     if (!button || button.disabled) return;

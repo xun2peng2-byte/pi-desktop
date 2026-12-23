@@ -302,6 +302,7 @@ window.TerminalPanel = (() => {
     sessions.set(info.id, session);
     terminal.onData((data) => {
       if (session.exited) return;
+      if (session.windowsPty && TerminalXterm.isStalePowerShellReport(data, info.integration, tracker?.state.phase)) return;
       if (session.resizeHold?.isActive()) session.resizeHold.flush();
       session.scrollGuard?.noteUserInput(data);
       suggest?.onUserInput(data);

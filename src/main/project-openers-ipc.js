@@ -12,6 +12,10 @@ const {
   findWincExecutables,
   normalizeWincExecutable,
 } = require("./winc-discovery");
+const {
+  createSystemDefaultAppCache,
+  describeDefaultOpener,
+} = require("./default-opener");
 const { errorText } = require("./error-text");
 
 function registerProjectOpenerIpc(deps) {
@@ -414,22 +418,46 @@ function registerProjectOpenerIpc(deps) {
     return opener ? opener.bin : null;
   }
 
+  const systemDefaultAppCache = createSystemDefaultAppCache();
+
+  async function getDefaultOpenerInfo(target) {
+    return describeDefaultOpener(target, {
+      settings: getGeneralSettings(),
+      detectProjectOpeners,
+      platform,
+      fs,
+      path,
+      execFile: execFile || nativeExecFile,
+      cache: systemDefaultAppCache,
+      includeSystemAppName: true,
+    });
+  }
+
   async function openDefaultPath(target, options = {}) {
     const settings = getGeneralSettings();
-    if (!settings.defaultFileOpener || settings.defaultFileOpener === "system") return shell.openPath(target);
-    const command = settings.defaultFileOpener === "custom" ? settings.customFileOpener
-      : (await detectProjectOpeners(false)).find((item) => item.id === settings.defaultFileOpener && item.group === "ide")?.bin;
-    if (!command || !fs.existsSync(command)) throw new Error("默认打开应用不可用，请在常规设置中重新选择");
+    const info = await describeDefaultOpener(target, {
+      settings,
+      detectProjectOpeners,
+      platform,
+      fs,
+      path,
+      execFile: execFile || nativeExecFile,
+      cache: systemDefaultAppCache,
+      includeSystemAppName: false,
+    });
+    if (info.mode === "system") return shell.openPath(target);
+    if (!info.command || !fs.existsSync(info.command)) throw new Error("默认打开应用不可用，请在常规设置中重新选择");
     const launchTarget = settings.defaultFileOpener === "winc" && !options.isDir && options.line
       ? buildWincOpenArgs({ target, line: options.line, column: options.column })
       : target;
-    await launchProjectOpener(command, launchTarget);
+    await launchProjectOpener(info.command, launchTarget);
     return "";
   }
   return {
     openProjectWith: (payload) => openProjectWith(null, payload),
     listDefaultOpeners,
     openDefaultPath,
+    getDefaultOpenerInfo,
     getOpenerCommand,
     chooseWincExecutable,
   };

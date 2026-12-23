@@ -260,7 +260,7 @@ const GeneralSettings = (() => {
       '<div class="general-settings-rows">' +
         '<div class="general-settings-row"><div><label for="general-directory">无项目任务文件夹</label><p>未选择项目时，智能体使用的工作目录。已有文件和会话保留在原处。</p></div>' +
           `<div class="general-settings-control"><input id="general-directory" type="text" spellcheck="false" value="${escapeHtml(settings.emptyProjectCwd)}"><button class="btn" id="general-pick-directory" type="button">更改</button></div></div>` +
-        '<div class="general-settings-row"><div><span id="general-opener-label">默认文件打开位置</span><p>点击文件或文件夹时，使用此应用打开。</p></div>' +
+        '<div class="general-settings-row"><div><span id="general-opener-label">默认文件打开位置</span><p>点击代码/文本文件或文件夹时，使用此应用打开；Office 文档、PDF、图片、音视频等文件仍使用系统默认应用。</p></div>' +
           `<div class="general-settings-control">${select("opener", settings.defaultFileOpener, openers, "默认文件打开应用")}</div></div>` +
         `<div id="general-custom-row" class="general-settings-row"><label for="general-custom">自定义打开应用</label><div class="general-settings-control"><input id="general-custom" type="text" spellcheck="false" value="${escapeHtml(settings.customFileOpener)}" placeholder="应用程序的绝对路径"><button class="btn" id="general-pick-application" type="button">选择</button></div></div>` +
         '<div class="general-settings-row"><div><span>智能界面</span><p>回答里按需生成可操作的界面：可调参数的图表与计算器、方案配置器、交互示意图、行程地图、小游戏与模拟。下一条消息起生效。</p></div>' +
