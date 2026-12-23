@@ -130,6 +130,7 @@ function updateSessionIdentity() {
 /** 只刷新选择器标签（轻量）；弹层 DOM 在打开时才重建 */
 function updatePickerLabels() {
   updateSessionIdentity();
+  syncModelSetup();
   const modelLabel = currentModelLabel();
   const routed = state.session?.integration?.routedModel;
   const collab = window.AcpOrchestrator && typeof AcpOrchestrator.getToolbarState === "function"

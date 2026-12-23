@@ -180,8 +180,8 @@ function projectItemEl(p, { running = false, phase = null, attention = false, pi
       ? `<span class="run-spin project-run" data-tip="${escapeHtml(runPhaseLabel(phase))}"></span>`
       : attention ? `<span class="session-done-dot project-attention-dot" data-tip="有已完成待查看的会话"></span>` : "") +
     `<div class="project-actions">` +
-      `<button class="project-more" type="button" data-tip="工作区操作" aria-label="工作区“${escapeHtml(projectName(p))}”的操作">${SIDEBAR_MORE_ICON}</button>` +
-      `<button class="project-new-session" type="button" data-tip="在此工作区中新建会话" aria-label="在“${escapeHtml(projectName(p))}”中新建会话">${PROJECT_CHAT_ICON}</button>` +
+      `<button class="project-more" type="button" data-tip="项目操作" aria-label="项目“${escapeHtml(projectName(p))}”的操作">${SIDEBAR_MORE_ICON}</button>` +
+      `<button class="project-new-session" type="button" data-tip="在此项目中新建会话" aria-label="在“${escapeHtml(projectName(p))}”中新建会话">${PROJECT_CHAT_ICON}</button>` +
       `</div>`;
   return el;
 }
@@ -368,9 +368,9 @@ function renderProjects({ syncTabstop = true, matched } = {}) {
     if (!els.projectList.querySelector(".side-empty-cta")) {
       els.projectList.innerHTML =
         '<div class="side-empty side-empty-cta">' +
-        '<span>添加一个工作区（项目文件夹），会话与 Git、终端都会以它为工作目录。</span>' +
+        '<span>添加一个项目文件夹，会话与 Git、终端都会以它为工作目录。</span>' +
         '<button class="btn side-empty-action" type="button" data-action="add-project">' +
-        '<svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/></svg>添加工作区</button></div>';
+        '<svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/></svg>添加项目</button></div>';
     }
   } else {
     const desired = [];
@@ -767,7 +767,7 @@ const sessionItemCache = new Map(); // placement + file -> { file, el, sig }
 
 function sessionProjectInfo(session) {
   if (!session || !session.cwd || isEmptyProjectCwd(session.cwd)) {
-    return { label: "未分组", path: "", worktree: null, unscoped: true };
+    return { label: "无项目", path: "", worktree: null, unscoped: true };
   }
   const worktree = window.Worktrees ? Worktrees.forCwd(session.cwd) : null;
   const ownerCwd = (worktree && window.Worktrees.projectOf(session.cwd)) || session.cwd;
@@ -1433,10 +1433,55 @@ if (els.btnUnarchiveActive) {
 let unscopedMoreBtn = null;
 let unscopedEmptyEl = null;
 
+const sessionUpdates = document.getElementById("session-updates");
+const updateGroups = [...sessionUpdates.querySelectorAll(".session-update")];
+
+function groupSessionUpdates(sessions) {
+  const groups = { waiting: [], running: [], attention: [] };
+  for (const session of sessions) {
+    const file = session.file;
+    if (state.runningSessions.has(file)) {
+      const key = state.runDetails.get(file)?.phase === "waiting" ? "waiting" : "running";
+      groups[key].push(session);
+    } else if (sessionNeedsAttention(file)) groups.attention.push(session);
+  }
+  return groups;
+}
+
+function renderSessionUpdates(groups) {
+  sessionUpdates.hidden = state.sessionArchivedOnly || state.sessionActiveOnly || !!state.sessionFilter.trim()
+    || !Object.values(groups).some((items) => items.length);
+  if (sessionUpdates.hidden) return;
+  for (const row of updateGroups) {
+    const items = groups[row.dataset.group];
+    row.hidden = !items.length;
+    if (row.hidden) continue;
+    const session = items[0];
+    const title = session.title || "未命名会话";
+    const project = sessionProjectInfo(session).label;
+    row.dataset.file = session.file;
+    row.querySelector("b").textContent = title;
+    row.querySelector("small").textContent = items.length > 1 ? `+${items.length - 1}` : project;
+    PiTooltip.setText(row, `${project} · ${title}`);
+    row.setAttribute("aria-label", `${row.firstElementChild.textContent}，${project}，${title}`);
+  }
+}
+
+sessionUpdates.addEventListener("click", (event) => {
+  const row = event.target.closest(".session-update");
+  if (row) WorkspaceTabs.openSession(row.dataset.file);
+  else if (event.target.closest("#show-session-updates")) {
+    setSessionActiveOnly(true);
+    els.btnClearSidebarFilter.focus();
+  }
+});
+
 function renderSessionList() {
   syncSessionIndex();
   const filter = sessionFilterText();
   const matched = matchingSessions(filter);
+  const groups = groupSessionUpdates(matched);
+  renderSessionUpdates(groups);
   renderPinnedList(matched);
 
   const desired = [];
@@ -1454,12 +1499,11 @@ function renderSessionList() {
     visible = matched;
     for (const session of visible) desired.push(sessionItemEl(session, { showProject: true, placement: "archived" }));
   } else if (state.sessionActiveOnly) {
-    // 只看运行中 / 待查看：跨工作区平铺（含置顶会话），工作区树暂时收起
-    const running = matched.filter((s) => state.runningSessions.has(s.file));
-    const attention = matched.filter((s) => !state.runningSessions.has(s.file) && sessionNeedsAttention(s.file));
-    appendStatusGroup("运行中", running, "running", { showProject: true, placement: "running" });
-    appendStatusGroup("待查看", attention, "attention", { showProject: true, placement: "attention" });
-    visible = [...running, ...attention];
+    for (const row of updateGroups) {
+      const key = row.dataset.group;
+      appendStatusGroup(row.firstElementChild.textContent, groups[key], key, { showProject: true, placement: key });
+    }
+    visible = Object.values(groups).flat();
   } else if (state.sidebarGroupByProject === false) {
     // 平铺最近会话（反重力风格）：不按项目折叠，每条会话展示清晰的项目徽章
     const recent = matched.filter((s) => !state.pinned.has(s.file));
@@ -1514,12 +1558,12 @@ function renderSessionList() {
     const label = state.sessionArchivedOnly
       ? (state.sessionFilter.trim() ? "没有匹配的已归档会话" : "暂无已归档会话")
       : state.sessionActiveOnly
-        ? "暂无运行中或待查看会话"
+          ? "暂无会话动态"
         : contentSearchPending
           ? "正在搜索会话内容…"
           : state.sessionFilter.trim()
             ? "没有匹配的会话"
-            : state.sidebarGroupByProject === false ? "暂无会话" : "暂无未分组会话";
+            : "暂无会话";
     if (!unscopedEmptyEl) {
       unscopedEmptyEl = document.createElement("div");
       unscopedEmptyEl.className = "project-session-empty";
@@ -1585,7 +1629,8 @@ function applyRunningSessions(running, render = true) {
   const next = new Map(items.map((item) => [item.file, item.cwd]));
   const details = new Map(items.map((item) => [item.file, item]));
   const membershipChanged = next.size !== state.runningSessions.size ||
-    items.some(({ file, cwd }) => state.runningSessions.get(file) !== cwd);
+    items.some(({ file, cwd, phase }) => state.runningSessions.get(file) !== cwd ||
+      (phase === "waiting") !== (state.runDetails.get(file)?.phase === "waiting"));
   const detailsChanged = details.size !== state.runDetails.size || items.some(({ file, phase, startedAt }) => {
     const old = state.runDetails.get(file);
     return !old || old.phase !== phase || old.startedAt !== startedAt;
@@ -1826,11 +1871,11 @@ function renderSidebarOptionsState() {
     0,
   );
   if (els.projectsSectionTitle) {
-    const base = groupByProject ? "工作区" : "最近会话";
+    const base = groupByProject ? "项目" : "最近会话";
     els.projectsSectionTitle.textContent = archivedOnly
       ? `${base}（已归档）`
       : activeOnly
-        ? `${base}（进行中）`
+        ? "跨项目动态"
         : base;
   }
   if (els.btnArchivedSessions) {
@@ -1857,7 +1902,7 @@ function renderSidebarOptionsState() {
       if (els.sidebarFilterBannerLabel) {
         els.sidebarFilterBannerLabel.textContent = archivedOnly
           ? `已归档 · ${archivedCount}`
-          : `进行中与待查看 · ${activeCount}`;
+          : `全部动态 · ${activeCount}`;
       }
     }
   }
@@ -1866,7 +1911,7 @@ function renderSidebarOptionsState() {
     const tip = archivedOnly
       ? "显示与筛选选项（仅看已归档）"
       : activeOnly
-        ? "显示与筛选选项（仅看进行中）"
+        ? "显示与筛选选项（仅看会话动态）"
         : "显示与筛选选项";
     PiTooltip.setText(els.btnActiveSessions, tip);
   }

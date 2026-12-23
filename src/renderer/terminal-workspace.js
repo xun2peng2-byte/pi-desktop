@@ -398,8 +398,8 @@ window.TerminalWorkspace = (() => {
       `      <button type="button" class="tw-tool-btn" id="tw-split-v" data-tip="向下分屏（Alt+Shift+E）" aria-label="向下分屏">${ICONS.splitV}</button>` +
       `    </div>` +
       `    <div class="tw-topbar-center">` +
-      `      <button type="button" class="tw-search-pill" id="tw-palette-btn" title="搜索会话、文件、命令或工作流（Ctrl+Shift+P）">` +
-      `        ${ICONS.search}<span>Search sessions, commands, files...</span><kbd>Ctrl+Shift+P</kbd>` +
+      `      <button type="button" class="tw-search-pill" id="tw-palette-btn" title="搜索会话、文件、命令或工作流（${esc(formatShortcutHint("Ctrl+Shift+P"))}）">` +
+      `        ${ICONS.search}<span>搜索会话、命令、文件…</span><kbd>${esc(formatShortcutHint("Ctrl+Shift+P"))}</kbd>` +
       `      </button>` +
       `    </div>` +
       `    <div class="tw-topbar-right">` +
@@ -413,7 +413,7 @@ window.TerminalWorkspace = (() => {
       `  <div class="tw-body">` +
       `    <aside class="tw-sidebar${sidebarOpen ? "" : " hidden"}" id="tw-sidebar" aria-label="终端会话标签栏">` +
       `      <div class="tw-sidebar-head">` +
-      `        <div class="tw-sidebar-search">${ICONS.search}<input type="search" id="tw-tab-search" placeholder="Search tabs..." autocomplete="off" spellcheck="false" /></div>` +
+      `        <div class="tw-sidebar-search">${ICONS.search}<input type="search" id="tw-tab-search" placeholder="搜索标签页…" autocomplete="off" spellcheck="false" /></div>` +
       `        <div class="tw-new-group">` +
       `          <button type="button" class="tw-icon-btn" id="tw-new-tab" data-tip="新建终端标签页" aria-label="新建终端标签页">${ICONS.plus}</button>` +
       `          <button type="button" class="tw-icon-btn tw-caret-btn" id="tw-profile-btn" data-tip="选择 Shell 或 SSH 主机" aria-label="选择 Shell 或 SSH 主机" aria-haspopup="menu" aria-expanded="false">${ICONS.chevron}</button>` +
@@ -988,7 +988,7 @@ window.TerminalWorkspace = (() => {
       `<button type="button" class="tw-menu-item" role="menuitem" data-tw-swarm-launch="1">` +
       `<span class="tw-menu-icon">${ICONS.swarm}</span>` +
       `<span class="tw-menu-copy"><strong>新建 Antigravity 蜂群</strong><span>可视化配置模型、模板并启动 /swarm</span></span>` +
-      `<span class="tw-menu-badge tw-badge-swarm">SWARM</span>` +
+      `<span class="tw-menu-badge tw-badge-swarm">蜂群</span>` +
       `</button>`;
 
     menu.innerHTML =
@@ -1361,7 +1361,7 @@ window.TerminalWorkspace = (() => {
       `  <div class="tw-tab-row">` +
       `    <span class="tw-tab-title"></span>` +
       `    <span class="tw-tab-running hidden" aria-label="运行中"></span>` +
-      `    <span class="tw-swarm-badge hidden" title="Antigravity 蜂群运行中"><span class="tw-swarm-badge-dot" aria-hidden="true"></span>SWARM</span>` +
+      `    <span class="tw-swarm-badge hidden" title="Antigravity 蜂群运行中"><span class="tw-swarm-badge-dot" aria-hidden="true"></span>蜂群</span>` +
       `    <span class="tw-tab-split-count hidden"></span>` +
       `  </div>` +
       `  <div class="tw-tab-sub hidden"></div>` +
@@ -1525,7 +1525,7 @@ window.TerminalWorkspace = (() => {
     const initDims = estimateInitialGridDimensions();
     let sessionId = "";
     let cwd = options.cwd || currentProjectCwd();
-    let shellLabel = "Terminal";
+    let shellLabel = "终端";
     let profileId = options.profileId || "";
     let integration = "";
     let windowsPty = null;
@@ -1583,7 +1583,7 @@ window.TerminalWorkspace = (() => {
       }
       sessionId = res.id;
       cwd = res.cwd || cwd || "";
-      shellLabel = res.shell || "Terminal";
+      shellLabel = res.shell || "终端";
       profileId = res.profileId || profileId;
       integration = res.integration || "";
       windowsPty = res.windowsPty || null;
@@ -1621,10 +1621,10 @@ window.TerminalWorkspace = (() => {
       `  <div class="tw-inline-hist hidden" data-pane-inline-hist role="dialog" aria-label="历史命令检索"></div>` +
       `  <div class="tw-rich-input hidden" data-pane-rich-input>` +
       `    <div class="tw-rich-input-head">` +
-      `      <span>${ICONS.richInput} Rich Input · 向运行中的终端发送多行文本</span>` +
+      `      <span>${ICONS.richInput} 多行输入 · 向运行中的终端发送多行文本</span>` +
       `      <div class="tw-rich-input-actions">` +
       `        <button type="button" class="tw-dock-pill primary" data-pane-action="rich-send">发送 (Enter)</button>` +
-      `        <button type="button" class="tw-dock-pill" data-pane-action="toggle-rich-input">收起 (Ctrl+G)</button>` +
+      `        <button type="button" class="tw-dock-pill" data-pane-action="toggle-rich-input">收起 (${esc(formatShortcutHint("Ctrl+G"))})</button>` +
       `      </div>` +
       `    </div>` +
       `    <textarea class="tw-rich-textarea" data-pane-rich-textarea rows="3" placeholder="输入中文或长段多行指令，Enter 直接发送至当前终端，Shift+Enter 换行…"></textarea>` +
@@ -1633,13 +1633,13 @@ window.TerminalWorkspace = (() => {
       `<div class="tw-media-strip hidden" data-pane-media-strip aria-label="终端检测到的图片"></div>` +
       `<footer class="tw-pane-footer" data-pane-footer>` +
       `  <div class="tw-footer-left">` +
-      `    <button type="button" class="tw-footer-btn tw-footer-icon" data-pane-action="split-h" title="向右分屏（Alt+Shift+D）">${ICONS.plus}</button>` +
+      `    <button type="button" class="tw-footer-btn tw-footer-icon" data-pane-action="split-h" title="向右分屏（${esc(formatShortcutHint("Alt+Shift+D"))}）">${ICONS.plus}</button>` +
       `    <button type="button" class="tw-footer-btn tw-footer-git hidden" data-pane-action="toggle-changes" data-pane-footer-git title="查看当前仓库改动与 Diff"></button>` +
       `    <button type="button" class="tw-footer-btn" data-pane-action="toggle-outputs" data-pane-footer-outputs title="查看终端生成的图片与文件产物">${ICONS.grid}<span>产物</span></button>` +
-      `    <button type="button" class="tw-footer-btn" data-pane-action="toggle-explorer" data-pane-footer-explorer title="切换侧边文件浏览器">${ICONS.fileTree}<span>File explorer</span></button>` +
+      `    <button type="button" class="tw-footer-btn" data-pane-action="toggle-explorer" data-pane-footer-explorer title="切换侧边文件浏览器">${ICONS.fileTree}<span>文件</span></button>` +
       `    <button type="button" class="tw-footer-btn tw-footer-swarm" data-pane-action="toggle-swarm" data-pane-footer-swarm title="打开/收起 Antigravity 蜂群工作台">${ICONS.swarm}<span>蜂群</span></button>` +
-      `    <button type="button" class="tw-footer-btn tw-footer-swarm-tui hidden" data-pane-action="swarm-tui-board" data-pane-footer-swarm-tui title="在当前终端打开原版 TUI Swarm Board（Alt+S）"><span>TUI 看板</span><kbd>Alt+S</kbd></button>` +
-      `    <button type="button" class="tw-footer-btn" data-pane-action="toggle-rich-input" data-pane-footer-rich title="切换 Rich Input 多行输入栏（Ctrl+G）">${ICONS.richInput}<span>Rich Input</span><kbd>${esc(formatShortcutHint("Ctrl+G"))}</kbd></button>` +
+      `    <button type="button" class="tw-footer-btn tw-footer-swarm-tui hidden" data-pane-action="swarm-tui-board" data-pane-footer-swarm-tui title="在当前终端打开原版 TUI Swarm Board（Alt+S）"><span>TUI 看板</span><kbd>${esc(formatShortcutHint("Alt+S"))}</kbd></button>` +
+      `    <button type="button" class="tw-footer-btn" data-pane-action="toggle-rich-input" data-pane-footer-rich title="切换多行输入栏（${esc(formatShortcutHint("Ctrl+G"))}）">${ICONS.richInput}<span>多行输入</span><kbd>${esc(formatShortcutHint("Ctrl+G"))}</kbd></button>` +
       `    <button type="button" class="tw-footer-btn danger hidden" data-pane-action="interrupt" data-pane-footer-stop title="中断当前进程（Ctrl+C）">${ICONS.stop}<span>Ctrl+C</span></button>` +
       `  </div>` +
       `  <div class="tw-footer-right">` +
@@ -2451,7 +2451,7 @@ window.TerminalWorkspace = (() => {
 
     if (pane.kind === "local") {
       const folder = shortDir(meta.cwd).split("/").pop() || "~";
-      pane.title = `${meta.shell || "Terminal"} · ${folder}`;
+      pane.title = `${meta.shell || "终端"} · ${folder}`;
     }
     updatePaneFooter(pane);
     renderTabs();
@@ -3224,7 +3224,7 @@ window.TerminalWorkspace = (() => {
     items.push(
       {
         group: "Warp 工作台",
-        title: rightDrawerTab === "files" ? "收起文件浏览器 (File Explorer)" : "打开文件浏览器 (File Explorer)",
+        title: rightDrawerTab === "files" ? "收起文件浏览器" : "打开文件浏览器",
         shortcut: "",
         keywords: "file explorer tree drawer preview",
         run: () => openRightDrawer(rightDrawerTab === "files" ? "" : "files"),
@@ -3256,7 +3256,7 @@ window.TerminalWorkspace = (() => {
       }] : []),
       {
         group: "Warp 工作台",
-        title: rightDrawerTab === "workflows" ? "收起工作流命令库" : "打开工作流命令库 (Workflows)",
+        title: rightDrawerTab === "workflows" ? "收起工作流命令库" : "打开工作流命令库",
         shortcut: "Ctrl+Shift+W",
         keywords: "workflows drive templates",
         run: () => toggleWorkflowsDrawer(),
@@ -3368,7 +3368,7 @@ window.TerminalWorkspace = (() => {
     if (pane) {
       items.unshift({
         group: "工作台",
-        title: pane.richInputOpen ? "收起 Rich Input 多行输入栏" : "打开 Rich Input 多行输入栏",
+        title: pane.richInputOpen ? "收起多行输入栏" : "打开多行输入栏",
         shortcut: formatShortcutHint("Ctrl+G"),
         keywords: "rich input multiline editor compose",
         run: () => toggleRichInput(pane),
@@ -3397,7 +3397,7 @@ window.TerminalWorkspace = (() => {
 
     for (const wf of workflows.slice(0, 30)) {
       items.push({
-        group: "Workflows 工作流",
+        group: "工作流",
         title: `${wf.name} — ${wf.command}`,
         shortcut: "",
         keywords: `workflow ${wf.name} ${wf.command} ${(wf.tags || []).join(" ")}`,
@@ -3468,7 +3468,7 @@ window.TerminalWorkspace = (() => {
       lastGroup = item.group;
       return `${groupHdr}<button type="button" class="tw-pal-row${idx === paletteIndex ? " active" : ""}" data-pal-idx="${idx}">` +
         `<span class="tw-pal-title">${highlightFuzzy(item.title, paletteQuery)}</span>` +
-        (item.shortcut ? `<kbd class="tw-pal-key">${esc(item.shortcut)}</kbd>` : "") +
+        (item.shortcut ? `<kbd class="tw-pal-key">${esc(formatShortcutHint(item.shortcut))}</kbd>` : "") +
         `</button>`;
     }).join("");
   }
@@ -3702,7 +3702,7 @@ window.TerminalWorkspace = (() => {
         const rel = entry.relative || entry.relPath || entry.path || entry.name || "";
         const full = entry.path || rel;
         return {
-          group: "工作区文件",
+          group: "项目文件",
           title: rel,
           shortcut: "打开预览",
           keywords: `file ${rel}`,
@@ -4777,7 +4777,7 @@ window.TerminalWorkspace = (() => {
       : "";
 
     return `<div class="tw-drawer-subhead">` +
-      `  <div class="tw-wf-search">${ICONS.search}<input type="search" id="tw-exp-search" value="${esc(explorerState.searchQuery)}" placeholder="快速筛选工作区文件…" /></div>` +
+      `  <div class="tw-wf-search">${ICONS.search}<input type="search" id="tw-exp-search" value="${esc(explorerState.searchQuery)}" placeholder="快速筛选项目文件…" /></div>` +
       `  ${resumePreviewBtn}` +
       `  <button type="button" class="tw-mini-btn" data-exp-refresh title="刷新目录">${ICONS.refresh}</button>` +
       `</div>` +

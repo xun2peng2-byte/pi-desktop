@@ -18,7 +18,6 @@ const els = {
   bootMessage: $("boot-message"),
   bootCard: document.querySelector(".boot-card"),
   titlebarDrag: $("titlebar-drag"),
-  btnRelaunch: $("app-relaunch"),
   btnSettingsRelaunch: $("settings-relaunch"),
   winMin: $("win-min"),
   winMax: $("win-max"),
@@ -212,7 +211,7 @@ const state = {
   sessionFilter: "",
   sessionActiveOnly: false, // 只看运行中 / 待查看
   sessionArchivedOnly: false, // 只看已归档会话
-  sidebarGroupByProject: true, // 是否按工作区分组显示会话
+  sidebarGroupByProject: true, // 是否按项目分组显示会话
   projectsCollapsed: false, // 项目栏折叠
   sidebarCollapsed: false, // 侧边栏折叠状态
   blocks: [], // 聊天块（按展示顺序）
@@ -764,7 +763,7 @@ function messageImages(message) {
 }
 
 function projectName(p) {
-  if (isEmptyProjectCwd(p)) return "空项目";
+  if (isEmptyProjectCwd(p)) return "无项目";
   // 工作树显示为「原项目 ⎇ 名字」
   const worktree = window.Worktrees && Worktrees.forCwd(p);
   if (worktree) return `${projectName(worktree.project)} ⎇ ${worktree.name}`;
@@ -777,7 +776,7 @@ function isEmptyProjectCwd(cwd) {
 }
 
 function projectLocationLabel(cwd) {
-  return isEmptyProjectCwd(cwd) ? "空项目" : String(cwd || "");
+  return isEmptyProjectCwd(cwd) ? "无项目" : String(cwd || "");
 }
 
 function parseUserMessage(rawText) {

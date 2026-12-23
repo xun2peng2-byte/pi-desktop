@@ -110,6 +110,23 @@ function setSidebarCollapsed(collapsed, save = true) {
 
 els.btnSidebar.addEventListener("click", () => setSidebarCollapsed(!state.sidebarCollapsed));
 
+/** 工具入口折叠：只留当前打开的工具，把高度让给会话列表。 */
+(function initSidebarTools() {
+  const KEY = "piDesktop.sidebarToolsCollapsed";
+  const nav = document.querySelector(".sidebar-nav");
+  const toggle = document.getElementById("btn-sidebar-tools");
+  const apply = (collapsed) => {
+    nav.classList.toggle("tools-collapsed", collapsed);
+    toggle.setAttribute("aria-expanded", String(!collapsed));
+  };
+  apply(localStorage.getItem(KEY) !== "0");
+  toggle.addEventListener("click", () => {
+    const collapsed = !nav.classList.contains("tools-collapsed");
+    apply(collapsed);
+    localStorage.setItem(KEY, collapsed ? "1" : "0");
+  });
+})();
+
 // 拖拽手柄：pointer capture 保证拖出窗口也不丢事件；仅超过拖拽阈值才改宽，单击边框不触发无意义重排
 els.sidebarResizer.addEventListener("pointerdown", (e) => {
   if (e.button !== 0) return;
@@ -296,7 +313,7 @@ function closeTopModalOnEscape(e) {
 Shortcuts.register({
   keys: "Ctrl+N",
   group: "会话与导航",
-  desc: "在当前工作区新建会话",
+  desc: "在当前项目新建会话",
   run: () => (els.btnNewChat || els.btnNewSession).click(),
 });
 
@@ -311,6 +328,7 @@ Shortcuts.register({
   keys: "Ctrl+F",
   group: "会话与导航",
   desc: "会话内查找（空会话时搜索会话）",
+  when: (event) => !Shortcuts.inTerminalWorkspace(event),
   run: () => {
     const dbHandled =
       window.DbPanel && typeof window.DbPanel.focusSearch === "function" && window.DbPanel.focusSearch();
@@ -332,6 +350,7 @@ Shortcuts.register({
   keys: "Ctrl+G",
   group: "会话与导航",
   desc: "Git 管理",
+  when: (event) => !Shortcuts.inTerminalWorkspace(event),
   run: () => {
     if (window.WorkspaceTabs) WorkspaceTabs.togglePanel("git");
     else if (window.GitPanel) window.GitPanel.isOpen() ? window.GitPanel.close() : window.GitPanel.open();

@@ -236,7 +236,7 @@ window.GitPanel = (() => {
     if (!inEmptyProject()) return "";
     const projects = (ctx.state.projects || []).filter((cwd) => cwd && !isEmptyProjectCwd(cwd)).slice(0, 5);
     if (!projects.length) return "";
-    return '<div class="ui-empty-state-list"><div class="ui-empty-state-label">工作区里的项目</div>' +
+    return '<div class="ui-empty-state-list"><div class="ui-empty-state-label">已有项目</div>' +
       projects.map((cwd) =>
         `<button class="ui-choice" type="button" data-gp-project="${escapeHtml(cwd)}">${GIT_ICON}` +
         `<span class="ui-choice-text">${escapeHtml(projectName(cwd))}<small>${escapeHtml(cwd)}</small></span>` +
@@ -258,7 +258,7 @@ window.GitPanel = (() => {
       ctx.state.projects = await ctx.api.addProject(dir);
       if (typeof renderProjects === "function") renderProjects();
     } catch (error) {
-      ctx.toast(`已克隆到 ${dir}，但加入工作区失败：${error.message || error}`, "error", 6000);
+      ctx.toast(`已克隆到 ${dir}，但加入项目列表失败：${error.message || error}`, "error", 6000);
     }
     ctx.toast(`已克隆到 ${dir}`, "success", 4000);
     await switchProject(dir);

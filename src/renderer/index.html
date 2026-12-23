@@ -26,13 +26,22 @@
         </button>
       </div>
       <div class="sidebar-primary">
-        <button id="btn-new-chat" class="sidebar-new-chat" type="button" data-tip="在当前工作区新建会话（Ctrl+N）" aria-label="新会话">
+        <button id="btn-new-chat" class="sidebar-new-chat" type="button" data-tip="新会话" data-kbd="Ctrl+N" data-tip-side="right" aria-label="新会话">
           <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><path d="M8 5.6v4.8M5.6 8h4.8"/></svg>
           <span class="sidebar-label">新会话</span>
         </button>
       </div>
 
       <div id="sidebar-scroll">
+      <section class="side-section" id="session-updates" aria-label="跨项目动态" hidden>
+        <div class="side-section-head">
+          <span>跨项目动态</span>
+          <button type="button" class="session-group-action" id="show-session-updates">查看全部</button>
+        </div>
+        <button type="button" class="session-update" data-group="waiting"><span>待确认</span><b></b><small></small></button>
+        <button type="button" class="session-update" data-group="running"><span>运行中</span><b></b><small></small></button>
+        <button type="button" class="session-update" data-group="attention"><span>待查看</span><b></b><small></small></button>
+      </section>
       <!-- 置顶会话：跨工作区，位于工作区之上 -->
       <div class="side-section pinned-section" id="pinned-section" hidden>
         <div class="side-section-head">
@@ -44,7 +53,7 @@
 
       <div class="side-section projects-section" id="projects-section">
         <div class="side-section-head">
-          <span id="projects-section-title" class="side-section-title">工作区</span>
+          <span id="projects-section-title" class="side-section-title">项目</span>
           <span class="head-actions">
             <button id="btn-sidebar-search" class="icon-btn" type="button" data-tip="搜索会话（Ctrl+Shift+F）" aria-label="搜索会话" aria-expanded="false" aria-controls="sidebar-search">
               <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.4"/><path d="M10.3 10.3l3.2 3.2"/></svg>
@@ -56,7 +65,7 @@
             <button id="btn-active-sessions" class="icon-btn" type="button" data-tip="显示与筛选选项" aria-label="显示与筛选选项" aria-haspopup="menu" aria-expanded="false" aria-controls="sidebar-options-menu">
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6"/><circle cx="10" cy="4.5" r="1.5"/><circle cx="6" cy="11.5" r="1.5"/></svg>
             </button>
-            <button id="btn-add-project" class="icon-btn" type="button" data-tip="添加工作区（项目文件夹）" aria-label="添加工作区">
+            <button id="btn-add-project" class="icon-btn" type="button" data-tip="添加项目文件夹" aria-label="添加项目">
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8.4 13.2H3.6a1.1 1.1 0 01-1.1-1.1V4.4a1.1 1.1 0 011.1-1.1h2.5l1.4 1.5h4.9a1.1 1.1 0 011.1 1.1v2"/><path d="M12 9.6v4M10 11.6h4"/></svg>
             </button>
           </span>
@@ -75,25 +84,30 @@
         <div class="project-group unscoped-group" id="unscoped-group">
           <div class="project-item unscoped-item" id="unscoped-head" role="button" tabindex="0" aria-expanded="true">
             <svg class="project-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5a1 1 0 011-1h2.6a1 1 0 01.8.4l.7 1a1 1 0 00.8.4h5.1a1 1 0 011 1v5.3a1 1 0 01-1 1h-10a1 1 0 01-1-1V4.5z"/></svg>
-            <span class="project-name">未分组</span>
+            <span class="project-name">无项目</span>
             <div class="project-actions">
-              <button id="btn-new-session" class="project-new-session" type="button" data-tip="新建未分组会话" aria-label="新建未分组会话">
+              <button id="btn-new-session" class="project-new-session" type="button" data-tip="新建无项目会话" aria-label="新建无项目会话">
                 <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8.8 2.6H4.2a1.6 1.6 0 00-1.6 1.6v7.6a1.6 1.6 0 001.6 1.6h7.6a1.6 1.6 0 001.6-1.6V7.2"/><path d="M6.4 9.6l.4-2 5.4-5.4a1.1 1.1 0 011.6 1.6L8.4 9.2z"/></svg>
               </button>
             </div>
           </div>
-          <div id="session-list" class="session-list project-sessions" role="listbox" aria-label="未分组会话"></div>
+          <div id="session-list" class="session-list project-sessions" role="listbox" aria-label="无项目会话"></div>
         </div>
       </div>
       </div>
 
       <!-- pi 特色工具：在中栏整块打开（DSH 的 global panel），再点一次回到会话 -->
-      <nav class="sidebar-nav" aria-label="工具">
-        <button class="sidebar-nav-item" type="button" data-nav-view="git" data-tip="Git 管理（Ctrl+G）" aria-label="Git 管理">
+      <nav class="sidebar-nav" aria-label="工具" data-tip-side="right">
+        <button id="btn-sidebar-tools" class="sidebar-tools-toggle" type="button" aria-expanded="false">
+          <span>工具</span>
+          <span class="sidebar-tools-hint" aria-hidden="true">Git · 数据库 · SSH …</span>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>
+        </button>
+        <button class="sidebar-nav-item" type="button" data-nav-view="git" data-tip="Git 管理" data-kbd="Ctrl+G" aria-label="Git 管理">
           <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2"/></svg>
           <span class="sidebar-label">Git</span>
         </button>
-        <button class="sidebar-nav-item" type="button" data-nav-view="db" data-tip="数据库（Ctrl+Shift+D）" aria-label="数据库">
+        <button class="sidebar-nav-item" type="button" data-nav-view="db" data-tip="数据库" data-kbd="Ctrl+Shift+D" aria-label="数据库">
           <svg viewBox="0 0 16 16" aria-hidden="true"><ellipse cx="8" cy="3.6" rx="5.4" ry="2.2"/><path d="M2.6 3.6v8.8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2V3.6"/><path d="M2.6 8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2"/></svg>
           <span class="sidebar-label">数据库</span>
         </button>
@@ -109,18 +123,18 @@
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 12.5V8.8M6.3 12.5V5.6M9.7 12.5V3.5M13 12.5v-6"/><path d="M2 13.5h12"/></svg>
           <span class="sidebar-label">用量</span>
         </button>
-        <button class="sidebar-nav-item" type="button" data-nav-view="terminal" data-tip="终端模式（Warp 风格 · Ctrl+Shift+`）" aria-label="终端模式">
+        <button class="sidebar-nav-item" type="button" data-nav-view="terminal" data-tip="终端模式" data-kbd="Ctrl+Shift+`" aria-label="终端模式">
           <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.6" width="12" height="10.8" rx="2"/><path d="M4.5 6.2L6.8 8.2 4.5 10.2M8.2 10.2h3.3" stroke-linecap="round" stroke-linejoin="round"/><path d="M2 5.4h12" opacity=".45"/></svg>
           <span class="sidebar-label">终端模式</span>
         </button>
-        <button id="btn-sidebar-editor" class="sidebar-nav-item" type="button" data-nav-view="editor" data-tip="编辑器（Ctrl+Shift+E）" aria-label="编辑器">
+        <button id="btn-sidebar-editor" class="sidebar-nav-item" type="button" data-nav-view="editor" data-tip="编辑器" data-kbd="Ctrl+Shift+E" aria-label="编辑器">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.4 4.5L2 8l3.4 3.5M10.6 4.5L14 8l-3.4 3.5M9.1 3.2L6.9 12.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span class="sidebar-label">编辑器</span>
         </button>
       </nav>
 
       <div class="sidebar-bottom">
-        <button id="btn-general-settings" class="sidebar-settings" type="button" data-tip="设置" aria-label="设置">
+        <button id="btn-general-settings" class="sidebar-settings" type="button" data-tip="设置" data-tip-side="right" aria-label="设置">
           <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2"/><path d="M6.9 1.8h2.2l.4 1.7 1.2.7 1.7-.5 1.1 1.9-1.3 1.2v1.4l1.3 1.2-1.1 1.9-1.7-.5-1.2.7-.4 1.7H6.9l-.4-1.7-1.2-.7-1.7.5-1.1-1.9 1.3-1.2V7.3L2.5 6.1l1.1-1.9 1.7.5 1.2-.7z"/></svg>
           <span class="sidebar-label">设置</span>
         </button>
@@ -144,9 +158,6 @@
           <button id="btn-immersive" class="icon-btn immersive-toggle hidden" type="button" data-tip="进入沉浸模式" aria-label="进入沉浸模式" aria-pressed="false">
             <svg class="immersive-enter-icon" viewBox="0 0 16 16"><path d="M6 3H3v3M10 3h3v3M6 13H3v-3M10 13h3v-3"/></svg>
             <svg class="immersive-exit-icon" viewBox="0 0 16 16"><path d="M3 6h3V3M13 6h-3V3M3 10h3v3M13 10h-3v3"/></svg>
-          </button>
-          <button id="app-relaunch" class="icon-btn restart" type="button" data-tip="一键重启应用" aria-label="一键重启应用">
-            <svg viewBox="0 0 16 16"><path d="M13.2 5.4A5.5 5.5 0 103.4 10"/><path d="M13.2 2.6v2.8h-2.8"/></svg>
           </button>
         </div>
       </div>
@@ -186,13 +197,10 @@
           </div>
         </div>
         <div class="topbar-right">
-          <button id="btn-editor" class="topbar-action" type="button" data-tip="在内置编辑器中打开当前项目（Ctrl+Shift+E）" aria-label="在内置编辑器中打开当前项目">
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.4 4.5L2 8l3.4 3.5M10.6 4.5L14 8l-3.4 3.5M9.1 3.2L6.9 12.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            <span id="btn-editor-label">编辑器</span>
-          </button>
           <button id="btn-git" class="topbar-action" type="button" data-tip="当前项目 Git 分支与变更" aria-label="当前项目 Git 分支与变更">
             <svg viewBox="0 0 16 16"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2"/></svg>
             <span id="btn-git-label">Git</span>
+            <span id="btn-git-count" class="topbar-action-badge" hidden></span>
           </button>
           <div class="picker-anchor topbar-more-anchor">
             <button id="btn-topbar-more" class="topbar-action icon-only" type="button" data-tip="更多：导出、会话分支、SSH 连接" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false" aria-controls="topbar-more-menu">
@@ -342,8 +350,11 @@
                 <span class="picker-label">Fast</span>
               </button>
             </div>
-            <span id="composer-send-mode" class="composer-send-mode" hidden></span>
             <div class="composer-submit">
+              <div id="composer-send-mode" class="ui-seg composer-send-mode" role="group" aria-label="此消息的发送时机" hidden>
+                <button type="button" data-mode="steer" aria-pressed="false" data-tip="当前步骤结束后补充要求，不中断本轮">补充本轮</button>
+                <button type="button" data-mode="queue" aria-pressed="true" data-tip="等本轮回复结束，再发送这条消息">排到下轮</button>
+              </div>
               <button id="btn-stop" class="btn btn-stop hidden" type="button" data-tip="中断当前任务（Esc）" aria-label="停止当前任务（Esc）">
                 <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4.5" y="4.5" width="7" height="7" rx="1" fill="currentColor" stroke="none"/></svg>
               </button>
@@ -376,11 +387,12 @@
             <button type="button" class="session-inspector-tab" data-inspector-view="preview" aria-pressed="false" hidden>预览</button>
           </div>
           <div id="session-inspector-scope" class="session-inspector-scope" hidden>
-            <div class="fp-seg" role="group" aria-label="改动范围">
-              <button type="button" data-inspector-tab="workspace" aria-pressed="true">工作区</button>
+            <div class="ui-seg" role="group" aria-label="改动范围">
+              <button type="button" data-inspector-tab="turn" aria-pressed="false">本轮</button>
               <button type="button" data-inspector-tab="files" aria-pressed="false">本会话</button>
+              <button type="button" data-inspector-tab="workspace" aria-pressed="true">工作区</button>
             </div>
-            <button type="button" class="fp-icon" data-inspector-refresh data-tip="刷新改动" aria-label="刷新改动">
+            <button type="button" class="ui-icon-btn" data-inspector-refresh data-tip="刷新改动" aria-label="刷新改动">
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 11-1.6-3.7M13 2.5v3h-3"/></svg>
             </button>
           </div>
@@ -501,7 +513,7 @@
       <span class="sidebar-option-filter-title">筛选</span>
       <div class="ui-seg sidebar-filter-seg" role="group" aria-label="会话筛选">
         <button id="sidebar-filter-all" type="button" data-sidebar-filter="all" aria-pressed="true">全部</button>
-        <button id="sidebar-filter-active" type="button" data-sidebar-filter="active" aria-pressed="false">进行中</button>
+        <button id="sidebar-filter-active" type="button" data-sidebar-filter="active" aria-pressed="false">动态</button>
         <button id="sidebar-filter-archived" type="button" data-sidebar-filter="archived" aria-pressed="false">已归档<span id="sidebar-archived-count" class="sidebar-seg-count" hidden>0</span></button>
       </div>
     </div>
@@ -569,12 +581,16 @@
         <button id="general-tab-appearance" type="button" role="tab" data-general-page="appearance" aria-controls="general-appearance" aria-selected="false" tabindex="-1"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><path d="M8 2.4v11.2"/><path d="M8 2.4a5.6 5.6 0 010 11.2z" fill="currentColor" stroke="none"/></svg>外观与提醒</button>
         <button id="general-tab-agents" type="button" role="tab" data-general-page="agents" aria-controls="general-agents" aria-selected="false" tabindex="-1"><svg viewBox="0 0 16 16" aria-hidden="true"><ellipse cx="8" cy="3.8" rx="5" ry="2"/><path d="M3 3.8v8.4c0 1.1 2.2 2 5 2s5-.9 5-2V3.8M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/></svg>模型与连接</button>
         <button id="general-tab-memory" type="button" role="tab" data-general-page="memory" aria-controls="general-memory" aria-selected="false" tabindex="-1"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2c-2.6 0-4.4 1.8-4.4 4 0 1.4.7 2.4 1.6 3.1.4.3.6.8.6 1.3v.8h4.4v-.8c0-.5.2-1 .6-1.3.9-.7 1.6-1.7 1.6-3.1 0-2.2-1.8-4-4.4-4z"/><path d="M6.2 13.8h3.6"/></svg>跨会话记忆</button>
-        <button id="general-tab-external-mcp" type="button" role="tab" data-general-page="external-mcp" aria-controls="general-external-mcp" aria-selected="false" tabindex="-1"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.6" width="12" height="10.8" rx="2"/><path d="M5 6.4l2 1.8-2 1.8M8.4 10h2.6"/></svg>终端 MCP</button>
+        <button id="general-tab-terminal" type="button" role="tab" data-general-page="terminal" aria-controls="general-terminal" aria-selected="false" tabindex="-1"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.6" width="12" height="10.8" rx="2"/><path d="M5 6.4l2 1.8-2 1.8M8.4 10h2.6"/></svg>终端</button>
         <button id="general-tab-application" type="button" role="tab" data-general-page="application" aria-controls="general-application" aria-selected="false" tabindex="-1"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="2.2" width="11.6" height="11.6" rx="2.6"/><path d="M5.4 8h5.2M8 5.4v5.2"/></svg>应用</button>
       </div>
       <section id="general-workspace" role="tabpanel" aria-labelledby="general-tab-workspace"></section>
       <section id="general-memory" role="tabpanel" aria-labelledby="general-tab-memory" hidden></section>
-      <section id="general-external-mcp" role="tabpanel" aria-labelledby="general-tab-external-mcp" hidden></section>
+      <section id="general-terminal" role="tabpanel" aria-labelledby="general-tab-terminal" hidden>
+        <div id="general-terminal-settings"></div>
+        <h4 class="general-settings-subhead">终端 MCP</h4>
+        <div id="general-external-mcp"></div>
+      </section>
       <section id="general-appearance" role="tabpanel" aria-labelledby="general-tab-appearance" hidden>
         <div class="general-settings-rows">
           <div class="general-settings-row general-theme-row"><div><span>外观</span><p>浅色与深色配色取自 DeepSeek Harness；跟随系统时随系统深浅色自动切换。</p></div>

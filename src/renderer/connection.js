@@ -24,7 +24,10 @@ async function refreshGitButton(status) {
   if (seq !== gitButtonRefreshSeq) return;
   const label = document.getElementById("btn-git-label");
   if (!label) return;
+  const count = document.getElementById("btn-git-count");
+  els.btnGit.hidden = !!(result && result.notRepo); // 不是仓库时没有分支可显示，入口留给左栏 Git
   if (!result || !result.ok) {
+    count.hidden = true;
     label.textContent = "Git";
     PiTooltip.setText(els.btnGit, "Git 管理（当前项目不是 git 仓库）");
     els.btnGit.setAttribute("aria-label", "Git 管理（当前项目不是 git 仓库）");
@@ -33,7 +36,10 @@ async function refreshGitButton(status) {
   const branch = result.branch || "Git";
   const sync = [result.behind > 0 ? `↓${result.behind}` : "", result.ahead > 0 ? `↑${result.ahead}` : ""].filter(Boolean).join(" ");
   label.textContent = branch;
-  const tip = `当前项目 Git（${branch}${sync ? " " + sync : ""}）`;
+  const changed = new Set([...result.staged, ...result.unstaged, ...result.conflicts].map((entry) => entry.path).concat(result.untracked)).size;
+  count.hidden = changed === 0;
+  count.textContent = changed > 99 ? "99+" : String(changed);
+  const tip = `当前项目 Git（${branch}${sync ? " " + sync : ""}${changed ? ` · ${changed} 个文件有改动` : ""}）`;
   PiTooltip.setText(els.btnGit, tip);
   els.btnGit.setAttribute("aria-label", PiPlatform.shortcutText(tip));
 }

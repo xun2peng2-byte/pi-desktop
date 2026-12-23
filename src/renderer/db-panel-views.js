@@ -72,7 +72,7 @@ window.DbViews = (() => {
     oracle: { label: "Oracle", hint: "1521", glyph: "Or", color: "#c74634" },
     clickhouse: { label: "ClickHouse", hint: "8123 · 只读 OLAP", glyph: "Ch", color: "#c9a227" },
     sqlite: { label: "SQLite", hint: "本地文件", glyph: "Li", color: "#0f80cc" },
-    pglite: { label: "PGlite 沙箱", hint: "应用内置", glyph: "πg", color: "#8e6cc9" },
+    pglite: { label: "PGlite 沙箱", hint: "本地沙箱", glyph: "πg", color: "#8e6cc9" },
   };
 
   function typeBadge(type, size) {
@@ -140,7 +140,7 @@ window.DbViews = (() => {
     <div class="db-welcome ui-empty-state">
       <span class="ui-empty-state-icon">${icon("db")}</span>
       <div class="ui-empty-state-title">连接一个数据库</div>
-      <div class="ui-empty-state-desc">${found ? "已从项目配置里找到下面的连接，点一下就填好表单；" : "选一个类型直接进入连接表单；"}驱动在第一次连接时自动安装。也可以用内置的 PGlite 沙箱随时试 SQL。</div>
+      <div class="ui-empty-state-desc">${found ? "已从项目配置里找到下面的连接，点一下就填好表单；" : "选一个类型直接进入连接表单；"}驱动在第一次连接时自动安装。也可以用 PGlite 沙箱随时试 SQL。</div>
       ${found}
       <div class="db-source-cards">
         ${Object.entries(TYPE_META)

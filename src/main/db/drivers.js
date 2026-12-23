@@ -18,7 +18,7 @@ const DRIVERS = {
   clickhouse: { label: "ClickHouse", pkgs: { "@clickhouse/client": "^1.23.0" }, require: "@clickhouse/client" },
   // SQLite 走 Node 内置 node:sqlite（Node ≥ 22.5）；运行时不支持则标记不可用
   sqlite: { label: "SQLite", builtin: true, probe: () => !!require("node:sqlite") },
-  pglite: { label: "内置 PGlite 沙箱", pkgs: { "@electric-sql/pglite": "^0.5.0" }, require: "@electric-sql/pglite" },
+  pglite: { label: "PGlite 沙箱", pkgs: { "@electric-sql/pglite": "^0.5.0" }, require: "@electric-sql/pglite" },
   // ssh2 已随应用内置（SSH 模块的引擎），隧道无需再单独安装驱动；仅解析路径避免打开数据库面板时急切加载整套 ssh2。
   ssh: { label: "SSH 隧道支持", builtin: true, probe: () => !!require.resolve("ssh2") },
 };

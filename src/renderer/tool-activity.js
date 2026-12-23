@@ -381,10 +381,24 @@ const TURN_FILES_PREVIEW_LIMIT = 3;
 
 function turnFileDetailHtml(file) {
   const diffs = Array.isArray(file && file.diffs) ? file.diffs.filter(Boolean) : [];
+  const path = escapeHtml(inspectorRelativePath(file.absolutePath || file.path, state.cwd));
   return diffs.length
-    ? diffs.map((diff) => `<div class="diff turn-file-diff">${renderDiff(diff)}</div>`).join("")
+    ? diffs.map((diff, i) => `<div class="diff turn-file-diff" data-review-file="${path}" ` +
+        `data-review-part="${diffs.length > 1 ? `第 ${i + 1} 次修改 · ` : ""}">${renderDiff(diff, true)}</div>`).join("")
     : '<div class="turn-file-detail-empty">本次工具未返回可展示的差异详情</div>';
 }
+
+function quoteReviewLine(event) {
+  const button = event.target.closest(".turn-file-diff .review-line");
+  if (!button) return;
+  if (els.input.readOnly) return toast("消息正在发送，请稍后添加意见", "warning");
+  const { reviewFile, reviewPart } = button.closest(".turn-file-diff").dataset;
+  const location = `${reviewFile} · ${reviewPart}${button.dataset.reviewLine}`;
+  ChatComposer.addQuote(`${location}\n${button.parentElement.textContent}`, "review");
+}
+
+els.chat.addEventListener("click", quoteReviewLine);
+els.sessionInspectorBody.addEventListener("click", quoteReviewLine);
 
 async function rollbackTurnFiles(block) {
   if (!block || block.rollbackPending || block.rolledBack) return;
@@ -455,6 +469,7 @@ function renderTurnFiles(el, block) {
       '</button>'
     : "";
   const rollbackLabel = block.rolledBack ? "已回退" : block.rollbackPending ? "回退中…" : "一键回退";
+  const reviewAction = files.length ? '<button type="button" class="btn turn-files-review" data-turn-review aria-controls="session-inspector">审阅本轮</button>' : "";
   const rollbackAction = block.rollbackSelector
     ? `<button type="button" class="turn-files-git turn-files-rollback${block.rolledBack ? " rolled-back" : ""}" data-turn-rollback ` +
       `${block.rollbackPending || block.rolledBack ? "disabled " : ""}data-tip="${rollbackLabel}" aria-label="${rollbackLabel}">` +
@@ -466,8 +481,8 @@ function renderTurnFiles(el, block) {
       return `<button type="button" class="turn-files-git" data-turn-git-cwd="${escapeHtml(cwd)}" data-tip="${escapeHtml(title)}" aria-label="${escapeHtml(title)}">` +
         `${TURN_GIT_ICON}<span>${escapeHtml(title)}</span></button>`;
     }).join("");
-  const fileActions = rollbackAction || gitActions
-    ? `<div class="turn-files-git-actions" role="group" aria-label="文件操作">${rollbackAction}${gitActions}</div>`
+  const fileActions = reviewAction || rollbackAction || gitActions
+    ? `<div class="turn-files-git-actions" role="group" aria-label="文件操作">${reviewAction}${gitActions}${rollbackAction}</div>`
     : "";
   el.innerHTML =
     '<div class="turn-files-heading">' +
@@ -486,6 +501,10 @@ function renderTurnFiles(el, block) {
   if (!el.dataset.bound) {
     el.dataset.bound = "1";
     el.addEventListener("click", (event) => {
+      if (event.target.closest("[data-turn-review]")) {
+        openTurnReview(block);
+        return;
+      }
       const rollbackButton = event.target.closest("[data-turn-rollback]");
       if (rollbackButton && el.contains(rollbackButton)) {
         rollbackTurnFiles(block);

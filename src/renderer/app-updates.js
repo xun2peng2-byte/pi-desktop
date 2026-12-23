@@ -328,6 +328,12 @@ async function maybeOpenReleaseNotes() {
     // 本地存储不可用时视作尚未记录已读版本
   }
   const appVersion = aboutInfo && aboutInfo.appVersion;
+  if (!lastSeenVersion) {
+    // 首次安装没有「更新」可言：只记下当前版本，下次升级再弹
+    pendingSeenReleaseVersion = appVersion || "";
+    rememberCurrentRelease();
+    return;
+  }
   if (releaseAlreadySeen(lastSeenVersion, appVersion)) return;
   let catalog;
   try {
@@ -572,7 +578,6 @@ async function requestAppRelaunch(delay = 0, { skipConfirm = false } = {}) {
     if (!ok) return;
   }
   appRelaunchRequested = true;
-  els.btnRelaunch.disabled = true;
   els.btnSettingsRelaunch.disabled = true;
   els.relaunchOverlay.classList.remove("hidden");
   setTimeout(async () => {
@@ -580,7 +585,6 @@ async function requestAppRelaunch(delay = 0, { skipConfirm = false } = {}) {
       await api.relaunch();
     } catch (err) {
       appRelaunchRequested = false;
-      els.btnRelaunch.disabled = false;
       els.btnSettingsRelaunch.disabled = false;
       els.relaunchOverlay.classList.add("hidden");
       toast(`重启失败：${errorText(err)}`, "error", 5000);
@@ -588,7 +592,6 @@ async function requestAppRelaunch(delay = 0, { skipConfirm = false } = {}) {
   }, Math.max(0, delay));
 }
 
-els.btnRelaunch.addEventListener("click", () => requestAppRelaunch());
 els.btnSettingsRelaunch.addEventListener("click", () => requestAppRelaunch());
 els.winMin.addEventListener("click", () => api.minimize());
 els.winMax.addEventListener("click", () => api.maximize());

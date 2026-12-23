@@ -204,6 +204,7 @@ function prependHistoryMessages(messages, page) {
   if (joinsPartialTurn) {
     const boundaryUser = built.blocks.findLast((block) => block.kind === "user");
     if (boundaryUser) mountCompletedTurnDecoration(boundaryUser);
+    if (state.inspectorTab === "turn") scheduleSessionInspectorRender();
   }
   // 首屏页没有 todo 快照时，用更早页的快照做种子（更早页的快照不会更新）
   if (!state.todo) replayTodoFromMessages(messages);
@@ -307,7 +308,10 @@ function appendBlock(block) {
   if (surface) surface.classList.remove("is-empty");
   block.el = buildBlockEl(block);
   inner.appendChild(block.el);
-  if (block.kind === "user") syncTurnNavigation({ revealActive: true });
+  if (block.kind === "user") {
+    syncTurnNavigation({ revealActive: true });
+    if (state.inspectorTab === "turn") scheduleSessionInspectorRender();
+  }
   scrollToBottom();
 }
 

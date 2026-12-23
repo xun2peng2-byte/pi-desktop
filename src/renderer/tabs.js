@@ -395,16 +395,6 @@ window.WorkspaceTabs = (() => {
     return state.projects[0] || state.cwd || null;
   }
 
-  function toggleCurrentProjectEditor() {
-    const cwd = defaultEditorCwd();
-    const entry = tabs.find((t) => t.kind === "editor");
-    if (isActive("editor") && entry && entry.cwd === cwd) {
-      if (activateCurrentSession()) return;
-      return closeTab(activeId);
-    }
-    openEditorTab(cwd);
-  }
-
   /** 数据库视图：中栏只有一个，内部的控制台 / 表页由数据库面板自己分页 */
   function newDbTab() {
     const existing = tabs.find((t) => t.kind === "db");
@@ -893,7 +883,6 @@ window.WorkspaceTabs = (() => {
     $("we-new-session").addEventListener("click", () => ctx.newSession());
     bindWorkspaceEmptyRecent();
     $("btn-git").addEventListener("click", toggleCurrentProjectGit);
-    $("btn-editor")?.addEventListener("click", toggleCurrentProjectEditor);
     // 左栏导航：data-nav-view 声明目标面板，再点一次回到会话
     document.addEventListener("click", (e) => {
       const item = e.target.closest("[data-nav-view]");

@@ -294,7 +294,7 @@ let queueEditing = null; // { id, draft }：正在行内编辑的排队消息
 
 const SendMode = (() => {
   const KEY = "piDesktop.busyEnter";
-  const LABELS = { queue: "排队发送", steer: "插话发送" };
+  const LABELS = { queue: "排到下轮", steer: "补充本轮" };
   const listeners = new Set();
   const read = () => {
     try { return localStorage.getItem(KEY) === "steer" ? "steer" : "queue"; } catch { return "queue"; }
@@ -317,7 +317,7 @@ function steerAvailable() {
 /** 本次发送的实际方式：Enter/按钮用偏好，Ctrl+Enter 用另一种；不支持插话时一律排队。 */
 function resolveBusySendMode(complementary) {
   if (!steerAvailable()) return "queue";
-  const preferred = SendMode.get();
+  const preferred = composerOwner?.busyMode || SendMode.get();
   if (!complementary) return preferred;
   return preferred === "queue" ? "steer" : "queue";
 }
@@ -326,20 +326,20 @@ function updateSendButtonTip() {
   if (!els.btnSend) return;
   let tip = "发送（Enter）";
   const commandDraft = els.input?.value.trim().startsWith("/");
-  let modeLabel = "";
   let busyMode = "";
   if (state.isStreaming && !commandDraft) {
     const enter = resolveBusySendMode(false);
     const other = resolveBusySendMode(true);
     busyMode = enter;
     tip = `${SendMode.LABELS[enter]}（Enter）` + (other !== enter ? ` · Ctrl+Enter ${SendMode.LABELS[other]}` : "");
-    modeLabel = SendMode.LABELS[enter];
   }
   if (busyMode) els.btnSend.dataset.busyMode = busyMode;
   else delete els.btnSend.dataset.busyMode;
-  if (els.composerSendMode) {
-    els.composerSendMode.textContent = modeLabel;
-    els.composerSendMode.hidden = !modeLabel || els.btnSend.classList.contains("hidden") || els.btnSend.disabled;
+  els.composerSendMode.hidden = !busyMode || els.btnSend.classList.contains("hidden") || els.btnSend.disabled;
+  if (!els.composerSendMode.hidden) {
+    for (const button of els.composerSendMode.children) {
+      button.setAttribute("aria-pressed", String(button.dataset.mode === busyMode));
+    }
   }
   if (els.input && !(window.PlanMode && typeof PlanMode.isOn === "function" && PlanMode.isOn())) {
     const isArchived = !!(state.activeFile && state.archived && state.archived.has(state.activeFile));
@@ -354,6 +354,13 @@ function updateSendButtonTip() {
   PiTooltip.setText(els.btnSend, tip);
   els.btnSend.setAttribute("aria-label", PiPlatform.shortcutText(tip));
 }
+els.composerSendMode.addEventListener("click", (event) => {
+  const mode = event.target.closest("[data-mode]")?.dataset.mode;
+  if (!mode) return;
+  captureComposerOwner().busyMode = mode;
+  updateSendButtonTip();
+  els.input.focus();
+});
 SendMode.subscribe(() => {
   updateSendButtonTip();
   renderQueueChips();

@@ -777,7 +777,7 @@ window.EditorPanel = (() => {
     const q = projQuery.trim().toLowerCase();
     const items = knownProjects().filter((dir) => !q || dir.toLowerCase().includes(q) || projectName(dir).toLowerCase().includes(q));
     if (!items.length) {
-      listEl.innerHTML = '<div class="ep-tree-note">没有匹配的工作区项目</div>';
+      listEl.innerHTML = '<div class="ep-tree-note">没有匹配的项目</div>';
       return;
     }
     listEl.innerHTML = items.map((dir) => {
@@ -1017,7 +1017,7 @@ window.EditorPanel = (() => {
     if (!container) return;
     const ws = activeWs();
     if (!ws.cwd) {
-      container.innerHTML = '<div class="ep-tree-note">尚未选择工作区项目</div>';
+      container.innerHTML = '<div class="ep-tree-note">尚未选择项目</div>';
       return;
     }
     const scrollTop = container.scrollTop;
@@ -1310,7 +1310,7 @@ window.EditorPanel = (() => {
     const list = el("ep-quick-list");
     if (!list) return;
     if (!quickEntries.length) {
-      list.innerHTML = `<div class="ep-quick-empty">${quickQuery.trim() ? "未找到匹配的文件" : "工作区暂无可搜索文件"}</div>`;
+      list.innerHTML = `<div class="ep-quick-empty">${quickQuery.trim() ? "未找到匹配的文件" : "项目中暂无可搜索文件"}</div>`;
       return;
     }
     list.innerHTML = quickEntries.map((entry, idx) => {
@@ -1668,7 +1668,7 @@ window.EditorPanel = (() => {
         `  <div class="ui-empty-state-desc">内置编辑器支持多标签代码编辑、Git HEAD 对比、Markdown 与多媒体预览，也可随时一键在 Winc 中打开。</div>` +
         `  <div class="ui-empty-state-actions"><button type="button" class="btn btn-send" data-ep-stage="pick-project">打开项目文件夹…</button></div>` +
         (projects.length
-          ? `<div class="ui-empty-state-list"><div class="ui-empty-state-label">已有工作区</div>` +
+          ? `<div class="ui-empty-state-list"><div class="ui-empty-state-label">已有项目</div>` +
             projects.map((dir) =>
               `<button type="button" class="ui-choice" data-ep-stage-cwd="${escapeHtml(dir)}">` +
               `${ICONS.folder}<span class="ui-choice-text"><span>${escapeHtml(projectName(dir))}</span><small>${escapeHtml(dir)}</small></span><span class="ui-choice-go">→</span>` +

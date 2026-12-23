@@ -64,8 +64,27 @@ function renderEmptyState() {
   }
   const surface = els.chat && els.chat.closest ? els.chat.closest(".chat-surface") : null;
   if (surface) surface.classList.add("is-empty");
+  syncModelSetup();
   stickToBottom = true;
   updateChatScrollButton();
+}
+
+/** 已连接但一个可用模型都没有：空会话首页直接给出「连接模型」入口，配好后自动消失。 */
+function syncModelSetup() {
+  const empty = els.chat.firstElementChild;
+  if (!empty || !empty.classList.contains("chat-empty")) return;
+  const existing = empty.querySelector(".empty-model-setup");
+  const needed = state.connected && state.models?.length === 0;
+  if (!needed) {
+    if (existing) existing.remove();
+    return;
+  }
+  if (existing) return;
+  const setup = document.createElement("div");
+  setup.className = "empty-model-setup";
+  setup.innerHTML = '<p>还没有可用的模型，连接后即可开始对话。</p><button class="btn btn-send" type="button">连接模型</button>';
+  setup.querySelector("button").addEventListener("click", () => window.openProviderManager());
+  empty.appendChild(setup);
 }
 
 // 从 unified diff 统计增删行数
@@ -261,18 +280,40 @@ function todoKeyArg(args) {
   return parts.join(" · ");
 }
 
-function renderDiff(patch) {
-  return patch
-    .split("\n")
-    .map((line) => {
-      let cls = "diff-ctx";
-      if (line.startsWith("+++") || line.startsWith("---") || line.startsWith("diff ") || line.startsWith("index ")) cls = "diff-meta";
-      else if (line.startsWith("@@")) cls = "diff-hunk";
-      else if (line.startsWith("+")) cls = "diff-add";
-      else if (line.startsWith("-")) cls = "diff-del";
-      return `<div class="${cls}">${escapeHtml(line) || " "}</div>`;
-    })
-    .join("");
+function renderDiff(patch, review = false) {
+  let oldLine = 0;
+  let newLine = 0;
+  let inHunk = false;
+  return patch.split("\n").map((line, index) => {
+    const text = escapeHtml(line) || " ";
+    if (line.startsWith("@@")) {
+      const range = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+      oldLine = range ? Number(range[1]) : 0;
+      newLine = range ? Number(range[2]) : line === "@@ new file @@" ? 1 : 0;
+      inHunk = true;
+      return `<div class="diff-hunk">${text}</div>`;
+    }
+    if (line.startsWith("diff ")) inHunk = false;
+    if (!inHunk && /^(?:\+\+\+|---|diff |index )/.test(line)) {
+      if (line === "--- /dev/null") newLine = 1;
+      if (line.startsWith("+++")) inHunk = true;
+      return `<div class="diff-meta">${text}</div>`;
+    }
+    const cls = line[0] === "+" ? "diff-add" : line[0] === "-" ? "diff-del" : "diff-ctx";
+    const number = line[0] === "-" ? oldLine : newLine;
+    if (oldLine && (line[0] === " " || line[0] === "-")) oldLine++;
+    if (newLine && (line[0] === " " || line[0] === "+")) newLine++;
+    const action = review && cls !== "diff-ctx" ? reviewLineButton(line[0], number, index) : "";
+    return `<div class="${cls}">${action}${text}</div>`;
+  }).join("");
+}
+
+function reviewLineButton(sign, number, index) {
+  // edit 和 apply_patch 可能只给出片段，不能把片段索引当成文件行号。
+  const side = sign === "-" ? "原文" : "新版";
+  const location = number ? `${side}第 ${number} 行` : `差异第 ${index + 1} 行`;
+  return `<button type="button" class="review-line" data-review-line="${location}" data-number="${number || ""}" ` +
+    `aria-label="对${location}添加意见" data-tip="引用${location}到输入框，补充审阅意见"></button>`;
 }
 
 function finalizeBlockEl(block, el) {

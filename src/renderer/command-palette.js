@@ -141,7 +141,7 @@ const CommandPalette = (() => {
       .map((session) => ({
         group: "会话",
         label: session.title || "未命名会话",
-        detail: session.cwd && !isEmptyProjectCwd(session.cwd) ? projectName(session.cwd) : "未分组",
+        detail: session.cwd && !isEmptyProjectCwd(session.cwd) ? projectName(session.cwd) : "无项目",
         hint: session.file === state.activeFile ? "当前" : (state.archived?.has(session.file) ? "已归档" : ""),
         keys: [session.cwd || "", state.archived?.has(session.file) ? "archived guidang 已归档" : ""].filter(Boolean).join(" "),
         run: () => switchToSession(session.file),
