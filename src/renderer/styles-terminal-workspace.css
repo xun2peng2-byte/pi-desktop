@@ -98,6 +98,7 @@
   --tw-syn-var: #bb9af7;
   --tw-syn-op: #ff9e64;
   --tw-sticky-bg: rgba(26, 27, 38, 0.94);
+  --tw-ghost-color: rgba(154, 165, 206, 0.45);
 }
 
 .tw-shell[data-tw-theme="dracula"] {
@@ -125,6 +126,7 @@
   --tw-syn-var: #ff79c6;
   --tw-syn-op: #ffb86c;
   --tw-sticky-bg: rgba(30, 31, 41, 0.94);
+  --tw-ghost-color: rgba(191, 191, 208, 0.45);
 }
 
 .tw-shell[data-tw-theme="warp-light"],
@@ -997,6 +999,7 @@ body.tw-resizing-v, body.tw-resizing-v * { cursor: row-resize !important; user-s
 
 /* Warp Rich Input（Ctrl+G）多行输入弹层 */
 .tw-rich-input {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -1004,6 +1007,40 @@ body.tw-resizing-v, body.tw-resizing-v * { cursor: row-resize !important; user-s
   background: var(--tw-bg-chrome);
   border-top: 1px solid var(--tw-border);
   flex: none;
+}
+
+/* 终端模式实时补全浮层与行内灰字预测（完全对齐独立终端主题变量） */
+.tw-shell .terminal-suggest {
+  --text: var(--tw-text);
+  --text-dim: var(--tw-text-dim);
+  --text-faint: var(--tw-text-faint);
+  --bg: var(--tw-bg);
+  --bg-panel: var(--tw-bg-panel);
+  --bg-elevated: var(--tw-popover-bg);
+  --bg-hover: var(--tw-hover);
+  --border: var(--tw-border);
+  --accent: var(--tw-accent);
+  --accent-soft: var(--tw-accent-soft);
+  --red: var(--tw-red);
+  z-index: 46;
+  min-width: 300px;
+  max-width: min(560px, calc(100% - 12px));
+  background: var(--tw-popover-bg);
+  border: 1px solid var(--tw-border-strong);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+}
+.tw-shell .terminal-suggest.is-textarea-suggest {
+  left: 14px;
+  right: auto;
+  top: auto;
+  bottom: calc(100% + 6px);
+  width: min(540px, calc(100% - 28px));
+  z-index: 48;
+}
+.tw-shell .terminal-ghost {
+  z-index: 20;
+  color: var(--tw-ghost-color, var(--tw-text-faint));
+  opacity: 1;
 }
 .tw-rich-input.hidden { display: none; }
 .tw-rich-input-head {

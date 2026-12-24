@@ -1258,43 +1258,11 @@ button.cm-pill:focus-visible { outline: 2px solid var(--accent-border); outline-
 .cm-ring-track { fill: none; stroke: color-mix(in srgb, currentColor 30%, transparent); stroke-width: 2; }
 .cm-ring-fill { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
 
-.cm-model-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.cm-model-id {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  max-width: 100%;
-  padding: 3px 7px;
-  border: 1px solid var(--border);
-  border-radius: var(--r-xs);
-  background: var(--bg-hover);
-  color: var(--text);
-  font: inherit;
-  cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease;
-}
-.cm-model-id:hover { border-color: var(--border-strong); }
-.cm-model-id.copied { border-color: var(--green); }
-.cm-model-id code {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--mono);
-  font-size: var(--fs-sm);
-}
-.cm-copy-hint { flex: none; font-size: var(--fs-sm); color: var(--text-faint); }
-.cm-model-id.copied .cm-copy-hint { color: var(--green); }
-.cm-model-provider { flex: none; font-size: var(--fs-xs); color: var(--text-faint); }
-.cm-model-sub { margin-top: 5px; font-size: var(--fs-sm); color: var(--text-faint); }
-.cm-model-sub code { font-family: var(--mono); color: var(--text-dim); }
 .cm-rate-hero {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin-top: 8px;
   padding: 6px 8px;
   border-radius: var(--r-sm);
   background: color-mix(in srgb, var(--bg-hover) 72%, transparent);
@@ -1359,6 +1327,8 @@ button.cm-pill:focus-visible { outline: 2px solid var(--accent-border); outline-
 .cm-legend-row dt { display: inline-flex; align-items: center; color: var(--text-dim); }
 .cm-legend-row dd { margin: 0; color: var(--text); font-variant-numeric: tabular-nums; }
 .cm-swatch { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 2px; background: var(--text-faint); }
+.cm-panel-foot { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); font-size: var(--fs-xs); color: var(--text-faint); }
+.cm-panel-foot code { font-family: var(--mono); color: var(--text-dim); }
 
 #input {
   width: 100%;

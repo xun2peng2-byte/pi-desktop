@@ -10,6 +10,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const nodePath = require("node:path");
 const { pathToFileURL } = require("node:url");
+const { TerminalPathIndex, pathDirectories } = require("./terminal-path");
 
 const SPEC_DIR = nodePath.join(__dirname, "..", "..", "assets", "terminal-specs");
 const MAX_LINE = 4096;
@@ -24,6 +25,34 @@ const MAX_CACHE_ENTRIES = 200;
 const MAX_HISTORY_ITEMS = 3;
 const HISTORY_SLOT = 3;
 const DEFAULT_PRIORITY = 50;
+const SPEC_COMMAND_PRIORITY = 55;
+const PATH_COMMAND_PRIORITY = 42;
+const MAX_PATH_DIRS = 80;
+const WIN_EXEC_EXT_RE = /\.(?:exe|cmd|bat|com|ps1)$/i;
+const UNSAFE_COMMAND_CHARS = /[\s\p{Cc}]/u;
+const POWERSHELL_COMMAND_RE = /^[\p{L}\p{N}_][\p{L}\p{N}_.+-]*$/u;
+const EXTRA_COMMANDS = [
+  { name: "agy", description: "Antigravity AI 编码助手 CLI" },
+  { name: "claude", description: "Claude Code AI 编程 CLI" },
+  { name: "codex", description: "OpenAI Codex CLI" },
+  { name: "pi", description: "Pi 编码智能体 CLI" },
+  { name: "uv", description: "高速 Python 包与项目管理工具" },
+  { name: "uvx", description: "运行 Python 工具包命令" },
+  { name: "ruff", description: "高速 Python 代码检查与格式化工具" },
+  { name: "pytest", description: "Python 单元测试框架" },
+  { name: "clear", description: "清空终端屏幕内容" },
+  { name: "pwd", description: "显示当前工作目录路径" },
+  { name: "history", description: "显示或管理命令历史记录" },
+  { name: "source", description: "在当前 Shell 中加载并执行脚本" },
+  { name: "alias", description: "定义或显示 Shell 命令别名" },
+  { name: "unalias", description: "移除已定义的命令别名" },
+  { name: "which", description: "定位可执行命令的完整路径" },
+  { name: "type", description: "查看命令类型与定义来源" },
+  { name: "jobs", description: "列出当前会话的后台任务" },
+  { name: "fg", description: "将后台任务切换到前台继续运行" },
+  { name: "bg", description: "让暂停的任务在后台继续运行" },
+  { name: "exit", description: "退出当前终端 Shell 会话" },
+];
 const SPEC_NAME_RE = /^[\w@+-][\w@.+-]*(?:\/[\w@+-][\w@.+-]*)*$/;
 // 自动补全时允许执行的程序：只读本机状态，不会加载当前目录里的配置或代码。
 const AUTO_SAFE_COMMANDS = new Set(["git", "ls", "cat", "head", "ps", "docker", "podman", "brew", "pip", "pip3", "conda", "tmux", "launchctl", "defaults", "systemctl"]);
@@ -168,6 +197,15 @@ function escapeWord(text, quote) {
   return text.replace(/([\s\\'"$`!&|;<>(){}[\]*?#])/g, "\\$1");
 }
 
+function pathCommandName(filename, { win, shell }) {
+  if (filename.startsWith(".") || UNSAFE_COMMAND_CHARS.test(filename)) return "";
+  if (win && !WIN_EXEC_EXT_RE.test(filename)) return "";
+  const name = win ? filename.replace(WIN_EXEC_EXT_RE, "") : filename;
+  // PowerShell 的命令位置不支持 POSIX 反斜杠转义，仅提供可直接输入的命令名。
+  if (shell === "powershell" && !POWERSHELL_COMMAND_RE.test(name)) return "";
+  return name;
+}
+
 function separatorOf(option) {
   if (option.requiresSeparator === true || option.requiresEquals === true) return "=";
   return typeof option.requiresSeparator === "string" ? option.requiresSeparator : "";
@@ -223,7 +261,7 @@ class SpecStore {
 }
 
 class TerminalCompletion {
-  constructor({ specs = new SpecStore(), history = null, env = process.env, homeDir = os.homedir(), run = execFile, now = Date.now } = {}) {
+  constructor({ specs = new SpecStore(), history = null, env = process.env, homeDir = os.homedir(), run = execFile, now = Date.now, pathIndex = new TerminalPathIndex({ now }) } = {}) {
     this.specs = specs;
     this.history = history;
     this.env = env;
@@ -231,6 +269,7 @@ class TerminalCompletion {
     this.run = run;
     this.now = now;
     this.cache = new Map();
+    this.pathIndex = pathIndex;
   }
 
   /**
@@ -245,6 +284,7 @@ class TerminalCompletion {
     if (!parsed || parsed.current.assignment) return { items: [], ghost: "" };
     const context = {
       cwd: this.resolveCwd(request.cwd),
+      shell: request.shell,
       path: typeof request.path === "string" && request.path.length <= MAX_PATH_ENV ? request.path : this.env.PATH || "",
       manual: request.manual === true,
       current: parsed.current,
@@ -293,18 +333,38 @@ class TerminalCompletion {
   async commandItems(current, context) {
     if (current.text.includes("/")) return this.pathItems(current, false, context);
     if (!current.text && !context.manual) return [];
-    return this.specs.commands().map((command) => ({
-      label: command.name,
-      insert: `${command.name} `,
-      term: current.raw,
-      description: command.description || "",
-      kind: "command",
-    }));
+    const seen = new Set();
+    const items = [];
+    const win = this.pathIndex.platform === "win32";
+    const key = (name) => win ? name.toLowerCase() : name;
+    const add = (command, priority) => {
+      if (typeof command?.name !== "string" || !command.name) return;
+      const { name, word = name, description = "" } = command;
+      if (seen.has(key(name))) return;
+      seen.add(key(name));
+      items.push({ label: name, insert: `${word} `, term: current.raw, description, kind: "command", priority });
+    };
+    for (const command of this.specs.commands()) add(command, SPEC_COMMAND_PRIORITY);
+    for (const command of EXTRA_COMMANDS) add(command, DEFAULT_PRIORITY);
+    if (!current.text || !context.path) return items;
+    const dirs = pathDirectories(context.path, context.cwd, this.pathIndex.platform).slice(0, MAX_PATH_DIRS);
+    const options = { win, shell: context.shell };
+    const files = await this.pathIndex.matchingNames(dirs, (file) => {
+      const name = pathCommandName(file, options);
+      return name && !seen.has(key(name)) && matchScore(name, current.text) > 0;
+    });
+    for (const file of files) {
+      const name = pathCommandName(file, options);
+      // 替换范围包含开头引号，按未引用的 Shell 词转义，并阻止命令位置的赋值和展开。
+      const word = escapeWord(name, "").replace(/[=~^]/g, "\\$&");
+      add({ name, word }, PATH_COMMAND_PRIORITY);
+    }
+    return items;
   }
 
   async specItems(tokens, current, context) {
     const spec = await this.specs.load(tokens[0].text);
-    if (!spec) return context.manual ? this.pathItems(current, false, context) : [];
+    if (!spec) return (context.manual || current.text.includes("/")) ? this.pathItems(current, false, context) : [];
     const state = await this.walk(spec, tokens.slice(1));
     if (!state) return [];
     if (state.command) return this.specItems(state.command, current, context);

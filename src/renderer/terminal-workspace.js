@@ -1,6 +1,6 @@
 "use strict";
 
-/* global Terminal, FitAddon, TerminalUnicode, TerminalXterm, TerminalClipboard, TerminalBlocks, TerminalFilePreview, TerminalSwarm, FilePreviewDock, escapeHtml, toast, showErrorToast */
+/* global Terminal, FitAddon, TerminalUnicode, TerminalXterm, TerminalClipboard, TerminalPrompt, TerminalSuggest, TerminalBlocks, TerminalFilePreview, TerminalSwarm, FilePreviewDock, escapeHtml, toast, showErrorToast */
 
 // ============================================================================
 // 全屏纯终端工作区管理器（TerminalWorkspace）
@@ -224,6 +224,41 @@ window.TerminalWorkspace = (() => {
   // 终端右键上下文菜单
   let contextMenuState = null; // { kind: "xterm", paneId, selectedText, selectedFile }
 
+  // 终端命令自动补全模式（auto / manual / off，跟随常规设置并在会话间实时同步）
+  let suggestMode = "auto";
+
+  function sessionModelKey() {
+    const model = ctx?.state?.session?.model;
+    return model ? `${model.provider}/${model.id}` : "";
+  }
+
+  function hideAllPaneSuggests() {
+    for (const pane of panes.values()) {
+      pane.suggest?.hide();
+      pane.richSuggest?.hide();
+    }
+  }
+
+  function setSuggestMode(nextMode) {
+    if (nextMode === suggestMode || !["auto", "manual", "off"].includes(nextMode)) return;
+    suggestMode = nextMode;
+    hideAllPaneSuggests();
+  }
+
+  async function applySuggestMode(nextMode) {
+    try {
+      const result = await api.saveGeneralSettings({ terminalSuggest: nextMode });
+      if (!result?.ok) throw new Error(result?.error || "设置保存失败");
+    } catch (error) {
+      showErrorToast("无法保存终端命令补全设置", String(error.message || error));
+      return false;
+    }
+    window.dispatchEvent(new CustomEvent("pi:terminal-suggest-mode", { detail: nextMode }));
+    const labels = { auto: "输入时自动弹出", manual: "仅手动呼出（Ctrl+Shift+Space）", off: "已关闭" };
+    toast(`终端命令补全：${labels[nextMode]}`, "info", 1800);
+    return true;
+  }
+
   function isMacPlatform() {
     return typeof PiPlatform !== "undefined"
       ? !!PiPlatform.isMac
@@ -440,6 +475,8 @@ window.TerminalWorkspace = (() => {
   function bindGlobalListeners() {
     if (listenersBound || !api) return;
     listenersBound = true;
+
+    window.addEventListener("pi:terminal-suggest-mode", (event) => setSuggestMode(event.detail));
 
     if (typeof api.onTerminalData === "function") {
       api.onTerminalData(({ id, data }) => {
@@ -1028,6 +1065,7 @@ window.TerminalWorkspace = (() => {
     const alreadyActive = activeTabId === tab.id;
     const canvas = panel()?.querySelector("#tw-canvas");
     activeTabId = tab.id;
+    hideAllPaneSuggests();
     closeInlineHistory(false);
     closeContextMenu();
     if (alreadyActive && canvas && canvas.childElementCount > 0) {
@@ -1229,6 +1267,15 @@ window.TerminalWorkspace = (() => {
       return !!(pane.agentActivity && pane.agentActivity.isBusy());
     }
     return true;
+  }
+
+  // Agent 等待输入时也会显示为空闲。只有 Shell 已回到空提示符，输入栏才代表一条独立命令。
+  function richShellContext(pane) {
+    if (!pane.richInputOpen || pane.exited || pane.stream.phase !== "input") return null;
+    const input = pane.tracker?.readInput();
+    if (!input?.atWordEnd || input.text) return null;
+    const { cwd, path, histfile, marker } = pane.tracker.state;
+    return { active: true, cwd: cwd || pane.stream.cwd, path, histfile, marker };
   }
 
   function clearAgentActivity(pane) {
@@ -1586,6 +1633,7 @@ window.TerminalWorkspace = (() => {
       shellLabel = res.shell || "终端";
       profileId = res.profileId || profileId;
       integration = res.integration || "";
+      if (integration) setSuggestMode(res.suggest);
       windowsPty = res.windowsPty || null;
       if (res.runtimeLabel) options._runtimeLabel = res.runtimeLabel;
       if (!pendingLocalData.has(sessionId)) pendingLocalData.set(sessionId, "");
@@ -1706,6 +1754,9 @@ window.TerminalWorkspace = (() => {
       scrollGuard: null,
       resizeHold: null,
       linkHover: null,
+      tracker: null,
+      suggest: null,
+      richSuggest: null,
       xtermOpened: false,
       hasFittedOnce: false,
       stream: null,
@@ -1769,9 +1820,13 @@ window.TerminalWorkspace = (() => {
       onMeta: () => updatePaneMeta(pane),
     });
     pane.stream.setLivePassthrough(true);
+    if (!isSsh && integration && typeof TerminalPrompt !== "undefined" && typeof TerminalPrompt.createTracker === "function") {
+      pane.tracker = TerminalPrompt.createTracker(terminal);
+    }
 
     terminal.onData((data) => {
       if (pane.exited) return;
+      pane.suggest?.onUserInput(data);
       sendPtyInput(pane, data);
     });
     terminal.attachCustomKeyEventHandler((event) => handleXtermKeyEvent(pane, event));
@@ -1991,6 +2046,18 @@ window.TerminalWorkspace = (() => {
     // Rich Input（Ctrl+G / Cmd+G）多行输入编辑器监听（支持任意文件、文件夹、虚拟文件、截图粘贴与拖放）
     const richTextarea = el.querySelector("[data-pane-rich-textarea]");
     if (richTextarea) {
+      const richBox = el.querySelector("[data-pane-rich-input]");
+      if (pane.tracker && richBox) {
+        pane.richSuggest = TerminalSuggest.attachTextarea({
+          textarea: richTextarea,
+          container: richBox,
+          sessionId: pane.sessionId,
+          api,
+          getContext: () => richShellContext(pane),
+          getMode: () => suggestMode,
+          getSessionModel: sessionModelKey,
+        });
+      }
       const insertIntoRichTextarea = (text) => {
         const value = String(text || "");
         if (!value) return;
@@ -2004,6 +2071,7 @@ window.TerminalWorkspace = (() => {
       };
       richTextarea.addEventListener("keydown", (event) => {
         if (event.isComposing) return;
+        if (pane.richSuggest && !pane.richSuggest.handleKey(event)) return;
         const mod = event.ctrlKey || event.metaKey;
         if (event.key === "Escape" || (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "g")) {
           event.preventDefault();
@@ -2177,6 +2245,8 @@ window.TerminalWorkspace = (() => {
 
   function toggleRichInput(pane, force) {
     if (!pane) return;
+    pane.suggest?.hide();
+    pane.richSuggest?.hide();
     const next = typeof force === "boolean" ? force : !pane.richInputOpen;
     pane.richInputOpen = next;
     const box = pane.el.querySelector("[data-pane-rich-input]");
@@ -2201,6 +2271,9 @@ window.TerminalWorkspace = (() => {
       return;
     }
     const clean = raw.replace(/\r\n?/g, "\n");
+    if (suggestMode !== "off" && !clean.includes("\n") && richShellContext(pane)) {
+      api.terminalRemember(pane.sessionId, clean);
+    }
     const useBracketed = clean.includes("\n") && !!pane.terminal?.modes?.bracketedPasteMode;
     ta.value = "";
     toggleRichInput(pane, false);
@@ -2275,10 +2348,24 @@ window.TerminalWorkspace = (() => {
     if (!host || !host.isConnected) return;
     pane.terminal.open(host);
     pane.xtermOpened = true;
+    if (!pane.suggest && pane.tracker && typeof TerminalSuggest !== "undefined" && typeof TerminalSuggest.attach === "function") {
+      pane.suggest = TerminalSuggest.attach({
+        terminal: pane.terminal,
+        container: pane.el,
+        stageEl: host,
+        sessionId: pane.sessionId,
+        api,
+        tracker: pane.tracker,
+        getMode: () => suggestMode,
+        getSessionModel: sessionModelKey,
+      });
+    }
   }
 
   function sendPtyInput(pane, data, { trackAgentInput = true } = {}) {
     if (!pane || pane.exited || pane.disposed) return;
+    // 输入栏和工作流绕过 xterm.onData，旧版 Bash 也不会回传 OSC 133;C。
+    if (data.includes("\r")) pane.tracker?.markSubmitted();
     if (pane.resizeHold?.isActive()) pane.resizeHold.flush();
     if (pane.scrollGuard) {
       pane.scrollGuard.noteUserInput(data);
@@ -2400,6 +2487,8 @@ window.TerminalWorkspace = (() => {
     if (!pane || pane.exited) return;
     if (pane.resizeHold?.isActive()) pane.resizeHold.flush();
     pane.exited = true;
+    pane.suggest?.hide();
+    pane.richSuggest?.hide();
     clearTimeout(pane.idleTimer);
     clearTimeout(pane.ackTimer);
     pane.ackTimer = 0;
@@ -2575,6 +2664,7 @@ window.TerminalWorkspace = (() => {
   function openXtermContextMenu(pane, clientX, clientY) {
     const menu = panel()?.querySelector("#tw-ctx-menu");
     if (!menu || !pane || !pane.terminal) return;
+    pane.suggest?.hide();
     const selectedText = pane.terminal.hasSelection() ? pane.terminal.getSelection() : "";
     const selectedFile = extractPathFromSelection(selectedText);
     contextMenuState = { kind: "xterm", paneId: pane.id, selectedText, selectedFile };
@@ -2636,6 +2726,7 @@ window.TerminalWorkspace = (() => {
   function handleXtermKeyEvent(pane, event) {
     const terminal = pane?.terminal;
     if (!terminal) return true;
+    if (pane.suggest && !pane.suggest.handleKey(event)) return false;
     const low = String(event.key || "").toLowerCase();
     const isKeyC = event.code === "KeyC" || low === "c";
     const isKeyV = event.code === "KeyV" || low === "v";
@@ -2899,6 +2990,7 @@ window.TerminalWorkspace = (() => {
 
   function togglePaneSearch(pane, force) {
     if (!pane) return;
+    pane.suggest?.hide();
     pane.searchOpen = typeof force === "boolean" ? force : !pane.searchOpen;
     const bar = pane.el.querySelector("[data-pane-search-bar]");
     if (!bar) return;
@@ -3158,6 +3250,9 @@ window.TerminalWorkspace = (() => {
     pane.resizeHold?.dispose();
     pane.scrollGuard?.dispose();
     pane.linkHover?.dispose();
+    pane.suggest?.dispose();
+    pane.richSuggest?.dispose();
+    pane.tracker?.dispose();
     for (const item of pane.detectedOutputs || []) {
       if (item.token) releaseMediaTokenIfUnused(item.token, pane.id);
     }
@@ -3198,6 +3293,21 @@ window.TerminalWorkspace = (() => {
   // ---------------------------------------------------------------------------
   // Warp 全局搜索与命令面板（Ctrl+Shift+P / 顶栏搜索框）
   // ---------------------------------------------------------------------------
+
+  function completionPane() {
+    const pane = activePane();
+    if (!pane || pane.exited) return null;
+    if (suggestMode === "off") {
+      toast("命令补全已关闭，请先选择手动或自动补全模式", "info");
+      return null;
+    }
+    const input = pane.richInputOpen ? richShellContext(pane) : pane.tracker?.readInput();
+    if (!input) {
+      toast("请在支持补全的本地 Shell 提示符下使用", "info");
+      return null;
+    }
+    return pane;
+  }
 
   function buildPaletteItems() {
     const pane = activePane();
@@ -3333,6 +3443,60 @@ window.TerminalWorkspace = (() => {
       },
       {
         group: "终端与检索",
+        title: "触发命令自动补全与参数提示",
+        shortcut: "Ctrl+Shift+Space",
+        keywords: "autocomplete suggest completion hint 自动补全 命令提示 参数",
+        run: () => {
+          const p = completionPane();
+          if (!p) return;
+          focusPane(p);
+          (p.richInputOpen ? p.richSuggest : p.suggest)?.triggerManual();
+        },
+      },
+      {
+        group: "终端与检索",
+        title: "用 AI 生成终端命令（# 自然语言描述）",
+        shortcut: "#",
+        keywords: "ai command generate natural language 生成命令 自然语言",
+        run: () => {
+          const p = completionPane();
+          if (!p) return;
+          if (p.richInputOpen) {
+            const ta = p.el.querySelector("[data-pane-rich-textarea]");
+            if (ta) {
+              if (!ta.value.trim()) ta.value = "# ";
+              ta.focus();
+              ta.setSelectionRange(ta.value.length, ta.value.length);
+              ta.dispatchEvent(new Event("input", { bubbles: true }));
+            }
+            return;
+          }
+          insertTextIntoTerminal(p, "# ");
+        },
+      },
+      {
+        group: "终端与检索",
+        title: `命令自动补全模式：输入时自动弹出${suggestMode === "auto" ? " (当前)" : ""}`,
+        shortcut: "",
+        keywords: "suggest autocomplete auto 自动补全 自动弹出",
+        run: () => applySuggestMode("auto"),
+      },
+      {
+        group: "终端与检索",
+        title: `命令自动补全模式：仅手动呼出${suggestMode === "manual" ? " (当前)" : ""}`,
+        shortcut: "Ctrl+Shift+Space",
+        keywords: "suggest autocomplete manual 手动呼出 自动补全",
+        run: () => applySuggestMode("manual"),
+      },
+      {
+        group: "终端与检索",
+        title: `命令自动补全模式：关闭${suggestMode === "off" ? " (当前)" : ""}`,
+        shortcut: "",
+        keywords: "suggest autocomplete off disable 关闭补全",
+        run: () => applySuggestMode("off"),
+      },
+      {
+        group: "终端与检索",
         title: "历史命令检索（内联面板）",
         shortcut: "Ctrl+R",
         keywords: "history search recent",
@@ -3419,6 +3583,7 @@ window.TerminalWorkspace = (() => {
   }
 
   function openCommandPalette() {
+    hideAllPaneSuggests();
     paletteOpen = true;
     paletteQuery = "";
     paletteIndex = 0;
@@ -3540,6 +3705,7 @@ window.TerminalWorkspace = (() => {
 
   function openInlineHistory(targetPane = activePane()) {
     if (!targetPane) return;
+    hideAllPaneSuggests();
     if (historyPaneId && historyPaneId !== targetPane.id) closeInlineHistory(false);
     historyPaneId = targetPane.id;
     historyQuery = "";
@@ -5565,6 +5731,7 @@ window.TerminalWorkspace = (() => {
     }
     resizeImmediatePending = false;
     stopLiveGitPolling();
+    hideAllPaneSuggests();
     if (activeRenameFinish) activeRenameFinish(true, false);
     renamingTabId = null;
     closeProfileMenu();

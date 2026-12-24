@@ -51,8 +51,9 @@ window.TerminalPanel = (() => {
     ctx.api.onTerminalData(onData);
     ctx.api.onTerminalExit(onExit);
     window.addEventListener("pi:terminal-suggest-mode", (event) => {
+      if (suggestMode === event.detail) return;
       suggestMode = event.detail;
-      if (suggestMode === "off") for (const session of sessions.values()) session.suggest?.hide();
+      for (const session of sessions.values()) session.suggest?.hide();
     });
     const observer = new ResizeObserver(() => scheduleFit(false));
     observer.observe($("terminal-stage"));

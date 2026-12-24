@@ -5,6 +5,7 @@ const os = require("node:os");
 const { execFile } = require("node:child_process");
 const { errorText } = require("./error-text");
 const { discoverProfiles, resolveProfile } = require("./terminal-profiles");
+const { TerminalPathIndex, pathDirectories } = require("./terminal-path");
 const { OutputCoalescer } = require("./terminal-output-coalescer");
 
 const MIN_COLS = 10;
@@ -298,22 +299,11 @@ function scheduleConptyWorkerCleanup(terminal, delayMs) {
   if (typeof timer.unref === "function") timer.unref();
 }
 
-function addEntriesToBinarySet(entries, set, isWin) {
-  for (const name of entries) {
-    if (!name || typeof name !== "string") continue;
-    if (isWin) {
-      const lower = name.toLowerCase();
-      set.add(lower);
-      for (const ext of WIN_PATHEXT) {
-        if (lower.endsWith(ext) && lower.length > ext.length) {
-          set.add(lower.slice(0, -ext.length));
-          break;
-        }
-      }
-    } else {
-      set.add(name);
-    }
-  }
+function binaryNames(name, isWin) {
+  if (!isWin) return [name];
+  const lower = name.toLowerCase();
+  const ext = WIN_PATHEXT.find((suffix) => lower.endsWith(suffix) && lower.length > suffix.length);
+  return ext ? [lower, lower.slice(0, -ext.length)] : [lower];
 }
 
 class TerminalManager {
@@ -373,8 +363,8 @@ class TerminalManager {
 
     this.sessions = new Map();
     this.destroyBound = new Set();
-    this.pathIndexCache = new Map();
-    this.pathIndexInflight = new Map();
+    this.pathIndex = completion?.pathIndex || new TerminalPathIndex({ fsModule: fs, platform });
+    this.syncPathIndexCache = new Map();
     this.winRegPathCache = null;
     this.winRegPathPromise = null;
     this.profilesCache = null;
@@ -613,7 +603,10 @@ class TerminalManager {
     const id = crypto.randomUUID();
     const spawnEnv = this.buildSpawnEnv(integration.env);
     let usedConptyDll = this.useConptyDll;
-    const spawnArgs = [...shell.args, ...integration.args];
+    const shellArgs = integration.kind === "bash"
+      ? shell.args.filter((arg) => arg !== "-l" && arg !== "--login")
+      : shell.args;
+    const spawnArgs = [...shellArgs, ...integration.args];
     const baseSpawnOptions = {
       name: "xterm-256color",
       cols,
@@ -922,12 +915,12 @@ class TerminalManager {
         rawPath = mergeWindowsPathEntries(rawPath, reg.machine, reg.user, this.env);
       }
     }
-    const binIndex = await this.getPathBinaryIndexAsync(rawPath);
     const isWin = this.platform === "win32";
     const isPs = session && session.integration === "powershell";
 
     const commandsOut = {};
     const reqCmds = Array.isArray(payload.commands) ? payload.commands.slice(0, 12) : [];
+    const binIndex = await this.getPathBinaryIndexAsync(rawPath, cwd, reqCmds);
     await Promise.all(reqCmds.map(async (raw) => {
       const cmd = typeof raw === "string" ? raw.trim() : "";
       if (!cmd || cmd.length > 260) return;
@@ -957,7 +950,7 @@ class TerminalManager {
         rawPath = mergeWindowsPathEntries(rawPath, reg.machine, reg.user, this.env);
       }
     }
-    const binIndex = this.getPathBinaryIndex(rawPath);
+    const binIndex = this.getPathBinaryIndex(rawPath, cwd);
     const isWin = this.platform === "win32";
     const isPs = session && session.integration === "powershell";
 
@@ -1006,75 +999,39 @@ class TerminalManager {
     return fallback;
   }
 
-  _uniquePathDirs(rawPath) {
-    const isWin = this.platform === "win32";
-    const sep = isWin ? ";" : ":";
-    const dirs = String(rawPath || "").split(sep).map((d) => d.trim().replace(/^"|"$/g, "")).filter(Boolean);
-    const seenDirs = new Set();
-    const out = [];
-    for (const dir of dirs) {
-      const dirKey = isWin ? dir.toLowerCase() : dir;
-      if (seenDirs.has(dirKey)) continue;
-      seenDirs.add(dirKey);
-      out.push(dir);
-    }
-    return out;
-  }
-
-  getPathBinaryIndex(rawPath) {
-    const key = String(rawPath || "");
+  getPathBinaryIndex(rawPath, cwd = this.homeDir) {
+    const dirs = pathDirectories(rawPath, cwd, this.platform);
+    const key = JSON.stringify(dirs);
     const now = Date.now();
-    const cached = this.pathIndexCache.get(key);
+    const cached = this.syncPathIndexCache.get(key);
     if (cached && now - cached.time < PATH_INDEX_TTL_MS) return cached.set;
     const set = new Set();
     const isWin = this.platform === "win32";
-    for (const dir of this._uniquePathDirs(key)) {
+    for (const dir of dirs) {
       let entries;
       try {
         entries = typeof this.fs.readdirSync === "function" ? this.fs.readdirSync(dir) : [];
       } catch {
         continue;
       }
-      addEntriesToBinarySet(entries, set, isWin);
+      for (const entry of entries) binaryNames(entry, isWin).forEach((name) => set.add(name));
     }
-    this.pathIndexCache.set(key, { time: now, set });
-    if (this.pathIndexCache.size > 16) this.pathIndexCache.delete(this.pathIndexCache.keys().next().value);
+    this.syncPathIndexCache.set(key, { time: now, set });
+    if (this.syncPathIndexCache.size > 16) this.syncPathIndexCache.delete(this.syncPathIndexCache.keys().next().value);
     return set;
   }
 
-  async getPathBinaryIndexAsync(rawPath) {
-    const key = String(rawPath || "");
-    const now = Date.now();
-    const cached = this.pathIndexCache.get(key);
-    if (cached && now - cached.time < PATH_INDEX_TTL_MS) return cached.set;
-
-    const readdirAsync = this.fs && this.fs.promises && typeof this.fs.promises.readdir === "function"
-      ? this.fs.promises.readdir
-      : null;
-    if (!readdirAsync) return this.getPathBinaryIndex(key);
-
-    if (this.pathIndexInflight.has(key)) {
-      return cached ? cached.set : this.pathIndexInflight.get(key);
-    }
-
+  async getPathBinaryIndexAsync(rawPath, cwd = this.homeDir, commands) {
     const isWin = this.platform === "win32";
-    const dirs = this._uniquePathDirs(key);
-    const task = Promise.all(dirs.map((dir) => readdirAsync(dir).catch(() => [])))
-      .then((results) => {
-        const set = new Set();
-        for (const entries of results) addEntriesToBinarySet(entries, set, isWin);
-        this.pathIndexCache.set(key, { time: Date.now(), set });
-        if (this.pathIndexCache.size > 16) this.pathIndexCache.delete(this.pathIndexCache.keys().next().value);
-        return set;
-      })
-      .finally(() => {
-        this.pathIndexInflight.delete(key);
-      });
-
-    this.pathIndexInflight.set(key, task);
-    // 若有过期缓存：stale-while-revalidate 立即返回旧集合，后台异步刷新，绝不阻塞输入着色
-    if (cached) return cached.set;
-    return task;
+    const wanted = commands && new Set(commands.filter((cmd) => typeof cmd === "string").map((cmd) => {
+      const name = cmd.trim().replace(/^["']|["']$/g, "");
+      return isWin ? name.toLowerCase() : name;
+    }));
+    if (wanted?.size === 0) return wanted;
+    const dirs = pathDirectories(rawPath, cwd, this.platform);
+    const files = await this.pathIndex.matchingNames(dirs, (file) =>
+      !wanted || binaryNames(file, isWin).some((name) => wanted.has(name)));
+    return new Set(files.flatMap((file) => binaryNames(file, isWin)));
   }
 
   commandExists(cmd, { cwd, binIndex, isWin, isPs }) {

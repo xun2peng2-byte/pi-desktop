@@ -11,6 +11,7 @@
   if (root) root.TerminalSuggest = suggestApi;
 })(typeof window !== "undefined" ? window : globalThis, () => {
   const REFRESH_DELAY_MS = 30;
+  const TEXTAREA_DELAY_MS = 60;
   const KIND_LABELS = {
     command: "命令", subcommand: "子命令", option: "选项", arg: "参数", file: "文件", folder: "文件夹", history: "历史", ai: "AI",
   };
@@ -29,10 +30,37 @@
     return data;
   }
 
+  /** 在纯文本输入框（如终端模式 Ctrl+G 多行输入栏）中按码点应用补全项，返回替换后的文本与新光标位置。 */
+  function applyTextCompletion(value, cursorOffset, item) {
+    const doc = String(value || "");
+    const safeCursor = Math.max(0, Math.min(Number(cursorOffset) || 0, doc.length));
+    const before = doc.slice(0, safeCursor);
+    const after = doc.slice(safeCursor);
+    const beforeChars = Array.from(before);
+    const replace = Math.max(0, Math.min(Number(item && item.replace) || 0, beforeChars.length));
+    const kept = beforeChars.slice(0, beforeChars.length - replace).join("");
+    const insert = String((item && (item.insert || item.label)) || "");
+    const insertChars = Array.from(insert);
+    const back = Math.max(0, Math.min(Number(item && item.cursorBack) || 0, insertChars.length));
+    const backUtf16 = back > 0 ? insertChars.slice(insertChars.length - back).join("").length : 0;
+    const nextValue = kept + insert + after;
+    const nextCursor = Math.max(kept.length, kept.length + insert.length - backUtf16);
+    return { value: nextValue, cursor: nextCursor };
+  }
+
   /** 以 # 开头的输入是给 AI 的需求；返回需求文本，否则返回 null。 */
   function aiRequestOf(text) {
     const match = /^\s*#\s*(\S[\s\S]*)$/.exec(String(text));
     return match ? match[1].trim() : null;
+  }
+
+  /** 提取当前候选对应的已输入匹配词，用于高亮标签中的命中片段（不影响 textContent）。 */
+  function matchQueryOf(inputText, item) {
+    if (!item || item.ai) return "";
+    const replace = Math.max(0, Number(item.replace) || 0);
+    if (!replace) return "";
+    const raw = Array.from(String(inputText || "")).slice(-replace).join("");
+    return raw.replace(/^['"]/, "").replace(/\\(.)/g, "$1").trim();
   }
 
   /** 文本在终端里占几格：中日韩文字和表情占两格。 */
@@ -46,12 +74,43 @@
     return event.code === "Space" && event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey;
   }
 
-  function attach({ terminal, container, sessionId, api, tracker, getMode, getSessionModel = () => "" }) {
-    const ghostEl = document.createElement("div");
-    ghostEl.className = "terminal-ghost";
-    ghostEl.hidden = true;
-    ghostEl.setAttribute("aria-hidden", "true");
-    container.appendChild(ghostEl);
+  function appendHighlightedLabel(labelEl, labelText, queryText) {
+    const text = String(labelText || "");
+    const query = String(queryText || "");
+    if (!query) {
+      labelEl.textContent = text;
+      return;
+    }
+    const idx = text.toLowerCase().indexOf(query.toLowerCase());
+    if (idx < 0) {
+      labelEl.textContent = text;
+      return;
+    }
+    if (idx > 0) labelEl.appendChild(document.createTextNode(text.slice(0, idx)));
+    const mark = document.createElement("mark");
+    mark.className = "terminal-suggest-match";
+    mark.textContent = text.slice(idx, idx + query.length);
+    labelEl.appendChild(mark);
+    if (idx + query.length < text.length) {
+      labelEl.appendChild(document.createTextNode(text.slice(idx + query.length)));
+    }
+  }
+
+  function appendKeyHint(parent, keys, label) {
+    const group = document.createElement("span");
+    group.className = "terminal-suggest-keyhint";
+    const list = Array.isArray(keys) ? keys : [keys];
+    list.forEach((keyText, idx) => {
+      if (idx > 0) group.appendChild(document.createTextNode("/"));
+      const kbd = document.createElement("kbd");
+      kbd.textContent = keyText;
+      group.appendChild(kbd);
+    });
+    group.appendChild(document.createTextNode(` ${label}`));
+    parent.appendChild(group);
+  }
+
+  function createPopupElements() {
     const popup = document.createElement("div");
     popup.className = "terminal-suggest";
     popup.hidden = true;
@@ -61,32 +120,141 @@
     listEl.className = "terminal-suggest-list";
     const detailEl = document.createElement("div");
     detailEl.className = "terminal-suggest-detail";
-    popup.append(listEl, detailEl);
+    detailEl.hidden = true;
+    const footEl = document.createElement("div");
+    footEl.className = "terminal-suggest-foot";
+    const footMetaEl = document.createElement("span");
+    footMetaEl.className = "terminal-suggest-foot-meta";
+    const footKeysEl = document.createElement("span");
+    footKeysEl.className = "terminal-suggest-foot-keys";
+    footEl.append(footMetaEl, footKeysEl);
+    popup.append(listEl, detailEl, footEl);
+    return { popup, listEl, detailEl, footEl, footMetaEl, footKeysEl };
+  }
+
+  function renderPopupRows({ listEl, items, selected, shownInput }) {
+    listEl.textContent = "";
+    items.forEach((item, index) => {
+      const row = document.createElement("div");
+      row.className = `terminal-suggest-item${index === selected ? " selected" : ""}${item.busy ? " busy" : ""}${item.failed ? " failed" : ""}`;
+      row.dataset.index = String(index);
+      row.setAttribute("role", "option");
+      row.setAttribute("aria-selected", String(index === selected));
+      const icon = document.createElement("span");
+      icon.className = "terminal-suggest-icon";
+      icon.dataset.kind = item.kind;
+      icon.title = KIND_LABELS[item.kind] || "";
+      const label = document.createElement("span");
+      label.className = "terminal-suggest-label";
+      appendHighlightedLabel(label, item.label, matchQueryOf(shownInput, item));
+      row.append(icon, label);
+      if (item.aliases && item.aliases.length) {
+        const aliases = document.createElement("span");
+        aliases.className = "terminal-suggest-aliases";
+        aliases.textContent = item.aliases.join(", ");
+        row.appendChild(aliases);
+      }
+      if (item.description) {
+        const description = document.createElement("span");
+        description.className = "terminal-suggest-desc";
+        description.textContent = item.description;
+        row.appendChild(description);
+      }
+      listEl.appendChild(row);
+    });
+  }
+
+  function renderPopupFooter({ footMetaEl, footKeysEl, items, selected, hasGhost = false }) {
+    footMetaEl.textContent = "";
+    footKeysEl.textContent = "";
+    const current = items[selected];
+    if (!current) return;
+    if (current.ai) {
+      footMetaEl.textContent = current.busy ? "AI 生成中…" : (current.failed ? "AI 生成失败" : "AI 命令生成");
+      if (current.busy) {
+        appendKeyHint(footKeysEl, "Esc", "取消");
+      } else {
+        appendKeyHint(footKeysEl, ["Enter", "Tab"], "生成");
+        appendKeyHint(footKeysEl, "Esc", "关闭");
+      }
+      return;
+    }
+    const kindName = KIND_LABELS[current.kind] || "候选";
+    footMetaEl.textContent = `${kindName} · ${selected + 1}/${items.length}`;
+    appendKeyHint(footKeysEl, "↑↓", "选择");
+    appendKeyHint(footKeysEl, "Tab", "采纳");
+    if (hasGhost) appendKeyHint(footKeysEl, "→", "采纳灰字");
+    appendKeyHint(footKeysEl, "Esc", "关闭");
+    appendKeyHint(footKeysEl, "#", "AI 命令");
+  }
+
+  function attach(options) {
+    const { tracker } = options;
+    return bindSuggestions(options, () => {
+      const input = tracker.readInput();
+      if (!input) return null;
+      const { cwd, path, histfile, marker } = tracker.state;
+      return { ...input, cwd, path, histfile, marker };
+    });
+  }
+
+  function attachTextarea(options) {
+    const { textarea, getContext } = options;
+    return bindSuggestions(options, () => {
+      const ctx = getContext();
+      const value = textarea.value;
+      const cursor = textarea.selectionStart;
+      if (!ctx?.active || value.includes("\n") || cursor !== textarea.selectionEnd) return null;
+      // 普通补全只替换光标前的词，# 生成会替换整行，必须把整行作为需求。
+      const ai = aiRequestOf(value) !== null;
+      return {
+        ...ctx, value, cursor,
+        text: ai ? value : value.slice(0, cursor),
+        atWordEnd: ai || cursor === value.length || /\s/.test(value[cursor]),
+      };
+    });
+  }
+
+  function sameInput(previous, current) {
+    return !!previous && !!current?.atWordEnd && previous.text === current.text
+      && previous.cursor === current.cursor && previous.value === current.value
+      && previous.marker === current.marker && previous.cwd === current.cwd;
+  }
+
+  function bindSuggestions({ terminal, textarea, container, stageEl, sessionId, api, tracker, getMode, getSessionModel = () => "" }, readInput) {
+    const ghostEl = terminal ? document.createElement("div") : null;
+    if (ghostEl) {
+      ghostEl.className = "terminal-ghost";
+      ghostEl.hidden = true;
+      ghostEl.setAttribute("aria-hidden", "true");
+      container.appendChild(ghostEl);
+    }
+    const { popup, listEl, detailEl, footMetaEl, footKeysEl } = createPopupElements();
+    if (textarea) popup.classList.add("is-textarea-suggest");
     container.appendChild(popup);
 
     let items = [];
     let selected = 0;
     let visible = false;
     let pending = false;
-    let manual = false;
     let suppressed = false;
     let timer = 0;
     let requestSeq = 0;
     let ghost = "";
     // 浮层当前对应的输入；输入没变的刷新（如 shell 输出触发）保留选中项，继续打字则回到第一项。
-    let shownInput = "";
-    let aiSeq = 0;
-    // 正在为哪一行输入生成命令；空串表示空闲。
-    let aiBusy = "";
+    let shown = null;
+    let aiBusy = false;
 
-    const disposables = [
+    const disposables = terminal ? [
       terminal.onWriteParsed(() => { if (pending || visible || ghost) schedule(); }),
       terminal.onResize(() => hide()),
-      terminal.onScroll(() => { if (visible && terminal.buffer.active.viewportY !== terminal.buffer.active.baseY) hide(); }),
+      terminal.onScroll(() => { if ((visible || ghost) && terminal.buffer.active.viewportY !== terminal.buffer.active.baseY) hide(); }),
       terminal.buffer.onBufferChange(() => hide()),
-    ];
-    const onBlur = () => hide();
-    terminal.textarea?.addEventListener("blur", onBlur);
+    ] : [];
+    const field = textarea || terminal.textarea;
+    field?.addEventListener("blur", hide);
+    textarea?.addEventListener("input", onTextInput);
+    textarea?.addEventListener("selectionchange", onSelectionChange);
     // 点选候选时不能让终端失焦，否则 blur 会先把浮层关掉。
     popup.addEventListener("mousedown", (event) => event.preventDefault());
     popup.addEventListener("click", (event) => {
@@ -99,115 +267,132 @@
       timer = setTimeout(refresh, delay);
     }
 
+    function triggerManual() {
+      if (getMode() === "off") return false;
+      clearTimeout(timer);
+      suppressed = false;
+      // 仅本次显式请求允许手动生成器，后续输入和回显不能沿用该权限。
+      refresh(true);
+      return true;
+    }
+
+    function onTextInput() {
+      hide();
+      suppressed = false;
+      if (getMode() !== "off") schedule(TEXTAREA_DELAY_MS);
+    }
+
+    function onSelectionChange() {
+      if (visible && !sameInput(shown, readInput())) hide();
+    }
+
     /** 用户输入在写进 PTY 之前先经过这里，用来判断回车、翻历史等不该弹补全的时刻。 */
     function onUserInput(data) {
       if (getMode() === "off") return;
+      hide();
       if (data.includes("\r")) {
         const input = tracker.readInput();
         if (input && input.text.trim()) api.terminalRemember(sessionId, input.text);
         tracker.markSubmitted();
-        pending = false;
-        hide();
         return;
       }
       if (HISTORY_KEYS.has(data) || data === "\x03" || data === "\x04" || data === "\x1b" || data.startsWith("\x1b[200~")) {
         // 翻出来的历史命令、粘贴的大段文本不需要补全，等用户接着打字再说。
         suppressed = true;
-        pending = false;
-        hide();
         return;
       }
       if (!/^\x1b/.test(data)) suppressed = false;
       pending = true;
     }
 
-    async function refresh() {
+    async function refresh(manual = false) {
       timer = 0;
       pending = false;
       const mode = getMode();
-      const input = mode === "off" ? null : tracker.readInput();
+      const input = mode === "off" ? null : readInput();
       if (!input || !input.atWordEnd) return hide();
+      if (sameInput(shown, input) && (aiBusy || !manual)) return;
+      if (shown && !sameInput(shown, input)) hide();
       const aiRequest = aiRequestOf(input.text);
       if (aiRequest !== null) {
-        if (aiBusy === input.text) return;
         if (suppressed && !manual) return hide();
-        cancelAi();
-        showGhost("");
-        return show([{ kind: "ai", label: "用 AI 生成命令", description: `${aiRequest}（回车或 Tab 生成）`, replace: Array.from(input.text).length, ai: true }], input.text);
+        return show([{ kind: "ai", label: "用 AI 生成命令", description: `${aiRequest}（回车或 Tab 生成）`, ai: true }], input);
       }
       if (!manual && (mode !== "auto" || suppressed || !input.text.trim())) return hide();
       const seq = ++requestSeq;
       let result;
       try {
         result = await api.terminalComplete(sessionId, {
-          line: input.text, cwd: tracker.state.cwd, path: tracker.state.path, histfile: tracker.state.histfile, manual,
+          line: input.text, cwd: input.cwd, path: input.path, histfile: input.histfile, manual,
         });
-      } catch {
-        result = null;
+      } catch (error) {
+        if (seq === requestSeq) hide();
+        console.error("终端补全请求失败", error);
+        return;
       }
       if (seq !== requestSeq) return;
-      // 等结果期间用户可能又敲了字，以最新输入为准，下一次刷新会补上。
-      const now = tracker.readInput();
-      if (!now || now.text !== input.text) return;
-      if (!result || !result.ok) return hide();
-      const ghostAllowed = mode === "auto" && !tracker.state.plugins.includes("zsh-autosuggestions");
-      showGhost(ghostAllowed && typeof result.ghost === "string" ? result.ghost : "");
-      if (Array.isArray(result.items) && result.items.length) show(result.items, input.text);
-      else hidePopup();
+      if (!result?.ok || getMode() !== mode || !sameInput(input, readInput())) return hide();
+      const next = result.items || [];
+      if (terminal) {
+        const ghostAllowed = mode === "auto" && !tracker.state.plugins.includes("zsh-autosuggestions");
+        showGhost(ghostAllowed && result.ghost || "");
+      } else if (!next.length && result.ghost) {
+        const full = input.text + result.ghost;
+        return show([{ kind: "history", label: full, insert: full, replace: Array.from(input.text).length, description: "最近执行命令" }], input);
+      }
+      if (next.length) return show(next, input);
+      hidePopup();
+      shown = ghost ? input : null;
     }
 
-    function show(next, inputText) {
-      const previous = visible && inputText === shownInput ? items[selected] : null;
+    function show(next, input) {
+      const previous = visible && sameInput(shown, input) ? items[selected] : null;
       items = next;
-      shownInput = inputText;
+      shown = input;
       selected = Math.max(0, previous ? items.findIndex((item) => item.label === previous.label && item.kind === previous.kind) : 0);
-      render();
       visible = true;
       popup.hidden = false;
-      position();
+      renderPopupRows({ listEl, items, selected, shownInput: input.text });
+      renderSelection();
+      if (terminal) position();
     }
 
     function hide() {
-      cancelAi();
+      if (aiBusy) api.terminalAiCancel(sessionId);
+      aiBusy = false;
       clearTimeout(timer);
       timer = 0;
       requestSeq += 1;
-      manual = false;
+      pending = false;
+      shown = null;
       hidePopup();
-      showGhost("");
-    }
-
-    function cancelAi() {
-      if (!aiBusy) return;
-      aiBusy = "";
-      aiSeq += 1;
-      api.terminalAiCancel(sessionId);
+      if (ghost) showGhost("");
     }
 
     /** 把 # 后面的需求交给 AI；拿到命令时输入行没变才替换，替换后不执行。 */
-    async function generateCommand() {
-      const input = tracker.readInput();
-      const request = input ? aiRequestOf(input.text) : null;
+    async function generateCommand(input) {
+      const request = aiRequestOf(input.text);
       if (!request || aiBusy) return;
-      const seq = ++aiSeq;
+      clearTimeout(timer);
+      const seq = ++requestSeq;
       const replace = Array.from(input.text).length;
-      aiBusy = input.text;
-      show([{ kind: "ai", label: "正在生成命令…", description: request, replace, ai: true, busy: true }], input.text);
+      aiBusy = true;
+      show([{ kind: "ai", label: "正在生成命令…", description: request, replace, ai: true, busy: true }], input);
       let result;
       try {
-        result = await api.terminalAiCommand(sessionId, { request, cwd: tracker.state.cwd, sessionModel: getSessionModel() });
+        result = await api.terminalAiCommand(sessionId, { request, cwd: input.cwd, sessionModel: getSessionModel() });
       } catch (error) {
         result = { ok: false, error: String((error && error.message) || error) };
       }
-      if (seq !== aiSeq) return;
-      aiBusy = "";
-      const now = tracker.readInput();
-      if (!now || now.text !== input.text || (result && result.cancelled)) return hide();
+      if (seq !== requestSeq) return;
+      aiBusy = false;
+      if (!sameInput(input, readInput()) || result?.cancelled) return hide();
       if (!result || !result.ok) {
-        return show([{ kind: "ai", label: "生成失败，回车或 Tab 重试", description: (result && result.error) || "未知错误", replace, ai: true, failed: true }], input.text);
+        return show([{ kind: "ai", label: "生成失败，回车或 Tab 重试", description: (result && result.error) || "未知错误", replace, ai: true, failed: true }], input);
       }
       hide();
-      api.terminalWrite(sessionId, "\x7f".repeat(replace) + result.command);
+      if (textarea) setText(result.command, result.command.length);
+      else api.terminalWrite(sessionId, "\x7f".repeat(replace) + result.command);
     }
 
     function hidePopup() {
@@ -220,9 +405,10 @@
     /** 屏幕坐标换算：xterm 没有公开单元格尺寸，用渲染区大小除以行列数。 */
     function cellMetrics() {
       const screen = container.querySelector(".xterm-screen");
-      if (!screen) return null;
+      if (!screen || !terminal.cols || !terminal.rows) return null;
       const screenRect = screen.getBoundingClientRect();
       const hostRect = container.getBoundingClientRect();
+      if (!screenRect.width || !screenRect.height) return null;
       return {
         screenRect,
         hostRect,
@@ -233,12 +419,16 @@
 
     /** 灰字逐格摆放，和 xterm 的字符网格对齐；遇到同一行右侧已有内容（如 RPROMPT）就截断。 */
     function showGhost(text) {
+      const hadGhost = !!ghost;
       ghost = "";
       ghostEl.hidden = true;
       ghostEl.textContent = "";
       const metrics = text ? cellMetrics() : null;
       const buffer = terminal.buffer.active;
-      if (!metrics || buffer.viewportY !== buffer.baseY) return;
+      if (!metrics || buffer.viewportY !== buffer.baseY) {
+        if (hadGhost && visible) renderPopupFooter({ footMetaEl, footKeysEl, items, selected, hasGhost: false });
+        return;
+      }
       const line = buffer.getLine(buffer.baseY + buffer.cursorY);
       let room = 0;
       for (let x = buffer.cursorX; x < terminal.cols; x += 1) {
@@ -257,7 +447,10 @@
         ghostEl.appendChild(span);
         used += width;
       }
-      if (!used) return;
+      if (!used) {
+        if (hadGhost && visible) renderPopupFooter({ footMetaEl, footKeysEl, items, selected, hasGhost: false });
+        return;
+      }
       ghost = text;
       ghostEl.style.left = `${metrics.screenRect.left - metrics.hostRect.left + buffer.cursorX * metrics.cellWidth}px`;
       ghostEl.style.top = `${metrics.screenRect.top - metrics.hostRect.top + buffer.cursorY * metrics.cellHeight}px`;
@@ -265,39 +458,7 @@
       ghostEl.style.fontFamily = terminal.options.fontFamily;
       ghostEl.style.fontSize = `${terminal.options.fontSize}px`;
       ghostEl.hidden = false;
-    }
-
-    function render() {
-      listEl.textContent = "";
-      items.forEach((item, index) => {
-        const row = document.createElement("div");
-        row.className = `terminal-suggest-item${index === selected ? " selected" : ""}${item.busy ? " busy" : ""}${item.failed ? " failed" : ""}`;
-        row.dataset.index = String(index);
-        row.setAttribute("role", "option");
-        row.setAttribute("aria-selected", String(index === selected));
-        const icon = document.createElement("span");
-        icon.className = "terminal-suggest-icon";
-        icon.dataset.kind = item.kind;
-        icon.title = KIND_LABELS[item.kind] || "";
-        const label = document.createElement("span");
-        label.className = "terminal-suggest-label";
-        label.textContent = item.label;
-        row.append(icon, label);
-        if (item.aliases && item.aliases.length) {
-          const aliases = document.createElement("span");
-          aliases.className = "terminal-suggest-aliases";
-          aliases.textContent = item.aliases.join(", ");
-          row.appendChild(aliases);
-        }
-        if (item.description) {
-          const description = document.createElement("span");
-          description.className = "terminal-suggest-desc";
-          description.textContent = item.description;
-          row.appendChild(description);
-        }
-        listEl.appendChild(row);
-      });
-      renderSelection();
+      if (!hadGhost && visible) renderPopupFooter({ footMetaEl, footKeysEl, items, selected, hasGhost: true });
     }
 
     function renderSelection() {
@@ -312,6 +473,7 @@
       const truncated = !!description && description.scrollWidth > description.clientWidth;
       detailEl.hidden = !truncated;
       detailEl.textContent = truncated ? items[selected].description : "";
+      renderPopupFooter({ footMetaEl, footKeysEl, items, selected, hasGhost: !!ghost });
     }
 
     function position() {
@@ -319,10 +481,11 @@
       const buffer = terminal.buffer.active;
       if (!metrics || buffer.viewportY !== buffer.baseY) return hide();
       const { screenRect, hostRect, cellWidth, cellHeight } = metrics;
-      const stage = container.parentElement.getBoundingClientRect();
+      const stageNode = stageEl || container.parentElement || container;
+      const stage = stageNode.getBoundingClientRect();
       // 对齐到正在补全的那个词的开头；按格宽算，中文占两格。取最短的替换范围，切换选中项时浮层不跳动。
       const replace = Math.min(...items.map((item) => Number(item.replace) || 0));
-      const replaced = replace ? Array.from(shownInput).slice(-replace).join("") : "";
+      const replaced = replace ? Array.from(shown.text).slice(-replace).join("") : "";
       const anchor = Math.max(0, buffer.cursorX - cellWidthOf(replaced));
       const width = popup.offsetWidth;
       const height = popup.offsetHeight;
@@ -340,12 +503,23 @@
       renderSelection();
     }
 
+    function setText(value, cursor) {
+      textarea.value = value;
+      textarea.setSelectionRange(cursor, cursor);
+      textarea.focus();
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+
     function accept(index = selected) {
       const item = items[index];
-      if (item && item.ai) return generateCommand();
-      const input = tracker.readInput();
+      const input = readInput();
+      if (!item || !sameInput(shown, input)) return hide();
+      if (item.ai) return generateCommand(input);
       hide();
-      if (!item || !input) return;
+      if (textarea) {
+        const applied = applyTextCompletion(input.value, input.cursor, item);
+        return setText(applied.value, applied.cursor);
+      }
       const data = acceptSequence(input.text, item, terminal.modes.applicationCursorKeysMode);
       if (!data) return;
       // 采纳后跟着刷新：补完 checkout 接着列分支。
@@ -353,36 +527,39 @@
       api.terminalWrite(sessionId, data);
     }
 
-    /** 挂在 xterm 的自定义按键处理上；返回 false 表示按键已被浮层处理，不再交给 shell。 */
-    function handleKey(event) {
-      if (event.type !== "keydown") return true;
-      const plain = !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && !event.isComposing;
-      if (ghost && plain && event.key === "ArrowRight") {
+    function handlePlainKey(key) {
+      if (textarea && key === "Enter" && !suppressed && getMode() !== "off") {
+        const input = readInput();
+        if (input && aiRequestOf(input.text)) {
+          generateCommand(input);
+          return true;
+        }
+      }
+      if (ghost && key === "ArrowRight") {
+        if (!sameInput(shown, readInput())) { hide(); return false; }
         const text = ghost;
         hide();
         pending = true;
         api.terminalWrite(sessionId, text);
-        event.preventDefault();
-        return false;
+        return true;
       }
-      if (isManualTrigger(event)) {
-        if (getMode() === "off") return true;
-        event.preventDefault();
-        manual = true;
-        suppressed = false;
-        schedule(0);
-        return false;
-      }
-      if (!visible || !plain) return true;
-      if (event.key === "ArrowDown") move(1);
-      else if (event.key === "ArrowUp") move(-1);
-      else if (event.key === "Tab") accept();
-      // 以 # 开头的行交给 shell 执行没有意义（只是注释或报错），回车直接生成命令。
-      else if (event.key === "Enter" && items[selected] && items[selected].ai) generateCommand();
-      else if (event.key === "Escape") {
+      if (!visible) return false;
+      if (key === "ArrowDown") move(1);
+      else if (key === "ArrowUp") move(-1);
+      else if (key === "Tab" || (key === "Enter" && items[selected].ai)) accept();
+      else if (key === "Escape") {
         hide();
         suppressed = true;
-      } else return true;
+      } else return false;
+      return true;
+    }
+
+    /** 返回 false 表示按键已被浮层处理，不再交给 Shell 或输入栏。 */
+    function handleKey(event) {
+      if (event.type !== "keydown" || event.isComposing) return true;
+      const plain = !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey;
+      const handled = isManualTrigger(event) ? triggerManual() : plain && handlePlainKey(event.key);
+      if (!handled) return true;
       event.preventDefault();
       event.stopPropagation();
       return false;
@@ -391,13 +568,15 @@
     function dispose() {
       hide();
       for (const item of disposables) item.dispose();
-      terminal.textarea?.removeEventListener("blur", onBlur);
+      field?.removeEventListener("blur", hide);
+      textarea?.removeEventListener("input", onTextInput);
+      textarea?.removeEventListener("selectionchange", onSelectionChange);
       popup.remove();
-      ghostEl.remove();
+      ghostEl?.remove();
     }
 
-    return { onUserInput, handleKey, hide, dispose, get visible() { return visible; } };
+    return { onUserInput, handleKey, triggerManual, hide, dispose, get visible() { return visible; } };
   }
 
-  return { attach, acceptSequence, aiRequestOf, isManualTrigger };
+  return { attach, attachTextarea, acceptSequence, applyTextCompletion, aiRequestOf, matchQueryOf, isManualTrigger };
 });
