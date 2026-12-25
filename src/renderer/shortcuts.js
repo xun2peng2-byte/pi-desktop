@@ -51,6 +51,11 @@ const Shortcuts = (() => {
     }
   }
 
+  /** 焦点在终端模式里：⌘G / ⌘F 归终端的多行输入与查找，全局快捷键让位。 */
+  function inTerminalWorkspace(event) {
+    return !!(event.target && event.target.closest && event.target.closest("#terminal-workspace-panel"));
+  }
+
   /** 是否有模态弹层开着（可排除指定 overlay）。 */
   function dialogOpen(except) {
     return [...document.querySelectorAll(".modal-overlay")]
@@ -71,5 +76,5 @@ const Shortcuts = (() => {
 
   document.addEventListener("keydown", onKeyDown, true);
 
-  return { register, dialogOpen, groups };
+  return { register, dialogOpen, inTerminalWorkspace, groups };
 })();

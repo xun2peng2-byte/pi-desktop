@@ -254,11 +254,7 @@ window.TerminalFilePreview = (() => {
         E.keymap.of([...E.defaultKeymap, ...E.historyKeymap, ...E.searchKeymap, E.indentWithTab]),
         readOnly,
         E.EditorView.updateListener.of((update) => {
-          if (!update.docChanged) return;
-          if (tab.syncingDoc) return;
-          tab.dirty = true;
-          tab.confirmClose = false;
-          tab.confirmDiscard = false;
+          if (!update.docChanged || !window.PiEditorDocument.edited(tab)) return;
           renderTabs();
           renderHead();
         }),
@@ -318,19 +314,6 @@ window.TerminalFilePreview = (() => {
         selection: { anchor: position },
         effects: window.PiEditor.EditorView.scrollIntoView(position, { y: "center" }),
       });
-    }
-
-    function syncEditorDoc(tab) {
-      if (!tab.view) return;
-      const current = tab.view.state.doc.toString();
-      const next = (tab.text || "").replace(/\r\n?/g, "\n");
-      if (current === next) return;
-      tab.syncingDoc = true;
-      try {
-        tab.view.dispatch({ changes: { from: 0, to: current.length, insert: next } });
-      } finally {
-        tab.syncingDoc = false;
-      }
     }
 
     function setBase(tab, base) {
@@ -663,36 +646,28 @@ window.TerminalFilePreview = (() => {
     async function save(tab) {
       const api = getApi();
       if (!tab || !tab.view || !tab.dirty || !api || typeof api.previewWrite !== "function") return;
-      const text = tab.eol === "\r\n"
-        ? tab.view.state.doc.toString().replace(/\n/g, "\r\n")
-        : tab.view.state.doc.toString();
-      const result = await api.previewWrite(tab.token, text, tab.mtimeMs);
-      if (!result || !result.ok) {
-        if (result && result.conflict) {
+      const result = await window.PiEditorDocument.save(tab, api);
+      if (!result) return;
+      if (!result.ok) {
+        if (result.conflict) {
           tab.stale = true;
           renderHead();
           renderBody();
         }
-        toast((result && result.error) || "保存失败", "error");
+        toast(result.error || "保存失败", "error");
         return;
       }
-      tab.dirty = false;
-      tab.stale = false;
-      tab.confirmDiscard = false;
-      tab.confirmClose = false;
-      tab.text = text;
-      tab.mtimeMs = result.mtimeMs;
-      tab.size = result.size;
       renderTabs();
       renderHead();
       if (bodyEl.querySelector(".tw-fp-stale-notice")) renderBody();
-      toast("已保存", "info", 1500);
+      if (!tab.dirty) toast("已保存", "info", 1500);
       onFileSaved(tab.resolved);
     }
 
     async function reload(tab, { silent = false } = {}) {
       const api = getApi();
       if (!tab || !api || typeof api.previewRead !== "function") return;
+      const version = tab.version;
       tab.loading = !silent;
       if (!silent) render();
       let result = await api.previewRead(tab.token);
@@ -707,18 +682,15 @@ window.TerminalFilePreview = (() => {
         }
       }
       tab.loading = false;
-      if (!tabs.includes(tab)) return;
+      if (!tabs.includes(tab) || version !== tab.version || tab.saving) return;
       if (!result || !result.ok) {
         tab.error = (result && result.error) || "读取失败";
         tab.missing = !!(result && result.exists === false);
       } else {
         Object.assign(tab, fromResult(result));
         tab.version += 1;
-        syncEditorDoc(tab);
-        tab.dirty = false;
+        window.PiEditorDocument.sync(tab);
         tab.stale = false;
-        tab.confirmDiscard = false;
-        tab.confirmClose = false;
         tab.basePromise = null;
       }
       if (tab.token === activeToken) {
@@ -749,7 +721,7 @@ window.TerminalFilePreview = (() => {
       if (!tab.dirty) {
         Object.assign(tab, fromResult(result));
         tab.version += 1;
-        syncEditorDoc(tab);
+        window.PiEditorDocument.sync(tab);
         tab.baseFixed = base !== undefined;
         if (tab.baseFixed) setBase(tab, base);
         tab.basePromise = null;
@@ -818,7 +790,7 @@ window.TerminalFilePreview = (() => {
       pollBusy = true;
       try {
         const info = await api.previewStat(tab.token);
-        if (!tabs.includes(tab)) return;
+        if (!tabs.includes(tab) || tab.saving) return;
         if (!info || !info.ok) {
           if (!tab.dirty && tab.resolved) await reload(tab, { silent: true });
           return;

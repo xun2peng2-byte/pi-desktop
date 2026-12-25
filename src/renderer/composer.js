@@ -7,7 +7,7 @@ const ComposerRichCodec = (() => {
   // Chromium 编辑兼容：零尺寸、无 src 的原子节点隔开粘贴格式，且原生重做能恢复光标。
   // 不塞空格/零宽字符，不发图片请求；空 alt 图片会被 sanitizeHtml 剔除，序列化也无正文。
   const typingBoundary = '<img data-composer-boundary width="0" height="0" alt="" draggable="false" aria-hidden="true">';
-  const quoteSelector = 'blockquote[data-composer-quote="conversation"]';
+  const quoteSelector = 'blockquote:is([data-composer-quote="conversation"], [data-composer-quote="review"])';
   const quoteRemoveSelector = 'button[data-composer-quote-remove]';
 
   function codeLanguage(node) {
@@ -96,7 +96,7 @@ const ComposerRichCodec = (() => {
       const element = document.createElement(mapped);
       if (node.matches(quoteSelector)) {
         if (!children.textContent.trim()) return null;
-        element.dataset.composerQuote = "conversation";
+        element.dataset.composerQuote = node.dataset.composerQuote;
       }
       element.appendChild(children);
       return element;
@@ -218,6 +218,7 @@ const ComposerRichCodec = (() => {
       case "BLOCKQUOTE": {
         if (node.matches(quoteSelector) && !node.textContent.trim()) return "";
         const quote = content().trim().split("\n").map((line) => `> ${line}`).join("\n");
+        if (node.dataset.composerQuote === "review") return `代码审阅：\n${quote}`;
         return node.dataset.composerQuote === "conversation" ? `引用会话内容：\n${quote}` : quote;
       }
       case "UL": case "OL": {
@@ -1978,6 +1979,7 @@ async function sendCurrentInput({ complementary = false } = {}) {
   if (composerSendPending) return false;
   if (!els.input.value.trim() && !state.pendingAttachments.length) return false;
   const owner = captureComposerOwner();
+  const busyMode = resolveBusySendMode(complementary);
   // 「/plan 要做的事」：进入计划模式，后面的内容照常发出；只有 /plan 时只切换模式
   if (window.PlanMode && /^\/plan(\s|$)/i.test(els.input.value.trim())) {
     const rest = await PlanMode.consumeCommand(els.input.value);
@@ -2125,13 +2127,13 @@ async function sendCurrentInput({ complementary = false } = {}) {
 
     // 运行中：按「繁忙时的发送行为」插话（steer，不中断当前回复）或进入本地队列等待
     if (state.isStreaming) {
-      if (resolveBusySendMode(complementary) === "steer") return await steerQueueItem(item);
+      if (busyMode === "steer") return await steerQueueItem(item);
       const qs = queueState();
       qs.items.push(item);
       qs.paused = false;
       renderQueueChips();
       if (typeof ensureSessionAutoPinned === "function") ensureSessionAutoPinned(state.activeFile);
-      toast(steerAvailable() ? "已加入队列，当前回复完成后自动发送（Ctrl+Enter 插话）" : "已加入队列，当前回复完成后自动发送", "info", 2600);
+      toast("已排到下轮，当前回复完成后自动发送", "info", 2600);
       return true;
     }
     return await sendQueueItem(item);
@@ -2186,7 +2188,7 @@ function addComposerText(value) {
   return true;
 }
 
-function addComposerQuote(value) {
+function addComposerQuote(value, kind = "conversation") {
   const text = String(value || "").trim();
   if (!text) return false;
   const input = els.input;
@@ -2195,7 +2197,7 @@ function addComposerQuote(value) {
   input.focus();
   input.setSelectionRange(input.value.length);
   input.insertClipboardHtml(
-    `<blockquote data-composer-quote="conversation">${escaped.innerHTML}</blockquote><div><br></div>`,
+    `<blockquote data-composer-quote="${kind === "review" ? "review" : "conversation"}">${escaped.innerHTML}</blockquote><div><br></div>`,
     "",
     { normalizeWhitespace: false }
   );
@@ -2360,6 +2362,9 @@ function updateSendEnabled(cachedValue) {
   const isBusy = state.isStreaming || reqStatus === "sending" || reqStatus === "streaming";
   const rawValue = cachedValue !== undefined ? cachedValue : els.input.value;
   const hasDraft = !!rawValue.trim() || state.pendingAttachments.length > 0;
+  if (composerOwner?.busyMode && composerOwner.key === composerDraftKey() && (!hasDraft || !isBusy)) {
+    delete composerOwner.busyMode;
+  }
   const showStop = isBusy;
   const showSend = !isBusy || (hasDraft && !composerSendPending);
   const previous = document.activeElement;

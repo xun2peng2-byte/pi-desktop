@@ -103,8 +103,8 @@ const GeneralSettings = (() => {
   function renderBusyEnter() {
     const mode = SendMode.get();
     const raw = mode === "steer"
-      ? "运行中按 Enter 插话：不中断当前回复，在当前步骤结束后送达；Ctrl+Enter 排队发送。插话仅 Pi 内核可用。"
-      : "运行中按 Enter 排队：当前回复完成后自动发送；Ctrl+Enter 插话发送。插话仅 Pi 内核可用。";
+      ? "默认按 Enter 补充本轮，当前步骤结束后送达。Ctrl+Enter 排到下轮。可在输入框为单条消息切换。"
+      : "默认按 Enter 排到下轮，当前回复完成后自动发送。Ctrl+Enter 补充本轮。可在输入框为单条消息切换。";
     field("busy-enter-desc").textContent = PiPlatform.shortcutText(raw);
     syncPreferenceSelect("busy-enter", mode,
       ["queue", "steer"].map((value) => ({ value, label: SendMode.LABELS[value] })), "繁忙时的发送行为", false, SendMode.set);
@@ -123,7 +123,7 @@ const GeneralSettings = (() => {
       if (panel && panel.hidden !== !selected) panel.hidden = !selected;
     }
     if (page === "memory") MemorySettings.open(field("memory"));
-    if (page === "external-mcp") ExternalMcpSettings.open(field("external-mcp"));
+    if (page === "terminal") ExternalMcpSettings.open(field("external-mcp"));
   }
 
   async function openPanel(panel, trigger) {
@@ -178,6 +178,17 @@ const GeneralSettings = (() => {
     }
   }
 
+  /** 终端设置在自己的分页里，保存状态与错误也显示在那一页 */
+  function feedbackField(kind, group) {
+    return field(group === "terminal" ? `terminal-${kind}` : kind);
+  }
+
+  /** 当前会话的模型；"unknown" 是占位符，视为未配置 */
+  function sessionModelKey() {
+    const model = state.session && state.session.model;
+    return model && !isUnknownIdentity(model.id) ? `${model.provider}/${model.id}` : "";
+  }
+
   /** 当前值与已保存值不同的字段组 */
   function pendingGroups() {
     if (!info || !info.settings || !field("directory")) return [];
@@ -194,7 +205,7 @@ const GeneralSettings = (() => {
   async function saveGroup(group) {
     if (!pendingGroups().includes(group)) {
       // 改回已保存的值：之前的校验错误已不再适用
-      if (!pendingGroups().length) field("error").hidden = true;
+      if (!pendingGroups().length) for (const id of ["error", "terminal-error"]) field(id).hidden = true;
       return;
     }
     if (group === "opener" && field("opener").value === "custom" && !field("custom").value.trim()) {
@@ -203,18 +214,18 @@ const GeneralSettings = (() => {
     }
     const patch = {};
     for (const [key, id] of Object.entries(SAVE_GROUPS[group])) patch[key] = field(id).value;
-    field("error").hidden = true;
-    field("status").textContent = group === "environment" && patch.agentEnvironment === "wsl" ? "正在检查 WSL 环境…" : "正在保存…";
+    feedbackField("error", group).hidden = true;
+    feedbackField("status", group).textContent = group === "environment" && patch.agentEnvironment === "wsl" ? "正在检查 WSL 环境…" : "正在保存…";
     try {
       const result = await api.saveGeneralSettings(patch);
       if (!result || !result.ok) throw new Error(result?.error || "设置保存失败");
       info = { ...info, ...result };
       lastRenderSig = renderSignature(info);
       if (group === "terminal") window.dispatchEvent(new CustomEvent("pi:terminal-suggest-mode", { detail: info.settings.terminalSuggest }));
-      renderStatus(true);
+      renderStatus(true, group);
     } catch (error) {
-      renderStatus(false);
-      showError(error);
+      renderStatus(false, group);
+      showError(error, group);
     }
   }
 
@@ -236,9 +247,23 @@ const GeneralSettings = (() => {
   }
 
   function renderSignature(data) {
-    const sessionModel = state.session && state.session.model ? `${state.session.model.provider}/${state.session.model.id}` : "";
+    const sessionModel = sessionModelKey();
     const models = (state.models || []).map((m) => `${m.provider}/${m.id}`).join("\u0001");
     return `${sessionModel}\u0000${models}\u0000${JSON.stringify(data)}`;
+  }
+
+  function terminalMarkup(settings, aiModels, titleModels) {
+    return '<div class="general-settings-rows">' +
+        `<div class="general-settings-row"><div><span>终端命令补全</span><p>${escapeHtml(PiPlatform.shortcutText("在内置终端输入命令时列出子命令、选项、分支、文件和历史命令。Tab 采纳，Esc 关闭，→ 采纳灰色的历史预测，Ctrl+Shift+Space 手动呼出。"))}</p></div>` +
+          `<div class="general-settings-control">${select("terminal-suggest", settings.terminalSuggest, [{ value: "auto", label: "输入时自动弹出" }, { value: "manual", label: "仅手动呼出" }, { value: "off", label: "关闭" }], "终端命令补全")}</div></div>` +
+        '<div class="general-settings-row"><div><span>终端 AI 生成命令</span><p>在终端以 # 开头写下想做的事，回车由 AI 生成一条命令填回输入行，确认后再执行。选速度快的模型体验更好。</p></div>' +
+          `<div class="general-settings-control">${select("terminal-ai-model", settings.terminalAiModel, aiModels, "终端 AI 模型")}</div></div>` +
+        '<div class="general-settings-row"><div><span>终端 AI 思考</span><p>默认关闭，响应最快；复杂需求可以调高，等待时间会变长。</p></div>' +
+          `<div class="general-settings-control">${select("terminal-ai-thinking", settings.terminalAiThinking, [{ value: "off", label: "关闭（最快）" }, { value: "low", label: "低" }, { value: "medium", label: "中" }, { value: "high", label: "高" }], "终端 AI 思考")}</div></div>` +
+        '<div class="general-settings-row"><div><span>终端标题备用模型</span><p>优先用当前 CLI 总结首次提交的任务。不可用或超时时，将任务开头发给备用模型。标题生成独立于上方思考设置，建议选快速模型。</p></div>' +
+          `<div class="general-settings-control">${select("terminal-title-model", settings.terminalTitleModel, titleModels, "终端标题备用模型")}</div></div>` +
+      '</div><p class="general-settings-note">更改会自动保存并立即生效；命令补全从关闭切回开启后，新开的终端才有补全。</p>' +
+      '<p id="general-terminal-status" class="general-settings-status" role="status"></p><p id="general-terminal-error" class="general-settings-error" role="alert" hidden></p>';
   }
 
   function render() {
@@ -247,8 +272,8 @@ const GeneralSettings = (() => {
     const windows = info.platform === "win32";
     const openers = [{ value: "system", label: "系统默认" }, ...info.openers.map((item) => ({ value: item.id, label: item.label })), { value: "custom", label: "自定义应用…" }];
     if (!openers.some((item) => item.value === settings.defaultFileOpener)) openers.push({ value: settings.defaultFileOpener, label: "原应用不可用，请重新选择" });
-    const sessionModel = state.session && state.session.model ? `${state.session.model.provider}/${state.session.model.id}` : "";
-    const aiModels = [{ value: "", label: sessionModel ? `跟随当前会话（${sessionModel}）` : "跟随当前会话" },
+    const sessionModel = sessionModelKey();
+    const aiModels = [{ value: "", label: sessionModel ? `跟随当前会话（${sessionModel}）` : "跟随当前会话（未配置模型）" },
       ...(state.models || []).map((model) => ({ value: `${model.provider}/${model.id}`, label: `${model.provider}/${model.id}` }))];
     const titleModels = [{ value: "", label: "跟随终端 AI 模型" }, { value: "off", label: "仅本地命名（关闭 AI）" }, ...aiModels.slice(1)];
     for (const [value, options] of [[settings.terminalAiModel, aiModels], [settings.terminalTitleModel, titleModels]]) {
@@ -265,20 +290,13 @@ const GeneralSettings = (() => {
         `<div id="general-custom-row" class="general-settings-row"><label for="general-custom">自定义打开应用</label><div class="general-settings-control"><input id="general-custom" type="text" spellcheck="false" value="${escapeHtml(settings.customFileOpener)}" placeholder="应用程序的绝对路径"><button class="btn" id="general-pick-application" type="button">选择</button></div></div>` +
         '<div class="general-settings-row"><div><span>智能界面</span><p>回答里按需生成可操作的界面：可调参数的图表与计算器、方案配置器、交互示意图、行程地图、小游戏与模拟。下一条消息起生效。</p></div>' +
           `<div class="general-settings-control">${select("intelligent-ui", settings.intelligentUi || "rich", [{ value: "rich", label: "丰富（自动判断）" }, { value: "simple", label: "简洁（仅在明确要求时）" }, { value: "off", label: "关闭" }], "智能界面")}</div></div>` +
-        `<div class="general-settings-row"><div><span>终端命令补全</span><p>${escapeHtml(PiPlatform.shortcutText("在内置终端输入命令时列出子命令、选项、分支、文件和历史命令。Tab 采纳，Esc 关闭，→ 采纳灰色的历史预测，Ctrl+Shift+Space 手动呼出。"))}</p></div>` +
-          `<div class="general-settings-control">${select("terminal-suggest", settings.terminalSuggest, [{ value: "auto", label: "输入时自动弹出" }, { value: "manual", label: "仅手动呼出" }, { value: "off", label: "关闭" }], "终端命令补全")}</div></div>` +
-        '<div class="general-settings-row"><div><span>终端 AI 生成命令</span><p>在终端以 # 开头写下想做的事，回车由 AI 生成一条命令填回输入行，确认后再执行。选速度快的模型体验更好。</p></div>' +
-          `<div class="general-settings-control">${select("terminal-ai-model", settings.terminalAiModel, aiModels, "终端 AI 模型")}</div></div>` +
-        '<div class="general-settings-row"><div><span>终端 AI 思考</span><p>默认关闭，响应最快；复杂需求可以调高，等待时间会变长。</p></div>' +
-          `<div class="general-settings-control">${select("terminal-ai-thinking", settings.terminalAiThinking, [{ value: "off", label: "关闭（最快）" }, { value: "low", label: "低" }, { value: "medium", label: "中" }, { value: "high", label: "高" }], "终端 AI 思考")}</div></div>` +
-        '<div class="general-settings-row"><div><span>终端标题备用模型</span><p>优先用当前 CLI 总结首次提交的任务。不可用或超时时，将任务开头发给备用模型。标题生成独立于上方思考设置，建议选快速模型。</p></div>' +
-          `<div class="general-settings-control">${select("terminal-title-model", settings.terminalTitleModel, titleModels, "终端标题备用模型")}</div></div>` +
         '<div class="general-settings-row"><div><span>智能体环境</span><p>选择智能体执行命令和访问项目的运行环境。</p></div>' +
           `<div class="general-settings-control">${select("environment", settings.agentEnvironment, [{ value: "native", label: windows ? "Windows 原生" : "本机环境" }, ...(windows ? [{ value: "wsl", label: "适用于 Linux 的 Windows 子系统" }] : [])], "智能体环境", !windows)}</div></div>` +
         `<div id="general-wsl-row" class="general-settings-row"><div><span>WSL 发行版</span><p>Pi 需要 Linux 版 Node.js 22+；Codex 和 DeepSeek 需要在该发行版中安装并登录各自的 CLI。</p><p>桌面工具桥接和本机代理需要 WSL 能访问 Windows 的 localhost（例如镜像网络）。</p></div><div class="general-settings-control">${select("distribution", settings.wslDistribution, distributions, "WSL 发行版")}</div></div>` +
-      '</div><p class="general-settings-note">更改会自动保存。环境和工作目录在重启后生效，默认打开应用和终端补全立即生效（从关闭切回开启后，新开的终端才有补全）。</p>' +
+      '</div><p class="general-settings-note">更改会自动保存。环境和工作目录在重启后生效，默认打开应用立即生效。</p>' +
       '<p id="general-status" class="general-settings-status" role="status"></p><p id="general-error" class="general-settings-error" role="alert" hidden></p>' +
       '<div class="modal-buttons" id="general-actions" hidden><button class="btn btn-send" id="general-restart" type="button">立即重启</button></div>';
+    field("terminal-settings").innerHTML = terminalMarkup(settings, aiModels, titleModels);
     field("restart").onclick = () => requestAppRelaunch(600, { skipConfirm: true });
     field("pick-directory").onclick = () => pick("directory", () => api.pickEmptyProjectDirectory());
     field("pick-application").onclick = () => pick("custom", () => api.pickDefaultApplication());
@@ -301,16 +319,18 @@ const GeneralSettings = (() => {
     field("wsl-row").hidden = field("environment").value !== "wsl";
   }
 
-  function renderStatus(justSaved) {
+  function renderStatus(justSaved, group) {
+    field("terminal-status").textContent = justSaved && group === "terminal" ? "已自动保存。" : "";
     field("status").textContent = info.restartRequired
       ? `设置已保存，重启后应用。当前智能体仍在${info.activeSettings.agentEnvironment === "wsl" ? " WSL " : info.platform === "win32" ? " Windows " : "本机"}环境中运行。`
-      : justSaved ? "已自动保存。" : "";
+      : justSaved && group !== "terminal" ? "已自动保存。" : "";
     field("actions").hidden = !info.restartRequired;
   }
 
-  function showError(error) {
-    field("error").hidden = false;
-    field("error").textContent = String(error.message || error);
+  function showError(error, group) {
+    const target = feedbackField("error", group);
+    target.hidden = false;
+    target.textContent = String(error.message || error);
   }
 
   async function pick(id, action) {

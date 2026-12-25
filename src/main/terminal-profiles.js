@@ -90,8 +90,12 @@ function discoverProfiles({
     add({ id: "wsl", label: "WSL", file: wsl, args: [], icon: "linux" });
   } else {
     const userShell = String(env.SHELL || "").trim();
+    const userShellBase = userShell ? path.basename(userShell).replace(/\.exe$/i, "").toLowerCase() : "";
+    const userShellKind = userShell ? integrationKind(userShell) : "";
+    // Bash 使用 --init-file 注入 OSC 133 集成脚本；若前置 -l 会触发 GNU 长选项解析错误或跳过 --init-file。
+    const userShellArgs = (userShellKind === "bash" || userShellBase === "sh") ? [] : ["-l"];
     const unixCandidates = [
-      userShell ? { id: "default", label: path.basename(userShell), file: userShell, args: ["-l"], icon: integrationKind(userShell) || "shell" } : null,
+      userShell ? { id: "default", label: path.basename(userShell), file: userShell, args: userShellArgs, icon: userShellKind || "shell" } : null,
       { id: "zsh", label: "Zsh", file: "/bin/zsh", args: ["-l"], icon: "zsh" },
       { id: "zsh-opt", label: "Zsh (Homebrew)", file: "/opt/homebrew/bin/zsh", args: ["-l"], icon: "zsh" },
       { id: "bash", label: "Bash", file: "/bin/bash", args: [], icon: "bash" },

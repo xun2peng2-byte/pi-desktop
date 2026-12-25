@@ -1,15 +1,15 @@
 .chat-selection-add {
   position: fixed;
-  z-index: 240;
+  z-index: var(--z-popover);
   min-height: 30px;
   padding: 5px 10px;
   border: 1px solid var(--accent-border);
-  border-radius: 7px;
+  border-radius: var(--r-sm);
   background: var(--bg-elevated);
   color: var(--text);
   box-shadow: var(--shadow-lg);
   font: inherit;
-  font-size: 11.5px;
+  font-size: var(--fs-sm);
   cursor: pointer;
 }
 .chat-selection-add:hover { background: var(--bg-hover); }
@@ -41,7 +41,7 @@
   height: 28px;
   padding: 0;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: var(--r-sm);
   background: transparent;
   color: inherit;
   cursor: pointer;
@@ -70,7 +70,7 @@
 .assistant-actions-meta {
   margin-left: 6px;
   color: var(--text-faint);
-  font: 11px var(--mono);
+  font: var(--fs-xs) var(--mono);
   font-variant-numeric: tabular-nums;
   opacity: 0;
   transition: opacity 0.14s var(--ease);
@@ -105,7 +105,7 @@
 .turn-files-toggle {
   display: flex; align-items: center; gap: 6px; width: 100%; min-height: 36px;
   padding: 7px 11px; border: 0; border-top: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
-  background: transparent; color: var(--text-faint); text-align: left; font: inherit; font-size: 11.5px;
+  background: transparent; color: var(--text-faint); text-align: left; font: inherit; font-size: var(--fs-sm);
   cursor: pointer; transition: color 0.15s var(--ease), background 0.15s var(--ease), box-shadow 0.15s var(--ease);
 }
 .turn-files-toggle:hover { color: var(--text-dim); background: var(--bg-hover); }
@@ -119,10 +119,11 @@
   display: flex; flex-wrap: wrap; gap: 7px; padding: 9px 11px;
   border-top: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
 }
+.btn.turn-files-review { padding: 5px 10px; border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent); font-size: var(--fs-sm); }
 .turn-files-git {
   display: inline-flex; align-items: center; gap: 7px; min-width: 0; min-height: 30px;
-  padding: 5px 9px; border: 1px solid var(--border); border-radius: 6px;
-  background: var(--bg-elevated); color: var(--text-dim); font: inherit; font-size: 11.5px;
+  padding: 5px 9px; border: 1px solid var(--border); border-radius: var(--r-xs);
+  background: var(--bg-elevated); color: var(--text-dim); font: inherit; font-size: var(--fs-sm);
   cursor: pointer; transition: color 0.15s var(--ease), background 0.15s var(--ease), border-color 0.15s var(--ease), box-shadow 0.15s var(--ease);
 }
 .turn-files-git:hover { color: var(--text); background: var(--bg-hover); border-color: var(--border-strong); }

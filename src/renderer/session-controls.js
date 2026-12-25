@@ -130,6 +130,7 @@ function updateSessionIdentity() {
 /** 只刷新选择器标签（轻量）；弹层 DOM 在打开时才重建 */
 function updatePickerLabels() {
   updateSessionIdentity();
+  syncModelSetup();
   const modelLabel = currentModelLabel();
   const routed = state.session?.integration?.routedModel;
   const collab = window.AcpOrchestrator && typeof AcpOrchestrator.getToolbarState === "function"
@@ -831,20 +832,6 @@ function noteRunStepEnd(usage, meta = {}) {
   refreshRunMetrics();
 }
 
-/** 汇总当前会话的模型身份（包含路由目标或最近实际响应的模型 ID）。 */
-function currentMetricsModel(lastStep) {
-  const cur = currentModelObject();
-  const routed = state.session?.integration?.routedModel;
-  const actualId = (routed && routed.id) || (lastStep && lastStep.modelId) || "";
-  if (!cur && !actualId) return null;
-  return {
-    provider: (routed && routed.provider) || (cur && cur.provider) || "",
-    id: (cur && cur.id) || actualId,
-    name: (cur && cur.name) || (cur && cur.id) || actualId,
-    actualId,
-  };
-}
-
 /** 重算并渲染指标行；没有可展示的数据时整行隐藏。 */
 function refreshRunMetrics() {
   if (!els.composerMetrics || !window.PiRunMetrics) return false;
@@ -855,7 +842,7 @@ function refreshRunMetrics() {
     stats: state.stats,
     blocks: state.blocks,
     timing: runMetricsState.byFile.get(key) || null,
-    model: currentMetricsModel(lastStep),
+    model: { id: currentModelObject()?.id, routedId: state.session?.integration?.routedModel?.id },
     lastStep,
     liveRate: isCurrentStreaming ? { tps: runMetricsState.liveTps, streaming: true } : null,
   });

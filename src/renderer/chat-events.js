@@ -229,6 +229,7 @@ function handleAgentSettledEvent(__sf, eventFile, event, runStartedAt) {
     });
   }
   refreshStats();
+  refreshGitButton();
   agentErrors.delete(eventFile);
   refreshSessionsDebounced();
   handleQueueOnSettle(wasAborted, __sf);

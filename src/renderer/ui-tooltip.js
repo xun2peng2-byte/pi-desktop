@@ -153,10 +153,19 @@ const PiTooltip = (() => {
     el.textContent = "";
   }
 
+  /** 左栏按钮的文字已经可见时，提示里只留快捷键；没有快捷键就不弹。 */
+  function visibleTip(node) {
+    const label = node.querySelector(".sidebar-label");
+    return label && label.offsetWidth ? "" : textOf(node);
+  }
+
   function render(node) {
     const kbd = node.getAttribute("data-kbd");
+    const text = visibleTip(node);
+    if (!text && !kbd) return hide();
     el.textContent = "";
-    el.append(textOf(node));
+    el.append(text);
+    el.classList.toggle("kbd-only", !text);
     if (kbd) {
       const tag = document.createElement("kbd");
       tag.className = "pi-tooltip-kbd";
@@ -172,6 +181,11 @@ const PiTooltip = (() => {
     let y = r.bottom + 6;
     if (y + th > window.innerHeight - EDGE) y = r.top - th - 6;
     if (y < EDGE) y = EDGE;
+    if (node.closest('[data-tip-side="right"]')) {
+      // 竖排导航：放右侧，不盖住下一项
+      x = r.right + 8;
+      y = r.top + (r.height - th) / 2;
+    }
     x = Math.max(EDGE, Math.min(x, window.innerWidth - tw - EDGE));
     el.style.left = x + "px";
     el.style.top = y + "px";

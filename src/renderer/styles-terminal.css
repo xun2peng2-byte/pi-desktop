@@ -85,7 +85,7 @@ body.terminal-row-resizing .terminal-panel { transition: none; }
   height: 32px;
   padding: 0 7px 0 10px;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--r-md);
   background: transparent;
   color: var(--text-dim);
   cursor: pointer;
@@ -104,7 +104,7 @@ body.terminal-row-resizing .terminal-panel { transition: none; }
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: var(--fs-md);
 }
 .terminal-tab-close {
   display: inline-flex;
@@ -115,7 +115,7 @@ body.terminal-row-resizing .terminal-panel { transition: none; }
   flex: none;
   padding: 0;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--r-sm);
   background: transparent;
   color: var(--text-faint);
   cursor: pointer;
@@ -138,7 +138,7 @@ body.terminal-row-resizing .terminal-panel { transition: none; }
   flex: none;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--r-sm);
   background: transparent;
   color: var(--text-faint);
   cursor: pointer;
@@ -182,7 +182,7 @@ body.terminal-row-resizing .terminal-panel { transition: none; }
   align-items: center;
   justify-content: center;
   color: var(--text-faint);
-  font: 13px var(--sans);
+  font: var(--fs-md) var(--sans);
 }
 
 /* 命令补全浮层：贴在光标下方（放不下时翻到上方），不抢终端焦点。 */
@@ -197,9 +197,9 @@ body.terminal-row-resizing .terminal-panel { transition: none; }
   color: var(--text);
   background: var(--bg-elevated);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--r-sm);
   box-shadow: var(--shadow-lg);
-  font: 12.5px/1.4 var(--sans);
+  font: var(--fs-md)/1.4 var(--sans);
   user-select: none;
 }
 .terminal-suggest[hidden] { display: none; }
@@ -216,7 +216,7 @@ body.terminal-row-resizing .terminal-panel { transition: none; }
   height: 24px;
   padding: 0 8px;
   white-space: nowrap;
-  border-radius: 5px;
+  border-radius: var(--r-xs);
   cursor: default;
 }
 .terminal-suggest-item:hover { background: var(--bg-hover); }
@@ -241,7 +241,7 @@ body.terminal-row-resizing .terminal-panel { transition: none; }
 .terminal-suggest-label,
 .terminal-suggest-aliases {
   flex: 0 0 auto;
-  font: 12.5px var(--mono);
+  font: var(--fs-md) var(--mono);
 }
 /* 空间不够时先压缩说明，说明压没了才给很长的历史命令加省略号。 */
 .terminal-suggest-label {
@@ -249,6 +249,11 @@ body.terminal-row-resizing .terminal-panel { transition: none; }
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.terminal-suggest-match {
+  color: var(--accent);
+  background: transparent;
+  font-weight: 600;
 }
 .terminal-suggest-aliases { color: var(--text-faint); }
 .terminal-suggest-desc {
@@ -267,6 +272,50 @@ body.terminal-row-resizing .terminal-panel { transition: none; }
   border-top: 1px solid var(--border);
 }
 .terminal-suggest-detail[hidden] { display: none; }
+.terminal-suggest-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 9px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--text-faint);
+  font-size: var(--fs-xs);
+  line-height: 1.35;
+}
+.terminal-suggest-foot-meta {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--r-xs);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.terminal-suggest-foot-keys {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 7px;
+  min-width: 0;
+}
+.terminal-suggest-keyhint {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
+}
+.terminal-suggest-keyhint kbd {
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-dim);
+  font: var(--fs-xs)/1.35 var(--mono);
+}
 .terminal-suggest-item.busy .terminal-suggest-icon { animation: terminal-suggest-pulse 1s ease-in-out infinite; }
 .terminal-suggest-item.failed .terminal-suggest-desc { color: var(--red); }
 @keyframes terminal-suggest-pulse { 50% { opacity: 0.35; } }

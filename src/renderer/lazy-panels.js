@@ -290,8 +290,8 @@ window.DbPanel = LazyPanels.create("DbPanel", [
 
 window.UsagePanel = LazyPanels.create("UsagePanel", ["styles-usage.css", "usage-panel.js"], "用量看板");
 window.SshWorkspace = LazyPanels.create("SshWorkspace", ["styles-ssh.css", "styles-ssh-workspace.css", "styles-ssh-monitor.css", "terminal-unicode.js", "terminal-xterm.js", "terminal-clipboard.js", "ssh-monitor.js", "ssh-suggest.js", "ssh-workspace.js"], "SSH 工作区");
-window.TerminalWorkspace = LazyPanels.create("TerminalWorkspace", ["styles-file-preview.css", "styles-terminal-workspace.css", "styles-terminal-swarm.css", "terminal-unicode.js", "terminal-xterm.js", "terminal-clipboard.js", "terminal-blocks.js", "terminal-file-preview.js", "terminal-swarm.js", "terminal-workspace.js"], "终端模式");
-window.EditorPanel = LazyPanels.create("EditorPanel", ["styles-file-preview.css", "styles-editor.css", "editor-panel.js"], "编辑器");
+window.TerminalWorkspace = LazyPanels.create("TerminalWorkspace", ["styles-file-preview.css", "styles-terminal.css", "styles-terminal-workspace.css", "styles-terminal-swarm.css", "terminal-unicode.js", "terminal-xterm.js", "terminal-clipboard.js", "terminal-prompt.js", "terminal-suggest.js", "terminal-blocks.js", "editor-document.js", "terminal-file-preview.js", "terminal-swarm.js", "terminal-workspace.js"], "终端模式");
+window.EditorPanel = LazyPanels.create("EditorPanel", ["styles-file-preview.css", "styles-editor.css", "editor-document.js", "editor-panel.js"], "编辑器");
 window.ArtifactsPanel = LazyPanels.create("ArtifactsPanel", ["styles-artifact-viewer.css", "styles-artifacts.css", "artifact-viewer.js", "artifacts-panel.js"], "Artifacts");
 window.openProviderManager = LazyPanels.createAction("openProviderManager", "provider-manager.js", "供应商管理");
 window.openExtensionManager = LazyPanels.createAction("openExtensionManager", "extension-manager.js", "扩展管理");
@@ -314,7 +314,7 @@ const GENUI_PATHS = [
   "genui-sandbox.js",
   "genui.js",
 ];
-const FILE_PREVIEW_PATHS = ["styles-file-preview.css", "file-preview-dock.js"];
+const FILE_PREVIEW_PATHS = ["styles-file-preview.css", "editor-document.js", "file-preview-dock.js"];
 const SUBAGENT_PATHS = ["styles-subagent.css", "subagent-panel.js"];
 const ARTIFACT_VIEWER_PATHS = ["styles-artifact-viewer.css", "artifact-viewer.js"];
 

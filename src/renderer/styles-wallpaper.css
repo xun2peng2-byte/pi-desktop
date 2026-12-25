@@ -26,12 +26,12 @@ html[data-has-background="true"] body::after {
   background: rgb(var(--wallpaper-overlay-rgb) / var(--wallpaper-overlay-opacity));
 }
 body > #app { position: relative; z-index: 1; }
-body > .modal-overlay { z-index: 100; }
-body > #appearance-overlay { z-index: 130; }
-body > #app-modal-overlay { z-index: 140; }
-body > .drop-overlay { z-index: 250; }
-body > #toasts { z-index: 200; }
-body > #boot-screen { z-index: 300; }
+body > .modal-overlay { z-index: var(--z-modal); }
+body > #appearance-overlay { z-index: var(--z-modal-nested); }
+body > #app-modal-overlay { z-index: var(--z-confirm); }
+body > .drop-overlay { z-index: var(--z-drop); }
+body > #toasts { z-index: var(--z-toast); }
+body > #boot-screen { z-index: var(--z-boot); }
 
 html[data-has-background="true"] #topbar {
   background: color-mix(in srgb, var(--bg-panel) var(--wallpaper-surface-opacity), transparent);
@@ -217,7 +217,7 @@ html[data-immersive="true"] .chat-empty {
   background: transparent;
   color: var(--text-dim);
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--fs-md);
   text-align: left;
   cursor: pointer;
 }

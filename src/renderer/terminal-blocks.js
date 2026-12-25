@@ -1596,7 +1596,7 @@
           this.activeBlock = this.blocks[this.blocks.length - 1];
         } else {
           this.activeBlock = this._createBlock({
-            command: this.phase === "boot" ? `${this.shell || "Terminal"} 会话已就绪` : "(终端输出)",
+            command: this.phase === "boot" ? `${this.shell || "终端"} 会话已就绪` : "(终端输出)",
             status: this.phase === "boot" ? "success" : "running",
             isBanner: this.phase === "boot",
           });
