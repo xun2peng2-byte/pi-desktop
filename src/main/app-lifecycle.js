@@ -2,6 +2,7 @@
 
 const { errorText } = require("./error-text");
 const { mapConcurrent } = require("./session-files");
+const { piPackageRoot } = require("./pi-path");
 
 function createStartupState() {
   return {
@@ -84,11 +85,13 @@ async function initializeStartup(rawOptions) {
       }
       const startupCli = resolvePiCli();
       if (startupCli) {
-        reportPatchFailures(applyPiRuntimePatches(path.dirname(path.dirname(startupCli))), (message) => {
+        // 既支持 dist/cli.js，也支持包声明的 dist/bundle/cli.js。
+        const piRoot = piPackageRoot(startupCli) || path.dirname(path.dirname(startupCli));
+        reportPatchFailures(applyPiRuntimePatches(piRoot), (message) => {
           smokeLog(message);
           startup.startupWarnings.push(`Pi 运行时补丁未生效：${message}；相关增强本次未启用，通常是 Pi 版本更新导致，请更新 PI Desktop。`);
         });
-        if (typeof prepareMcpAuth === "function") prepareMcpAuth(path.dirname(path.dirname(startupCli)));
+        if (typeof prepareMcpAuth === "function") prepareMcpAuth(piRoot);
         removeMessagelessSessions(options)
           .catch((error) => smokeLog(`empty-session cleanup failed: ${error && error.message}`));
       }
@@ -104,7 +107,10 @@ async function initializeStartup(rawOptions) {
   })();
   startup.startupRecoveryReady = startup.agentBridgesReady
     .then(() => channelManager.resumeInterruptedSessions(pendingRestartRecovery))
-    .catch((error) => ({ restored: [], failed: [{ reason: error.message }] }))
+    .catch((error) => ({
+      restored: [],
+      failed: pendingRestartRecovery.map(({ file, cwd }) => ({ file, cwd, error: errorText(error) })),
+    }))
     .then((result) => {
       startup.startupRecoveryResult = { ...result, pending: false };
       // app:init 已不再等待恢复：完成后用事件把结果补给渲染层。

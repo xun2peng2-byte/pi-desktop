@@ -352,7 +352,8 @@ function createCompaction(event: SessionBeforeCompactEvent, model: JsonObject, r
     summary: model.api === RESPONSES_API ? RESPONSES_COMPACTION_SUMMARY : REMOTE_COMPACTION_SUMMARY,
     firstKeptEntryId: event.preparation.firstKeptEntryId,
     tokensBefore: event.preparation.tokensBefore,
-    usage: repriceUsage({ ...toUsage(result.usage), serviceTier: resolveServiceTier(result.serviceTier, requestTier || "default") }, model.cost, Date.now(), model.provider),
+    usage: repriceUsage({ ...toUsage(result.usage), serviceTier: resolveServiceTier(result.serviceTier, requestTier || "default"),
+      tierSource: result.serviceTier ? "response" : "settings" }, model.cost, Date.now(), model.provider, model.id),
     details,
   };
 }
@@ -393,7 +394,8 @@ export function streamCodexSubscription(...[model, context, options]: Parameters
       if (event.type === "done" || event.type === "error") {
         const message = event.type === "done" ? event.message : event.error;
         message.usage = { ...message.usage, ...repriceUsage({ ...message.usage,
-          serviceTier: resolveServiceTier(responseTier, requestTier) }, model.cost, message.timestamp, CODEX_PROVIDER) };
+          serviceTier: resolveServiceTier(responseTier, requestTier),
+          tierSource: responseTier ? "response" : "settings" }, model.cost, message.timestamp, CODEX_PROVIDER, model.id) };
       }
       output.push(event);
     }

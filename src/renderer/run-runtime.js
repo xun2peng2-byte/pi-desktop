@@ -380,10 +380,17 @@ function queueState() {
   return queueStateForFile(state.activeFile);
 }
 
+// 尚在本地识图的插话也需要能被「停止」取回，但不会收到后端的送达事件。
+const preparingSteers = new WeakSet();
+
+function submittedSteerCount(qs) {
+  return qs.steering.reduce((count, item) => count + (preparingSteers.has(item) ? 0 : 1), 0);
+}
+
 function pruneEmptySendQueues() {
   const activeKey = state.activeFile || "__pending__";
   for (const [key, queue] of state.sendQueues) {
-    if (key !== activeKey && !queue.items.length && !queue.steering.length) state.sendQueues.delete(key);
+    if (key !== activeKey && !queue.items.length && !queue.steering.length && !queue.sending && !queue.steeringAll) state.sendQueues.delete(key);
   }
 }
 
@@ -422,6 +429,7 @@ function queueItemChip(item, qs) {
   let primary;
   if (steerAvailable()) primary = `<button class="queue-act jump" data-act="steer" data-tip="不中断当前回复，在当前步骤结束后插入这条消息">插话</button>`;
   else if (state.isStreaming) primary = `<button class="queue-act jump" data-act="jump" data-tip="立即终止当前回复并发送此消息">插队</button>`;
+  else if (qs.sending) primary = '<button class="queue-act jump" data-act="jump" disabled data-tip="正在提交上一条消息">等待中</button>';
   else primary = `<button class="queue-act jump" data-act="jump" data-tip="立即发送">发送</button>`;
   const editable = queueItemEditable(item);
   return `<div class="queue-chip local" data-qid="${item.id}">` +
@@ -443,7 +451,7 @@ function renderQueueChips() {
     chips.push(
       `<div class="queue-chip steering"><span class="tag">插话</span>` +
       `<span class="queue-text" data-tip="${escapeHtml(label)}">${escapeHtml(label)}</span>` +
-      `<span class="queue-note">当前步骤结束后送达</span></div>`
+      `<span class="queue-note">${preparingSteers.has(item) ? "正在识别图片…" : "当前步骤结束后送达"}</span></div>`
     );
   }
   const items = qs.items;
@@ -461,7 +469,7 @@ function renderQueueChips() {
     for (const item of items) chips.push(queueItemChip(item, qs));
   }
   // pi 原生队列里不是本应用插话的消息（扩展等 steer/followUp 进去的）：只读展示
-  for (const text of state.queue.steering.slice(qs.steering.length)) {
+  for (const text of state.queue.steering.slice(submittedSteerCount(qs))) {
     chips.push(
       `<div class="queue-chip"><span class="tag">插话</span><span class="queue-text">${escapeHtml(text)}</span></div>`
     );
@@ -490,7 +498,6 @@ function autosizeQueueEditor(editor) {
   editor.style.height = Math.min(editor.scrollHeight, 160) + "px";
 }
 
-/** 发送一个队列项；被拒时放回队首（不丢消息与附件） */
 /** 思考档位「自动」：按消息复杂度决定。短消息/无代码特征 → off，
  *  中等 → low，长消息或含代码/报错/修复意图 → high。启发式即可，
  *  目标是避免 trivial 提示词上浪费 thinking token（30–300/次）。 */
@@ -531,8 +538,8 @@ function visionDescribeStream(message, images, file, block) {
             labelEl.className = "vision-pending-text";
             pendingEl.replaceChildren(spinner, labelEl);
           }
-          labelEl.textContent = `正在用 opencode/MiMo-V2.5 识别图片：${block.visionText.slice(-200)}…`;
-        } else {
+          labelEl.textContent = `正在识别图片：${block.visionText.slice(-200)}…`;
+        } else if (block.el?.isConnected) {
           rerenderUserBlock(block);
         }
       },
@@ -564,7 +571,45 @@ function restorePendingVisionBlocks() {
   }
 }
 
-async function sendQueueItem(item) {
+// IPC 拒绝和后端显式拒绝都走同一条回退路径，保留原始消息、附件和请求 ID。
+async function sendMessageCommand(cmd) {
+  try { return await api.command(cmd); }
+  catch (error) { return { success: false, error: errorText(error) }; }
+}
+
+function removePendingUserBlock(block) {
+  if (!block) return;
+  const pending = block.__local ? state.pendingVisionBlocks : state.pendingUserBlocks;
+  const pendingIndex = pending?.indexOf(block) ?? -1;
+  if (pendingIndex < 0) return; // message_start 已接管
+  pending.splice(pendingIndex, 1);
+  const index = state.blocks.indexOf(block);
+  if (index < 0) return;
+  state.blocks.splice(index, 1);
+  block.el?.remove();
+  if (!state.blocks.length) renderEmptyState();
+  syncTurnNavigation();
+}
+
+async function sendQueueItem(item, { reveal = true } = {}) {
+  const qs = queueState();
+  // 识图与首条 prompt 回执可能先于 agent_start 等待很久，按会话串行，
+  // 此时继续输入、切换会话均不需要等待前一条 RPC。
+  if (qs.sending) {
+    qs.items.push(item);
+    renderQueueChips();
+    return true;
+  }
+  qs.sending = true;
+  try {
+    return await dispatchQueueItem(item, reveal);
+  } finally {
+    qs.sending = false;
+    if (qs.items.length && qs === queueState()) renderQueueChips();
+  }
+}
+
+async function dispatchQueueItem(item, reveal) {
   const sendFile = state.activeFile;
   const clientMessageId = item.clientMessageId || (typeof nextClientMessageId === "function" ? nextClientMessageId() : `cm_${Date.now()}_${++queueSeq}`);
   item.clientMessageId = clientMessageId;
@@ -590,31 +635,28 @@ async function sendQueueItem(item) {
       __local: true,
       __file: sendFile, // 切换会话后按此归属恢复本地块
     };
-    appendBlock(pendingVisionBlock);
+    appendBlock(pendingVisionBlock, { reveal });
     if (window.__piChatPerf) window.__piChatPerf.markUiFeedback();
     state.pendingVisionBlocks = state.pendingVisionBlocks || [];
     state.pendingVisionBlocks.push(pendingVisionBlock);
     const described = await visionDescribeStream(message, images, sendFile, pendingVisionBlock);
-    const stillPending = state.pendingVisionBlocks.includes(pendingVisionBlock); // message_start 已接管则不再改本地块
-    if (stillPending) {
-      if (described && described.ok && described.description) {
-        message = `${message}\n\n[图片内容（opencode/${described.modelId || "MiMo-V2.5"} 识别）]\n${described.description}`;
-        images = undefined;
-      } else {
-        toast(`图片识别失败（${(described && described.error) || "未知错误"}），图片将按原样发送`, "warning", 5000);
-      }
-      pendingVisionBlock.visionPending = false;
-      pendingVisionBlock.text = message;
-      pendingVisionBlock.images = images ? images.map((img) => ({ mimeType: img.mimeType, data: img.data })) : [];
-      rerenderUserBlock(pendingVisionBlock);
-    }
+    if (!state.pendingVisionBlocks.includes(pendingVisionBlock)) return false;
     // 识图期间切走了会话：消息放回原会话的队列，不把问题发进别的会话；切回后自动续发
     if (state.activeFile !== sendFile) {
+      removePendingUserBlock(pendingVisionBlock);
       queueStateForFile(sendFile).items.unshift(item);
-      renderQueueChips();
       toast("会话已切换，消息仍保留在队列中", "warning", 3000);
       return false;
     }
+    if (described?.ok && described.description) {
+      message = appendVisionDescription(message, described);
+      images = undefined;
+    } else {
+      toast(`图片识别失败（${described?.error || "未知错误"}），图片将按原样发送`, "warning", 5000);
+    }
+    pendingVisionBlock.visionPending = false;
+    pendingVisionBlock.rawText = message.trim();
+    rerenderUserBlock(pendingVisionBlock);
   } else if (!isSlash && sendFile === state.activeFile) {
     // 乐观展示用户消息：发送瞬间即在聊天流中可见，不等待 RPC 回环；后续由 message_start(user) 原位接管不重复。
     const parsed = parseUserMessage(String(message || "").trim());
@@ -634,7 +676,7 @@ async function sendQueueItem(item) {
     };
     closeCurrentActivityGroup();
     collapseDeferredTurnProcesses();
-    appendBlock(optimisticUserBlock);
+    appendBlock(optimisticUserBlock, { reveal });
     state.pendingUserBlocks = state.pendingUserBlocks || [];
     state.pendingUserBlocks.push(optimisticUserBlock);
     setRequestStatus("sending", { clientMessageId, runId: null, error: null });
@@ -645,7 +687,7 @@ async function sendQueueItem(item) {
   // 思考档位「自动」：本次请求前按消息复杂度临时决定（auto 是 pi-desktop 本地档位，
   // pi 侧只认具体级别，故发送前把计算出的级别同步过去）。
   if (state.autoThinking && state.session && state.session.model && state.session.model.reasoning) {
-    await api.command({
+    await sendMessageCommand({
       type: "set_thinking_level",
       level: autoThinkingLevel(message),
       __sessionFile: sendFile,
@@ -653,49 +695,35 @@ async function sendQueueItem(item) {
   }
   const cmd = { type: "prompt", message, __sessionFile: sendFile, __clientMessageId: clientMessageId };
   if (images && images.length) cmd.images = images;
-  const res = await api.command(cmd);
+  const res = await sendMessageCommand(cmd);
   if (!res || res.success === false) {
-    if (pendingVisionBlock) {
-      // 未进入历史：移除本地预渲染块，消息放回队首等待重发
-      state.pendingVisionBlocks = (state.pendingVisionBlocks || []).filter((b) => b !== pendingVisionBlock);
-      const index = state.blocks.indexOf(pendingVisionBlock);
-      if (index >= 0) {
-        state.blocks.splice(index, 1);
-        if (pendingVisionBlock.el) pendingVisionBlock.el.remove();
-      }
-    }
-    if (optimisticUserBlock) {
-      state.pendingUserBlocks = (state.pendingUserBlocks || []).filter((b) => b !== optimisticUserBlock);
-      const index = state.blocks.indexOf(optimisticUserBlock);
-      if (index >= 0) {
-        state.blocks.splice(index, 1);
-        if (optimisticUserBlock.el) optimisticUserBlock.el.remove();
-      }
-    }
+    if (optimisticUserBlock?.status === "completed" || pendingVisionBlock?.status === "completed") return true;
+    removePendingUserBlock(pendingVisionBlock || optimisticUserBlock);
     if (sendFile === state.activeFile && !state.isStreaming) {
       setRunPhase(null);
       setRequestStatus("error", { error: (res && res.error) || "消息发送失败" });
       if (typeof announceChatStatus === "function") announceChatStatus(`发送失败：${(res && res.error) || "请重试"}`);
     }
-    queueStateForFile(sendFile).items.unshift(item);
-    renderQueueChips();
+    const qs = queueStateForFile(sendFile);
+    qs.items.unshift(item);
+    qs.paused = true;
+    if (sendFile === state.activeFile) renderQueueChips();
     if (!res || (!res.cancelled && !res.stale)) {
       toast((res && res.error) || "消息被拒绝", "error");
     }
     return false;
   }
   if (res.deduplicated || res.data?.disposition === "deduplicated") {
-    if (optimisticUserBlock) {
-      state.pendingUserBlocks = (state.pendingUserBlocks || []).filter((b) => b !== optimisticUserBlock);
-      const index = state.blocks.indexOf(optimisticUserBlock);
-      if (index >= 0) {
-        state.blocks.splice(index, 1);
-        if (optimisticUserBlock.el) optimisticUserBlock.el.remove();
-      }
+    removePendingUserBlock(pendingVisionBlock || optimisticUserBlock);
+    if (sendFile === state.activeFile && !state.isStreaming && state.request?.clientMessageId === clientMessageId) {
+      setRunPhase(null);
+      setRequestStatus("idle");
     }
+    setTimeout(() => maybeDrainQueue(sendFile), 0);
     return true;
   }
   if (res.data?.disposition === "handled") {
+    removePendingUserBlock(pendingVisionBlock);
     if (optimisticUserBlock) {
       optimisticUserBlock.__optimistic = false;
       optimisticUserBlock.status = "completed";
@@ -706,7 +734,7 @@ async function sendQueueItem(item) {
       setRequestStatus("completed");
       finalizeRunStats({});
     }
-    setTimeout(() => maybeDrainQueue(), 0);
+    setTimeout(() => maybeDrainQueue(sendFile), 0);
     return true;
   }
   if (res.data?.disposition === "queued") {
@@ -714,8 +742,9 @@ async function sendQueueItem(item) {
     return true;
   }
   // 发送成功：当前会话立即置顶可见（新会话此时文件尚未落盘，先放占位条目）
-  state.activeMsgCount++; // 不等 message_start 回传，避免「发完立刻切走」被误判为空会话
   if (typeof ensureSessionAutoPinned === "function") ensureSessionAutoPinned(sendFile, { persist: false });
+  if (sendFile !== state.activeFile) return true;
+  state.activeMsgCount++; // 不等 message_start 回传，避免「发完立刻切走」被误判为空会话
   const referenceTitle = (item.atts || [])
     .filter((attachment) => ["context-reference", "database"].includes(attachment.kind))
     .map((attachment) => `@${attachment.name || "引用"}`)
@@ -723,18 +752,18 @@ async function sendQueueItem(item) {
   upsertCurrentSessionEntry((item.rawText || referenceTitle).split("\n")[0].slice(0, 120) || null);
   refreshSessionsDebounced(); // 会话文件落盘后尽快与磁盘扫描对齐（如扩展命令被即时处理），稍候自动续发队列下一条；
   // 正常触发运行时 isStreaming=true，此检查为空操作
-  setTimeout(() => maybeDrainQueue(), 800);
+  setTimeout(() => maybeDrainQueue(sendFile), 800);
   return true;
 }
 
 /** 空闲且队列未暂停时，发出队首消息 */
-async function maybeDrainQueue() {
+async function maybeDrainQueue(file = state.activeFile) {
+  if (file !== state.activeFile) return;
   const qs = queueState();
-  if (state.isStreaming || qs.paused || !qs.items.length) return;
+  if (state.isStreaming || qs.paused || qs.sending || !qs.items.length) return;
   const item = qs.items.shift();
   renderQueueChips();
-  // await：识图回退是长耗时操作，串行发送避免多条消息并发识图、事件乱序
-  await sendQueueItem(item);
+  await sendQueueItem(item, { reveal: false });
 }
 
 /** 一轮结束后的队列调度：插队待发 > 用户主动中断（暂停） > 自动发下一条 */
@@ -762,6 +791,7 @@ async function handleQueueOnSettle(wasAborted, sf) {
 /** 插队：立即终止当前回复并插入发送（空闲时直接发送） */
 function jumpQueuedItem(qid) {
   const qs = queueState();
+  if (qs.sending && !state.isStreaming) return;
   const idx = qs.items.findIndex((x) => x.id === qid);
   if (idx < 0) return;
   const [item] = qs.items.splice(idx, 1);
@@ -790,14 +820,19 @@ function jumpQueuedItem(qid) {
 
 /** 取回：从队列移除，文本与附件放回输入区 */
 function recallQueuedItem(qid) {
+  if (els.input.readOnly) return;
   const qs = queueState();
   const idx = qs.items.findIndex((x) => x.id === qid);
   if (idx < 0) return;
   const [item] = qs.items.splice(idx, 1);
   renderQueueChips();
   if (item.rawText) {
-    if (item.rawHtml && typeof els.input.setRichHtml === "function") els.input.setRichHtml(item.rawHtml);
-    else els.input.value = item.rawText;
+    const draft = els.input.value;
+    if (typeof els.input.setRichHtml === "function" && (item.rawHtml || draft)) {
+      const recalled = item.rawHtml || escapeHtml(item.rawText);
+      els.input.setRichHtml(draft ? `${recalled}<br><br>${els.input.getRichHtml()}` : recalled);
+    } else els.input.value = draft ? `${item.rawText}\n\n${draft}` : item.rawText;
+    historyNav = null;
     autogrow();
   }
   if (item.atts && item.atts.length) {
@@ -811,21 +846,32 @@ function recallQueuedItem(qid) {
 
 // --- 插话（steer） -----------------------------------------------------------
 
+function appendVisionDescription(message, described) {
+  const model = [described.providerId, described.modelId].filter(Boolean).join("/");
+  return `${message}\n\n[图片内容${model ? `（${model} 识别）` : ""}]\n${described.description}`;
+}
+
 /** 插话发送：不中断当前回复，pi 在当前工具调用结束、下一次模型请求前送达。 */
-async function steerQueueItem(item) {
+async function steerQueueItem(source) {
+  // 退回后可能立即重试。每次发送独立登记，上一轮的回执只能移除自己的记录。
+  const item = { ...source };
   const file = state.activeFile;
   const qs = queueStateForFile(file);
   let message = item.message;
   let images = item.images;
   // 会话模型不识图：先识别成文字再插话（与排队发送的识图回退一致，只是不预渲染本地块）
   if (images && images.length && !currentModelSupportsImages()) {
+    preparingSteers.add(item);
     qs.steering.push(item);
     renderQueueChips();
     const described = await visionDescribeStream(message, images, file, null);
+    preparingSteers.delete(item);
     const steeringIdx = qs.steering.indexOf(item);
-    if (steeringIdx >= 0) qs.steering.splice(steeringIdx, 1);
+    // 停止或本轮结束时已经退回队列，迟到的识图结果不能再次提交。
+    if (steeringIdx < 0) return false;
+    qs.steering.splice(steeringIdx, 1);
     if (described && described.ok && described.description) {
-      message = `${message}\n\n[图片内容（opencode/${described.modelId || "MiMo-V2.5"} 识别）]\n${described.description}`;
+      message = appendVisionDescription(message, described);
       images = undefined;
     } else {
       toast(`图片识别失败（${(described && described.error) || "未知错误"}），图片将按原样发送`, "warning", 5000);
@@ -833,8 +879,10 @@ async function steerQueueItem(item) {
     // 识别期间本轮已结束：改为普通发送，避免插话进空闲会话后无人处理
     if (!state.isStreaming || state.activeFile !== file) {
       qs.items.unshift({ ...item, message, images });
-      renderQueueChips();
-      if (state.activeFile === file) maybeDrainQueue();
+      if (state.activeFile === file) {
+        renderQueueChips();
+        maybeDrainQueue(file);
+      }
       return false;
     }
   }
@@ -843,12 +891,13 @@ async function steerQueueItem(item) {
   renderQueueChips();
   const cmd = { type: "steer", message, __sessionFile: file };
   if (images && images.length) cmd.images = images;
-  const res = await api.command(cmd);
+  const res = await sendMessageCommand(cmd);
   const index = qs.steering.indexOf(item);
   if (!res || res.success === false) {
-    if (index >= 0) qs.steering.splice(index, 1);
+    if (index < 0) return false;
+    qs.steering.splice(index, 1);
     qs.items.unshift(item);
-    renderQueueChips();
+    if (state.activeFile === file) renderQueueChips();
     if (!res || (!res.cancelled && !res.stale)) toast(`插话发送失败：${(res && res.error) || "未知错误"}，消息已放回队列`, "error");
     if (state.activeFile === file && !state.isStreaming) maybeDrainQueue();
     return false;
@@ -856,7 +905,7 @@ async function steerQueueItem(item) {
   // 输入处理器（扩展）直接消费了这条插话：不会再出现在本轮里
   if (res.data?.disposition === "handled" && index >= 0) {
     qs.steering.splice(index, 1);
-    renderQueueChips();
+    if (state.activeFile === file) renderQueueChips();
   } else if (res.data?.disposition !== "handled" && typeof ensureSessionAutoPinned === "function") {
     ensureSessionAutoPinned(file, { persist: false });
   }
@@ -880,13 +929,27 @@ function steerQueuedItem(qid) {
 /** 把排队消息按先后全部插话发送（DSH：空输入框 Ctrl+Enter） */
 function steerAllQueued() {
   if (!steerAvailable()) return false;
+  const file = state.activeFile;
+  const session = state.session;
   const qs = queueState();
-  if (!qs.items.length) return false;
-  const items = qs.items.splice(0);
+  if (!qs.items.length || qs.steeringAll) return false;
+  const items = qs.items.slice();
+  qs.steeringAll = true;
   qs.paused = false;
-  renderQueueChips();
   (async () => {
-    for (const item of items) await steerQueueItem(item);
+    try {
+      // 逐条出队，等待期间未发出的内容仍归原会话，允许用户取回或取消。
+      for (const item of items) {
+        if (state.activeFile !== file || state.session !== session || !steerAvailable() || qs.paused) break;
+        const index = qs.items.indexOf(item);
+        if (index < 0) continue;
+        qs.items.splice(index, 1);
+        if (!await steerQueueItem(item)) break;
+      }
+    } finally {
+      qs.steeringAll = false;
+      if (file === state.activeFile) renderQueueChips();
+    }
   })();
   return true;
 }
@@ -956,7 +1019,7 @@ async function abortCurrentRun() {
   if (typeof announceChatStatus === "function") announceChatStatus("已停止生成，可继续提问");
 
   const qs = queueStateForFile(file);
-  if (qs.items.length) {
+  if (qs.items.length || qs.steering.length) {
     qs.paused = true;
     renderQueueChips();
   }
@@ -964,7 +1027,7 @@ async function abortCurrentRun() {
     const cleared = await api.command({ type: "clear_queue", __sessionFile: file }).catch(() => null);
     const data = cleared && cleared.success !== false ? cleared.data || {} : {};
     const steering = Array.isArray(data.steering) ? data.steering : [];
-    const extra = steering.slice(qs.steering.length).concat(Array.isArray(data.followUp) ? data.followUp : []);
+    const extra = steering.slice(submittedSteerCount(qs)).concat(Array.isArray(data.followUp) ? data.followUp : []);
     const restored = restoreSteeringToQueue(file, extra);
     if (restored) toast(`已停止，${restored} 条未送达的插话已放回队列`, "info", 3200);
   }
@@ -976,7 +1039,9 @@ function noteSteerEvent(file, event) {
   const qs = state.sendQueues && state.sendQueues.get(file || "__pending__");
   if (!qs || !qs.steering.length) return;
   if (event.type === "message_start" && event.message && event.message.role === "user") {
-    qs.steering.shift();
+    const index = qs.steering.findIndex(item => !preparingSteers.has(item));
+    if (index < 0) return;
+    qs.steering.splice(index, 1);
     if (file === state.activeFile) renderQueueChips();
   } else if (event.type === "agent_settled") {
     // pi 不会再自动继续：残留的插话从 pi 队列清掉并退回本地队列，下一条照常排队发出

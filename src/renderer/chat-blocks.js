@@ -390,7 +390,7 @@ function buildBlockEl(block) {
       const userCopy = block.text ? `<div class="user-copy md">${Markdown.renderCached(block.text)}</div>` : "";
       const visionText = block.visionText ? `：${escapeHtml(block.visionText.slice(-200))}` : "";
       const visionPending = block.visionPending
-        ? `<div class="vision-pending"><span class="spinner"></span>正在用 opencode/MiMo-V2.5 识别图片${visionText}…</div>`
+        ? `<div class="vision-pending"><span class="spinner"></span>正在识别图片${visionText}…</div>`
         : "";
       // 本地预渲染的过渡块（识图回退 / 乐观发送中）不提供编辑/撤回：尚未落盘为历史条目
       const actions = block.__local || block.__optimistic
@@ -561,8 +561,21 @@ const COMPLETION_REVIEW_PATTERN = /^\s*\[\s*completion review\s*\/\s*completion-
 const COMPLETION_REVIEW_ICON =
   '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>';
 
-/** 给新渲染的引用块补上「复制引用」按钮（已有按钮的跳过）。 */
-function decorateMarkdown(el) {
+/** 只给聊天正文加操作按钮，导出、编辑器和文件预览不受影响。 */
+function decorateMarkdown(el, streaming) {
+  if (!streaming) {
+    el.querySelectorAll("pre.code-block:not(.code-block-file) .code-actions").forEach((actions) => {
+      if (actions.querySelector("[data-wrap-code]")) return;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.wrapCode = "";
+      button.dataset.tip = "自动换行";
+      button.setAttribute("aria-label", "自动换行");
+      button.setAttribute("aria-pressed", "false");
+      button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 11h13a3.5 3.5 0 0 1 0 7h-5m3-3-3 3 3 3M4 17h3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+      actions.insertBefore(button, actions.querySelector("[data-copy]"));
+    });
+  }
   el.querySelectorAll("blockquote").forEach((quote) => {
     if (quote.querySelector(":scope > .quote-copy")) return;
     const button = document.createElement("button");
@@ -833,7 +846,7 @@ function renderAssistantBody(bodyEl, block) {
     if (changed || rec.renderedStreaming !== streaming || sourcesChanged) {
       rec.empty = !text.trim();
       const decorateWithSources = (container) => {
-        decorateMarkdown(container);
+        decorateMarkdown(container, streaming);
         if (window.PiChatSources && effectiveSources.length) {
           PiChatSources.decorateCitations(container, effectiveSources);
         }

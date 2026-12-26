@@ -635,6 +635,15 @@ els.chat.addEventListener("click", (e) => {
     });
     return;
   }
+  const wrapBtn = e.target.closest("[data-wrap-code]");
+  if (wrapBtn) {
+    const pre = wrapBtn.closest("pre");
+    const wrapped = pre.classList.toggle("code-wrapped");
+    wrapBtn.setAttribute("aria-pressed", String(wrapped));
+    PiTooltip.setText(wrapBtn, wrapped ? "取消自动换行" : "自动换行");
+    if (stickToBottom) scrollToBottom();
+    return;
+  }
   const runBtn = e.target.closest("[data-run-code]");
   if (runBtn) {
     runCodeBlock(runBtn);

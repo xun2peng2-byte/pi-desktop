@@ -50,7 +50,7 @@ body.col-resizing-inspector * { cursor: col-resize !important; }
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 8px 7px 13px;
+  padding: 7px calc(8px + var(--window-controls-w)) 7px 13px;
   border-bottom: 1px solid var(--border);
 }
 .session-inspector-title { min-width: 0; overflow: hidden; color: var(--text); font-size: var(--fs-md); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }

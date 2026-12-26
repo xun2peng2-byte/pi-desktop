@@ -155,7 +155,8 @@ function disableFetchProxy() {
 }
 
 function quoteNodeArg(value) {
-  return /[\s"]/.test(value) ? `"${value.replace(/"/g, '\\"')}"` : value;
+  // NODE_OPTIONS 在双引号内会把反斜杠当作转义符，Windows 路径的分隔符也要转义。
+  return /[\s"]/.test(value) ? `"${value.replace(/["\\]/g, "\\$&")}"` : value;
 }
 
 function applyProcessProxy(url, options = {}) {
@@ -167,10 +168,10 @@ function applyProcessProxy(url, options = {}) {
   }
   Object.assign(process.env, proxyEnvForUrl(url));
   process.env.PI_DESKTOP_APPLY_PROXY_ON_LOAD = "1";
-  const preloadPath = options.preloadPath || __filename;
-  const flag = `--require ${quoteNodeArg(preloadPath)}`;
+  const preloadArg = quoteNodeArg(options.preloadPath || __filename);
+  const flag = `--require ${preloadArg}`;
   const current = process.env.NODE_OPTIONS || "";
-  if (!current.includes(preloadPath)) process.env.NODE_OPTIONS = current ? `${current} ${flag}` : flag;
+  if (!current.includes(preloadArg)) process.env.NODE_OPTIONS = current ? `${current} ${flag}` : flag;
   enableFetchProxy();
   return url;
 }

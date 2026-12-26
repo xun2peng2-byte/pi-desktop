@@ -39,7 +39,8 @@ let cached = null;
 /** 运行页的 HTML 与 CSP；源码只在首次请求时读取。 */
 function buildRunnerPage() {
   if (cached) return cached;
-  const script = readSource("frame.js");
+  // HTML 解析器会归一化换行，CSP 和实际执行的脚本必须使用同一份文本。
+  const script = readSource("frame.js").replace(/\r\n?/g, "\n");
   if (/<\/script/i.test(script)) throw new Error("沙箱启动脚本不能包含 </script>");
   const csp = buildCsp(script);
   const html = "<!doctype html><html><head><meta charset=\"utf-8\">" +

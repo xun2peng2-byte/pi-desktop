@@ -7,17 +7,17 @@ let activeTurnBlockId = null;
 let turnNavScrollFrame = 0;
 let turnLocateTimer = null;
 
-function turnBlocks() {
-  return state.blocks.filter((block) => block.kind === "user");
-}
+// 滚动时只查找已挂载的提问，详细列表在用户打开时才创建。
+let mountedTurns = [];
+const turnEntries = new Map();
+const turnTimeFormatter = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
 
-function turnPromptSummary(block) {
+function turnPromptText(block) {
   const text = String(block.text || "").replace(/\s+/g, " ").trim();
-  if (text) return text.length > 92 ? `${text.slice(0, 92)}…` : text;
-  if (block.images && block.images.length) return `[图片 ${block.images.length} 张]`;
-  if (block.contextRefs && block.contextRefs.length) return `[上下文引用 ${block.contextRefs.length} 项]`;
-  if (block.databaseRefs && block.databaseRefs.length) return `[数据库引用 ${block.databaseRefs.length} 项]`;
-  return "[空白提问]";
+  if (text) return text;
+  if (block.images?.length) return `[图片 ${block.images.length} 张]`;
+  const refs = [...(block.contextRefs || []), ...(block.databaseRefs || [])];
+  return refs.map(ref => ref.label).filter(Boolean).join("、") || "[空白提问]";
 }
 
 function turnTimeLabel(value) {
@@ -29,121 +29,151 @@ function turnTimeLabel(value) {
   const sameDay = date.getFullYear() === now.getFullYear()
     && date.getMonth() === now.getMonth()
     && date.getDate() === now.getDate();
-  const time = date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+  const time = turnTimeFormatter.format(date);
   return sameDay ? time : `${date.getMonth() + 1}/${date.getDate()} ${time}`;
 }
 
 function setTurnNavigatorOpen(open) {
-  turnNavOpen = !!open;
-  const hasTurns = turnBlocks().length > 1 || state.history.hasMore;
-  els.chatTurnNav.hidden = !turnNavOpen || !hasTurns;
-  els.chatTurnNavToggle.hidden = turnNavOpen || !hasTurns;
-  els.chatTurnNavToggle.setAttribute("aria-expanded", String(turnNavOpen && hasTurns));
-  if (turnNavOpen && hasTurns) updateActiveTurnFromScroll({ reveal: true });
+  turnNavOpen = !!open && !els.chatTurnNavToggle.hidden;
+  els.chatTurnNav.hidden = !turnNavOpen;
+  els.chatTurnNavToggle.classList.toggle("open", turnNavOpen);
+  els.chatTurnNavToggle.setAttribute("aria-expanded", String(turnNavOpen));
+  if (turnNavOpen) {
+    renderTurnList();
+    updateActiveTurnFromScroll({ reveal: true });
+    els.chatTurnQuery.focus();
+    els.chatTurnQuery.select();
+  } else {
+    els.chatTurnQuery.value = "";
+    els.chatTurnNavList.replaceChildren();
+    for (const entry of turnEntries.values()) entry.button = null;
+  }
 }
 
-/** 对话记录是当前会话的临时辅助窗口，切换会话时不得延续打开状态。 */
 function resetTurnNavigator() {
-  turnNavOpen = false;
+  setTurnNavigatorOpen(false);
   activeTurnBlockId = null;
   if (turnNavScrollFrame) cancelAnimationFrame(turnNavScrollFrame);
   turnNavScrollFrame = 0;
   clearTimeout(turnLocateTimer);
   turnLocateTimer = null;
-  els.chatTurnNav.hidden = true;
-  els.chatTurnNavToggle.setAttribute("aria-expanded", "false");
+}
+
+function markActiveTurn(entry, active) {
+  for (const el of [entry?.button, entry?.marker]) {
+    if (!el) continue;
+    el.classList.toggle("active", active);
+    if (active) el.setAttribute("aria-current", "true");
+    else el.removeAttribute("aria-current");
+  }
 }
 
 function setActiveTurn(blockId, options = {}) {
-  activeTurnBlockId = blockId || null;
-  let activeButton = null;
-  for (const button of els.chatTurnNavList.querySelectorAll(".chat-turn-nav-item")) {
-    const active = button.dataset.turnTarget === activeTurnBlockId;
-    button.classList.toggle("active", active);
-    if (active) {
-      button.setAttribute("aria-current", "true");
-      activeButton = button;
-    } else {
-      button.removeAttribute("aria-current");
-    }
+  const entry = turnEntries.get(blockId);
+  if (blockId !== activeTurnBlockId) {
+    markActiveTurn(turnEntries.get(activeTurnBlockId), false);
+    activeTurnBlockId = blockId;
+    markActiveTurn(entry, true);
+    if (entry?.marker && !els.chatTurnRail.matches(":hover")) entry.marker.scrollIntoView({ block: "nearest" });
   }
-  if (options.reveal && activeButton && turnNavOpen) activeButton.scrollIntoView({ block: "nearest" });
+  if (options.reveal && turnNavOpen) entry?.button?.scrollIntoView({ block: "nearest" });
 }
 
-function syncTurnNavigation(options = {}) {
-  const turns = turnBlocks();
-  const historyComplete = !state.history.hasMore && !state.history.partialStart;
-  const mountedFirst = turns.find((block) => block.el && block.el.isConnected) || null;
-
-  turns.forEach((block, index) => {
-    if (!block.el || !block.el.isConnected) return;
-    const isFirstConversationTurn = historyComplete && index === 0;
-    block.el.dataset.turnAnchor = block.id;
-    block.el.dataset.turnDivider = historyComplete ? `第 ${index + 1} 轮` : "新一轮";
-    block.el.classList.toggle("chat-turn-start", !isFirstConversationTurn);
-    block.el.classList.toggle("chat-turn-first", isFirstConversationTurn);
-  });
-
-  const countLabel = state.history.hasMore ? `已载入 ${turns.length} 轮` : `共 ${turns.length} 轮`;
-  els.chatTurnNavCount.textContent = countLabel;
-  els.chatTurnNavBadge.textContent = state.history.hasMore ? `${turns.length}+` : String(turns.length);
-  els.chatTurnNavList.replaceChildren();
-
+function renderTurnList() {
+  const query = els.chatTurnQuery.value.trim().toLowerCase();
   const fragment = document.createDocumentFragment();
-  turns.forEach((block, index) => {
+  let count = 0;
+  for (const [id, entry] of turnEntries) {
+    entry.button = null;
+    const { text, order, block } = entry;
+    const index = query ? text.toLowerCase().indexOf(query) : 0;
+    if (index < 0) continue;
+    // 长提问也搜全文，摘要围绕实际命中的位置截取。
+    const from = Math.max(0, index - 15);
+    const to = Math.min(text.length, from + 92);
+    const matchEnd = Math.min(index + query.length, to);
+    const snippet = (from ? "…" : "") + escapeHtml(text.slice(from, index)) +
+      (query ? `<mark>${escapeHtml(text.slice(index, matchEnd))}</mark>` : "") +
+      escapeHtml(text.slice(matchEnd, to)) + (to < text.length ? "…" : "");
     const button = document.createElement("button");
     button.type = "button";
     button.className = "chat-turn-nav-item";
-    button.dataset.turnTarget = block.id;
-    const order = historyComplete ? `第 ${index + 1} 轮` : "提问";
-    const time = turnTimeLabel(block.ts);
+    button.dataset.turnTarget = id;
     button.innerHTML =
       '<span class="chat-turn-nav-marker" aria-hidden="true"></span>' +
       '<span class="chat-turn-nav-copy">' +
-        `<span class="chat-turn-nav-meta"><span>${escapeHtml(order)}</span><time>${escapeHtml(time)}</time></span>` +
-        `<span class="chat-turn-nav-prompt">${escapeHtml(turnPromptSummary(block))}</span>` +
+        `<span class="chat-turn-nav-meta"><span>${order}</span><time>${turnTimeLabel(block.ts)}</time></span>` +
+        `<span class="chat-turn-nav-prompt">${snippet}</span>` +
       "</span>";
-    PiTooltip.setText(button, turnPromptSummary(block));
+    entry.button = button;
+    if (id === activeTurnBlockId) markActiveTurn(entry, true);
     fragment.appendChild(button);
-  });
-  els.chatTurnNavList.appendChild(fragment);
-
-  const hasTurns = turns.length > 1 || state.history.hasMore;
-  els.chatTurnNavOlder.hidden = !state.history.hasMore;
-  els.chatTurnNav.hidden = !hasTurns || !turnNavOpen;
-  els.chatTurnNavToggle.hidden = !hasTurns || turnNavOpen;
-  els.chatTurnNavToggle.setAttribute("aria-expanded", String(hasTurns && turnNavOpen));
-
-  if (!turns.length) activeTurnBlockId = null;
-  else if (!turns.some((block) => block.id === activeTurnBlockId)) {
-    activeTurnBlockId = (mountedFirst || turns[turns.length - 1]).id;
+    count++;
   }
-  setActiveTurn(activeTurnBlockId, { reveal: !!options.revealActive });
-  scheduleActiveTurnUpdate();
+  els.chatTurnNavList.replaceChildren(fragment);
+  els.chatTurnNoMatch.hidden = count > 0;
+  els.chatTurnNavCount.textContent = query ? `匹配 ${count} 轮` : `${state.history.hasMore ? "已加载" : "共"} ${count} 轮`;
+}
+
+function syncTurnNavigation(options = {}) {
+  const turns = state.blocks.filter(block => block.kind === "user");
+  const complete = !state.history.hasMore && !state.history.partialStart;
+  const hasTurns = turns.length > 1 || state.history.hasMore;
+  els.chatTurnNavToggle.hidden = !hasTurns;
+  els.chatTurnNavBadge.textContent = turns.length + (state.history.hasMore ? "+" : "");
+  els.chatTurnNavOlder.hidden = !state.history.hasMore;
+  els.chatTurnRail.hidden = turns.length < 2;
+  if (!hasTurns && turnNavOpen) setTurnNavigatorOpen(false);
+
+  mountedTurns = [];
+  turnEntries.clear();
+  const rail = document.createDocumentFragment();
+  turns.forEach((block, index) => {
+    if (block.el?.isConnected) {
+      block.el.classList.toggle("chat-turn-start", index > 0 || !complete);
+      mountedTurns.push(block);
+    }
+    const text = turnPromptText(block);
+    const order = complete ? `第 ${index + 1} 轮` : "提问";
+    const marker = document.createElement("button");
+    marker.type = "button";
+    marker.tabIndex = -1; // 键盘走可搜索的同一份提问列表，避免逐个 Tab 穿过长记录。
+    marker.dataset.turnTarget = block.id;
+    const label = order + " · " + (text.length > 92 ? text.slice(0, 92) + "…" : text);
+    marker.setAttribute("aria-label", label);
+    PiTooltip.setText(marker, label);
+    rail.appendChild(marker);
+    turnEntries.set(block.id, { block, text, order, marker });
+  });
+  els.chatTurnRail.replaceChildren(rail);
+  activeTurnBlockId = null;
+  if (turnNavOpen) renderTurnList();
+  scheduleActiveTurnUpdate(options);
 }
 
 function updateActiveTurnFromScroll(options = {}) {
-  if (!turnNavOpen) return;
-  const mounted = turnBlocks().filter((block) => block.el && block.el.isConnected);
-  if (!mounted.length) {
-    setActiveTurn(null);
-    return;
+  if (!mountedTurns.length) return;
+  // 贴底时，即使最后一轮很短，也应定位到最后一条提问。
+  let index = mountedTurns.length - 1;
+  if (chatBottomDistance() > 1) {
+    const threshold = els.chat.getBoundingClientRect().top + Math.min(150, els.chat.clientHeight * 0.28);
+    let lo = 0;
+    let hi = index;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (mountedTurns[mid].el.getBoundingClientRect().top <= threshold) lo = mid;
+      else hi = mid - 1;
+    }
+    index = lo;
   }
-  const chatTop = els.chat.getBoundingClientRect().top;
-  const threshold = chatTop + Math.min(150, els.chat.clientHeight * 0.28);
-  let active = mounted[0];
-  for (const block of mounted) {
-    if (block.el.getBoundingClientRect().top > threshold) break;
-    active = block;
-  }
-  setActiveTurn(active.id, options);
+  setActiveTurn(mountedTurns[index].id, options);
 }
 
-function scheduleActiveTurnUpdate() {
-  if (!turnNavOpen || turnNavScrollFrame) return;
+function scheduleActiveTurnUpdate(options = {}) {
+  if ((mountedTurns.length < 2 && !turnNavOpen) || turnNavScrollFrame) return;
   turnNavScrollFrame = requestAnimationFrame(() => {
     turnNavScrollFrame = 0;
-    updateActiveTurnFromScroll();
+    updateActiveTurnFromScroll({ reveal: !!options.revealActive });
   });
 }
 
@@ -151,9 +181,9 @@ function jumpToTurn(blockId) {
   const index = state.blocks.findIndex((block) => block.kind === "user" && block.id === blockId);
   if (index < 0) return false;
   const block = state.blocks[index];
-  while ((!block.el || !block.el.isConnected) && state.renderStart > index) insertEarlierBlocks();
-  if (!block.el || !block.el.isConnected) return false;
-  stickToBottom = false;
+  if (!block.el?.isConnected && state.renderStart > index) insertEarlierBlocks(index);
+  if (!block.el?.isConnected) return false;
+  releaseBottomStick();
   const chatRect = els.chat.getBoundingClientRect();
   const blockRect = block.el.getBoundingClientRect();
   els.chat.scrollTop = Math.max(0, els.chat.scrollTop + blockRect.top - chatRect.top - 12);
@@ -168,14 +198,49 @@ function jumpToTurn(blockId) {
   return true;
 }
 
-els.chatTurnNavToggle.addEventListener("click", () => setTurnNavigatorOpen(true));
-els.chatTurnNavClose.addEventListener("click", () => {
+function closeTurnNavigator() {
   setTurnNavigatorOpen(false);
-  els.chatTurnNavToggle.focus();
+  els.chatTurnNavToggle.focus({ preventScroll: true });
+}
+
+function selectTurn(event) {
+  const button = event.target.closest("button[data-turn-target]");
+  if (button && jumpToTurn(button.dataset.turnTarget) && turnNavOpen) closeTurnNavigator();
+}
+
+els.chatTurnNavToggle.addEventListener("click", () => setTurnNavigatorOpen(!turnNavOpen));
+els.chatTurnNavClose.addEventListener("click", closeTurnNavigator);
+els.chatTurnNavList.addEventListener("click", selectTurn);
+els.chatTurnRail.addEventListener("click", selectTurn);
+els.chatTurnQuery.addEventListener("input", () => {
+  renderTurnList();
+  els.chatTurnNavList.scrollTop = 0;
 });
-els.chatTurnNavList.addEventListener("click", (event) => {
-  const button = event.target.closest(".chat-turn-nav-item");
-  if (button) jumpToTurn(button.dataset.turnTarget);
+els.chatTurnNav.addEventListener("keydown", event => {
+  if (PiPlatform.isImeKey(event)) return;
+  const list = els.chatTurnNavList;
+  const search = event.target === els.chatTurnQuery;
+  if (search && event.key === "Enter") {
+    event.preventDefault();
+    list.firstElementChild?.click();
+  } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    const down = event.key === "ArrowDown";
+    const target = search ? (down ? list.firstElementChild : list.lastElementChild)
+      : (down ? event.target.nextElementSibling : event.target.previousElementSibling);
+    event.preventDefault();
+    (target || els.chatTurnQuery).focus();
+  }
+});
+document.addEventListener("pointerdown", event => {
+  if (turnNavOpen && !els.chatTurnNav.contains(event.target) && !els.chatTurnNavToggle.contains(event.target)) {
+    setTurnNavigatorOpen(false);
+  }
+});
+Shortcuts.register({
+  keys: "Ctrl+Shift+H", group: "会话与导航", desc: "查找本会话的提问",
+  when: event => !!els.chatTurnNavToggle.getClientRects().length && !Shortcuts.dialogOpen() &&
+    !Shortcuts.inTerminalWorkspace(event) && !PiPlatform.isImeKey(event),
+  run: () => setTurnNavigatorOpen(true),
 });
 els.chatTurnNavOlder.addEventListener("click", async () => {
   if (state.history.loading) return;
@@ -183,7 +248,6 @@ els.chatTurnNavOlder.addEventListener("click", async () => {
   els.chatTurnNav.setAttribute("aria-busy", "true");
   try {
     await loadEarlierHistoryPage();
-    syncTurnNavigation({ revealActive: true });
   } catch (error) {
     toast(`加载更早消息失败：${errorText(error)}`, "error");
   } finally {
@@ -194,9 +258,8 @@ els.chatTurnNavOlder.addEventListener("click", async () => {
 els.chat.addEventListener("scroll", scheduleActiveTurnUpdate, { passive: true });
 window.addEventListener("resize", scheduleActiveTurnUpdate);
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || els.chatTurnNav.hidden) return;
+  if (event.key !== "Escape" || !turnNavOpen || PiPlatform.isImeKey(event)) return;
   event.preventDefault();
   event.stopImmediatePropagation();
-  setTurnNavigatorOpen(false);
-  els.chatTurnNavToggle.focus();
+  closeTurnNavigator();
 });

@@ -256,16 +256,10 @@ function handleAutoRetryFailedEvent() {
   refreshSessionsDebounced();
 }
 
-function matchOptimisticUserBlock(rawText, clientMessageId) {
-  const list = state.pendingUserBlocks;
+function matchOptimisticUserBlock(rawText, clientMessageId, list = state.pendingUserBlocks, file = state.activeFile) {
   if (!Array.isArray(list) || !list.length) return null;
-  let idx = -1;
-  if (clientMessageId) {
-    idx = list.findIndex((b) => b && b.clientMessageId === clientMessageId);
-  }
-  if (idx < 0) {
-    idx = list.findIndex((b) => b && (!b.__file || b.__file === state.activeFile) && b.rawText === rawText);
-  }
+  const idx = list.findIndex((b) => b && b.__file === file && !b.visionPending &&
+    (clientMessageId && b.clientMessageId ? b.clientMessageId === clientMessageId : b.rawText === rawText));
   if (idx < 0) return null;
   const [matched] = list.splice(idx, 1);
   return matched;
@@ -276,15 +270,6 @@ function handleMessageStartEvent(event, meta = {}) {
   if (!message) return;
   if (message.role === "user") {
     const rawText = messageText(message).trim();
-    // 识图回退的本地预渲染块：pi 已广播真实用户消息，移除过渡展示，走标准渲染
-    const pendingVision = (state.pendingVisionBlocks || []).shift();
-    if (pendingVision) {
-      const index = state.blocks.indexOf(pendingVision);
-      if (index >= 0) {
-        state.blocks.splice(index, 1);
-        if (pendingVision.el) pendingVision.el.remove();
-      }
-    }
     if (isAutoContinueMessage(rawText)) {
       if (!state.retryArtifact) removeRetryError(state.blocks);
       state.retryArtifact = null;
@@ -299,7 +284,8 @@ function handleMessageStartEvent(event, meta = {}) {
     if (text || images.length || parsed.databaseReferences.length || parsed.contextReferences.length) {
       collapseDeferredTurnProcesses();
       // 若已有乐观预渲染的用户消息块，原位对齐为服务端确认版本，绝不生成两条相同用户消息。
-      const optimistic = matchOptimisticUserBlock(rawText, meta.clientMessageId);
+      const optimistic = matchOptimisticUserBlock(rawText, meta.clientMessageId)
+        || matchOptimisticUserBlock(rawText, meta.clientMessageId, state.pendingVisionBlocks);
       let userBlock;
       if (optimistic && state.blocks.includes(optimistic)) {
         optimistic.text = text;
@@ -311,7 +297,9 @@ function handleMessageStartEvent(event, meta = {}) {
         optimistic.ts = message.timestamp || optimistic.ts || null;
         optimistic.status = "completed";
         optimistic.__optimistic = false;
+        optimistic.__local = false;
         rerenderUserBlock(optimistic);
+        syncTurnNavigation();
         userBlock = optimistic;
       } else {
         userBlock = {
@@ -742,6 +730,10 @@ function handleEvent(raw) {
   // 后台会话事件：不干扰当前视图；项目正在切换时 activeFile 为空，
   // 旧频道的迟到事件也必须走后台路径，不能写进新项目的空白页。
   if (__sf && __sf !== state.activeFile) {
+    if (event.type === "message_start" && event.message?.role === "user" && state.pendingVisionBlocks?.length) {
+      const pending = matchOptimisticUserBlock(messageText(event.message).trim(), __clientMessageId, state.pendingVisionBlocks, __sf);
+      if (pending) pending.status = "completed";
+    }
     handleBackgroundSessionEvent(__sf, eventFile, event);
     return;
   }

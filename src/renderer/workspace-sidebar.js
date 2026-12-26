@@ -1762,7 +1762,9 @@ function snapshotActiveSession({ ignorePending = false } = {}) {
       (state.activeMsgCount || 0) === 0 &&
       !state.runningSessions.has(state.activeFile) &&
       // 识图等待中消息尚未发出：切走不能当空会话清理，否则会话连同队列消息一起消失
-      (ignorePending || !(state.pendingVisionBlocks || []).length) &&
+      (ignorePending || !(state.pendingVisionBlocks || []).some(block => block.__file === state.activeFile)) &&
+      // 首条请求可能已被拒绝并退回队列，仍须保留会话供用户取回附件和重试。
+      (ignorePending || !state.sendQueues.get(state.activeFile || "__pending__")?.items.length) &&
       // 已附加图片/文件但尚未发送：切走不能当空会话清理，否则新会话连同附件一起消失
       (ignorePending || !composerHasPendingContent()),
   };

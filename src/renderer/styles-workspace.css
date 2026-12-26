@@ -627,7 +627,6 @@ html[data-platform="mac"]:not([data-fullscreen="true"]) body.popout #topbar { pa
 .session-inspector-head :is(button, input, a),
 .artifact-dock .av-bar :is(button, input, a, .av-actions) { -webkit-app-region: no-drag; }
 .session-workspace:is(.has-artifact-dock, .inspector-open) #topbar { padding-right: 12px; }
-.session-inspector-head { padding-right: calc(8px + var(--window-controls-w)); }
 .session-workspace:not(.inspector-open) .artifact-dock .av-bar { padding-right: calc(10px + var(--window-controls-w)); }
 
 /* Windows / Linux 全局面板顶部窗口拖动条：与右上角 #titlebar 同高，

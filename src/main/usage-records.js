@@ -1,6 +1,7 @@
 "use strict";
 
-const { COST_KEYS, normalizePricing, selectRates } = require("../renderer/provider-cost");
+const { normalizePricing } = require("../renderer/provider-cost");
+const { costMultiplier, quoteUsage } = require("./usage-pricing");
 const COMPACT = Object.freeze({
   ENTRY_ID: 0,
   FALLBACK_ID: 1,
@@ -27,23 +28,20 @@ const COMPACT = Object.freeze({
   TOKENS_BEFORE: 22,
   THINKING_LEVEL: 23,
   SERVICE_TIER: 24,
+  TIER_SOURCE: 25,
+  CACHE_WRITE_1H: 26,
+  PROVIDER_COST: 27,
 });
 
 function normalizeServiceTier(value) {
-  return ["priority", "fast", "default", "standard", "flex", "auto"].includes(value) ? value : null;
+  return ["priority", "fast", "default", "standard", "flex", "auto", "ultrafast"].includes(value) ? value : null;
 }
 
 function resolveServiceTier(responseTier, requestTier) {
   const requested = normalizeServiceTier(requestTier);
   const returned = normalizeServiceTier(responseTier);
-  // 与 Pi Codex provider 一致：backend 的 default 回显不能覆盖已请求的 priority。
-  return returned === "default" && (requested === "priority" || requested === "fast")
-    ? requested : returned || requested;
-}
-
-// https://learn.chatgpt.com/docs/pricing : 按订阅包含额度 ×2.5 折算，非购买积分/美元扣费（×2）。
-function costMultiplier(provider, serviceTier) {
-  return provider === "openai-codex" && (serviceTier === "priority" || serviceTier === "fast") ? 2.5 : 1;
+  // A Fast request can be served as Standard. Prefer the actual response.
+  return returned || requested;
 }
 
 function finiteNumber(value) {
@@ -79,13 +77,18 @@ function usageShape(usage) {
     cacheRead,
     cacheWrite,
     totalTokens,
-    ...(normalizeServiceTier(u.serviceTier) ? { serviceTier: normalizeServiceTier(u.serviceTier) } : {}),
+    ...(normalizeServiceTier(u.serviceTier || u.service_tier) ? {
+      serviceTier: normalizeServiceTier(u.serviceTier || u.service_tier),
+      tierSource: ["settings", "response"].includes(u.tierSource) ? u.tierSource : "log",
+    } : {}),
+    ...(u.cacheWrite1h > 0 ? { cacheWrite1h: Math.min(cacheWrite, finiteNumber(u.cacheWrite1h)) } : {}),
     cost: {
       input: finiteNumber(cost.input),
       output: finiteNumber(cost.output),
       cacheRead: finiteNumber(cost.cacheRead),
       cacheWrite: finiteNumber(cost.cacheWrite),
       total: finiteNumber(cost.total),
+      ...(cost.totalFromProvider === true ? { totalFromProvider: true } : {}),
     },
   };
 }
@@ -94,15 +97,10 @@ function usageShape(usage) {
  * 用当前模型价格重算记录成本；配置了峰谷定价时按记录时间戳选择高峰/低谷价格。
  * timestamp 缺省（如手动调用）时按主价格计算。
  */
-function repriceUsage(usage, pricing, timestamp, provider) {
+function repriceUsage(usage, pricing, timestamp, provider, model) {
   const shaped = usageShape(usage);
-  const rates = selectRates(normalizePricing(pricing), timestamp);
-  if (!rates) return shaped;
-  const cost = {};
-  const multiplier = costMultiplier(provider, shaped.serviceTier);
-  for (const key of COST_KEYS) cost[key] = (shaped[key] * rates[key] * multiplier) / 1_000_000;
-  cost.total = COST_KEYS.reduce((total, key) => total + cost[key], 0);
-  return { ...shaped, cost };
+  const quote = quoteUsage(shaped, provider, model, normalizePricing(pricing), timestamp);
+  return { ...shaped, cost: quote.cost };
 }
 
 function textFingerprint(value) {
@@ -152,34 +150,44 @@ function compactRecord(record) {
     finiteNumber(record.tokensBefore),
     record.thinkingLevel || null,
     usage.serviceTier || null,
+    usage.tierSource || null,
+    usage.cacheWrite1h || 0,
+    usage.cost.totalFromProvider === true,
   ];
 }
 
 function compactSession(session) {
   return {
     file: session.file,
+    agent: session.agent || "pi",
     cwd: session.cwd,
     sessionName: session.sessionName,
     records: session.records.map(compactRecord),
   };
 }
 
-function expandCachedRecord(item, session) {
-  const usage = {
+function compactUsage(item) {
+  return {
     input: item[COMPACT.INPUT],
     output: item[COMPACT.OUTPUT],
     cacheRead: item[COMPACT.CACHE_READ],
     cacheWrite: item[COMPACT.CACHE_WRITE],
     totalTokens: item[COMPACT.TOTAL],
-    ...(normalizeServiceTier(item[COMPACT.SERVICE_TIER]) ? { serviceTier: item[COMPACT.SERVICE_TIER] } : {}),
+    ...(item[COMPACT.SERVICE_TIER] ? { serviceTier: item[COMPACT.SERVICE_TIER], tierSource: item[COMPACT.TIER_SOURCE] } : {}),
+    ...(item[COMPACT.CACHE_WRITE_1H] ? { cacheWrite1h: item[COMPACT.CACHE_WRITE_1H] } : {}),
     cost: {
       input: item[COMPACT.COST_INPUT],
       output: item[COMPACT.COST_OUTPUT],
       cacheRead: item[COMPACT.COST_CACHE_READ],
       cacheWrite: item[COMPACT.COST_CACHE_WRITE],
       total: item[COMPACT.COST_TOTAL],
+      ...(item[COMPACT.PROVIDER_COST] ? { totalFromProvider: true } : {}),
     },
   };
+}
+
+function expandCachedRecord(item, session) {
+  const usage = compactUsage(item);
   const firstTokenMs = item[COMPACT.FIRST_TOKEN_MS];
   const totalDurationMs = item[COMPACT.TOTAL_DURATION_MS];
   const entryId = item[COMPACT.ENTRY_ID];
@@ -248,38 +256,6 @@ function compactTiming(item, file, timings) {
   };
 }
 
-function addCompactUsage(target, item, pricing, firstTokenMs, totalDurationMs) {
-  const input = item[COMPACT.INPUT];
-  const output = item[COMPACT.OUTPUT];
-  const cacheRead = item[COMPACT.CACHE_READ];
-  const cacheWrite = item[COMPACT.CACHE_WRITE];
-  target.input += input;
-  target.output += output;
-  target.cacheRead += cacheRead;
-  target.cacheWrite += cacheWrite;
-  target.total += item[COMPACT.TOTAL];
-  const rates = pricing ? selectRates(pricing, item[COMPACT.TIMESTAMP]) : null;
-  target.cost += rates
-    ? (input * rates.input + output * rates.output + cacheRead * rates.cacheRead + cacheWrite * rates.cacheWrite)
-      * costMultiplier(item[COMPACT.PROVIDER], item[COMPACT.SERVICE_TIER]) / 1_000_000
-    : item[COMPACT.COST_TOTAL];
-  target.requests += 1;
-  if (item[COMPACT.SUCCESS]) target.success += 1;
-  if (firstTokenMs != null) {
-    target.firstTokenMs += firstTokenMs;
-    target.firstTokenSamples += 1;
-  }
-  if (totalDurationMs != null) {
-    target.totalDurationMs += totalDurationMs;
-    target.totalDurationSamples += 1;
-  }
-  if (calculateTokensPerSecond(output, firstTokenMs, totalDurationMs) != null) {
-    target.tpsOutputTokens += output;
-    target.tpsDurationMs += totalDurationMs - firstTokenMs;
-    target.tpsSamples += 1;
-  }
-}
-
 // 缓存骤降判定：命中率与缓存复用量都跌至前一条的一半以下。
 // （prefix cache 对前缀字节敏感：压缩、插入提醒、reasoning_content 回传都会触发。）
 const CACHE_DROP_PREV_FLOOR = 0.4;
@@ -323,7 +299,7 @@ module.exports = {
   COMPACT,
   CACHE_DROP_PREV_FLOOR,
   CACHE_DROP_RATIO,
-  addCompactUsage,
+  compactUsage,
   calculateTokensPerSecond,
   compactRecordFingerprint,
   compactRecordId,

@@ -1915,8 +1915,6 @@ function autogrow(forceMeasure = false) {
 }
 
 let composerSendPending = false;
-let lastSubmissionGuard = { key: "", at: 0 };
-const DUPLICATE_SEND_WINDOW_MS = 600;
 
 function nextClientMessageId() {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
@@ -1979,6 +1977,51 @@ async function sendCurrentInput({ complementary = false } = {}) {
   if (composerSendPending) return false;
   if (!els.input.value.trim() && !state.pendingAttachments.length) return false;
   const owner = captureComposerOwner();
+  const resumeTyping = document.activeElement === els.input || document.activeElement === els.btnSend;
+  // 在第一个 await（包括 /plan）之前锁定本次提交。再次主动输入的相同文本或
+  // 等量图片也是新消息，重放同一次请求由主进程按 clientMessageId 处理。
+  composerSendPending = true;
+  owner.pending += 1;
+  updateSendEnabled();
+  els.input.readOnly = true;
+  els.btnComposeAdd.disabled = true;
+  els.btnAttach.disabled = true;
+  els.btnDbRef.disabled = true;
+  if (els.btnSshRef) els.btnSshRef.disabled = true;
+  els.attachTray.inert = true;
+  // 输入区只在读取草稿、准备附件时锁定。识图或 RPC 等待期间仍可写下一条。
+  let locked = true;
+  const unlock = () => {
+    if (!locked) return;
+    locked = false;
+    if (state.sendPreparing) setComposerPreparing(false);
+    composerSendPending = false;
+    els.input.readOnly = false;
+    els.btnComposeAdd.disabled = false;
+    els.btnAttach.disabled = false;
+    els.btnDbRef.disabled = false;
+    if (els.btnSshRef) els.btnSshRef.disabled = false;
+    els.attachTray.inert = false;
+    updateSendEnabled();
+    // 暂时关闭 contenteditable 会让 Chromium 把焦点退到 body。
+    // 只在仍属于同一份草稿、用户没有转去其他控件时恢复输入。
+    if (resumeTyping && resolvedComposerOwner(owner) === composerOwner &&
+        [document.body, els.btnSend, els.btnStop].includes(document.activeElement)) {
+      els.input.focus({ preventScroll: true });
+    }
+  };
+  try {
+    return await submitComposer(owner, complementary, unlock);
+  } catch (error) {
+    toast(`发送失败：${errorText(error)}`, "error");
+    return false;
+  } finally {
+    unlock();
+    resolvedComposerOwner(owner).pending -= 1;
+  }
+}
+
+async function submitComposer(owner, complementary, unlock) {
   const busyMode = resolveBusySendMode(complementary);
   // 「/plan 要做的事」：进入计划模式，后面的内容照常发出；只有 /plan 时只切换模式
   if (window.PlanMode && /^\/plan(\s|$)/i.test(els.input.value.trim())) {
@@ -2014,15 +2057,6 @@ async function sendCurrentInput({ complementary = false } = {}) {
     restoreComposerSubmission(owner, { text, html: richHtml, attachments: atts });
   };
 
-  composerSendPending = true;
-  owner.pending += 1;
-  updateSendEnabled();
-  els.input.readOnly = true;
-  els.btnComposeAdd.disabled = true;
-  els.btnAttach.disabled = true;
-  els.btnDbRef.disabled = true;
-  if (els.btnSshRef) els.btnSshRef.disabled = true;
-  els.attachTray.inert = true;
   try {
     if (waitsForBackend) {
       clearSubmittedComposer();
@@ -2081,11 +2115,6 @@ async function sendCurrentInput({ complementary = false } = {}) {
       return false;
     }
 
-    if (!staged) clearSubmittedComposer();
-    hideSlashPopup();
-    hideContextReferencePopup();
-    hideDbRefPopover();
-    if (window.SshManager) window.SshManager.hideReferencePicker();
     // 图片走 RPC images 字段；文件以路径引用拼进消息文本（pi 用 read/bash 等工具读取）
     const images = atts
       .filter((a) => a.kind === "image")
@@ -2108,13 +2137,6 @@ async function sendCurrentInput({ complementary = false } = {}) {
     message = ChatReference.invokeSkill(message, validChatReferences);
     if (!message && images.length) message = "[图片]";
 
-    const submitKey = `${state.activeFile || ""}|${message}|${images.length}`;
-    const nowTs = Date.now();
-    if (lastSubmissionGuard.key === submitKey && nowTs - lastSubmissionGuard.at < DUPLICATE_SEND_WINDOW_MS) {
-      return false;
-    }
-    lastSubmissionGuard = { key: submitKey, at: nowTs };
-
     const item = {
       id: ++queueSeq,
       clientMessageId: nextClientMessageId(),
@@ -2125,6 +2147,13 @@ async function sendCurrentInput({ complementary = false } = {}) {
       images,
     };
 
+    if (!staged) clearSubmittedComposer();
+    staged = false;
+    hideSlashPopup();
+    hideContextReferencePopup();
+    hideDbRefPopover();
+    if (window.SshManager) window.SshManager.hideReferencePicker();
+    unlock();
     // 运行中：按「繁忙时的发送行为」插话（steer，不中断当前回复）或进入本地队列等待
     if (state.isStreaming) {
       if (busyMode === "steer") return await steerQueueItem(item);
@@ -2137,17 +2166,9 @@ async function sendCurrentInput({ complementary = false } = {}) {
       return true;
     }
     return await sendQueueItem(item);
-  } finally {
-    setComposerPreparing(false);
-    resolvedComposerOwner(owner).pending -= 1;
-    composerSendPending = false;
-    els.input.readOnly = false;
-    els.btnComposeAdd.disabled = false;
-    els.btnAttach.disabled = false;
-    els.btnDbRef.disabled = false;
-    if (els.btnSshRef) els.btnSshRef.disabled = false;
-    els.attachTray.inert = false;
-    updateSendEnabled();
+  } catch (error) {
+    if (staged) restoreSubmittedComposer();
+    throw error;
   }
 }
 
@@ -2160,7 +2181,9 @@ els.btnSend.addEventListener("click", (event) => sendCurrentInput({ complementar
 async function sendTextPrompt(text) {
   const message = String(text || "").trim();
   if (!message) return false;
+  const owner = captureComposerOwner();
   if (!(await ensureConversationReady())) return false;
+  if (resolvedComposerOwner(owner) !== composerOwner) return false;
   const item = { id: ++queueSeq, rawText: message, rawHtml: "", atts: [], message, images: [] };
   if (state.isStreaming) {
     const qs = queueState();

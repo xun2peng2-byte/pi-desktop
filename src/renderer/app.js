@@ -29,6 +29,9 @@ const els = {
   chatTurnNavToggle: $("chat-turn-nav-toggle"),
   chatTurnNavBadge: $("chat-turn-nav-badge"),
   chatTurnNav: $("chat-turn-nav"),
+  chatTurnRail: $("chat-turn-rail"),
+  chatTurnQuery: $("chat-turn-query"),
+  chatTurnNoMatch: $("chat-turn-no-match"),
   chatTurnNavCount: $("chat-turn-nav-count"),
   chatTurnNavList: $("chat-turn-nav-list"),
   chatTurnNavClose: $("chat-turn-nav-close"),
@@ -488,6 +491,7 @@ let bottomSettleLastHeight = -1;
 let bottomSettleStableSince = 0;
 let lastChatScrollTop = 0;
 let programmaticScrollUntil = 0;
+let returningToLatest = false;
 
 function hasChatTextSelection() {
   const selection = typeof window.getSelection === "function" ? window.getSelection() : null;
@@ -520,7 +524,7 @@ function updateChatScrollButton(measuredScrollHeight, measuredClientHeight) {
   if (!stickToBottom) {
     const sh = measuredScrollHeight !== undefined ? measuredScrollHeight : els.chat.scrollHeight;
     const ch = measuredClientHeight !== undefined ? measuredClientHeight : els.chat.clientHeight;
-    visible = sh > ch + 1;
+    visible = sh - ch - els.chat.scrollTop > 1;
   }
   const live = visible && !!state.isStreaming;
   if (visible !== chatScrollBtnVisible) {
@@ -535,6 +539,7 @@ function updateChatScrollButton(measuredScrollHeight, measuredClientHeight) {
   const label = state.isStreaming ? "回到最新 · 生成中" : "回到最新";
   if (label !== chatScrollBtnLabel) {
     chatScrollBtnLabel = label;
+    els.chatScrollBottom.setAttribute("aria-label", label);
     if (!chatScrollLabelEl) chatScrollLabelEl = els.chatScrollBottom.querySelector(".chat-scroll-live-label");
     if (chatScrollLabelEl) chatScrollLabelEl.textContent = label;
   }
@@ -542,19 +547,44 @@ function updateChatScrollButton(measuredScrollHeight, measuredClientHeight) {
 
 function releaseBottomStick() {
   cancelBottomSettle();
+  programmaticScrollUntil = 0;
   if (stickToBottom) {
     stickToBottom = false;
     updateChatScrollButton();
   }
 }
 
+// 窗口、侧栏和多行输入都会改变可视区域。浏览器可能先滚动锚点再通知
+// ResizeObserver，此时保留原来的跟随状态，避免把换行造成的位移当成上翻。
+let chatViewportWidth = 0;
+let chatViewportHeight = 0;
+if (typeof ResizeObserver === "function") {
+  new ResizeObserver(() => {
+    chatViewportWidth = els.chat.clientWidth;
+    chatViewportHeight = els.chat.clientHeight;
+    // 换行与 content-visibility 的实际高度可能在下一帧才稳定。
+    if (stickToBottom) scrollToBottom();
+    else updateChatScrollButton();
+  }).observe(els.chat);
+}
+
 els.chat.addEventListener("scroll", () => {
   const currentTop = els.chat.scrollTop;
+  const resizing = stickToBottom && chatViewportWidth &&
+    (chatViewportWidth !== els.chat.clientWidth || chatViewportHeight !== els.chat.clientHeight);
+  if (returningToLatest || resizing) {
+    lastChatScrollTop = currentTop;
+    return;
+  }
   const isProgrammatic = !!bottomSettleRaf || performance.now() < programmaticScrollUntil;
   if (!isProgrammatic && currentTop < lastChatScrollTop - 2) {
-    // 用户主动向上滚动：立即解除贴底跟随，保留当前阅读位置。
-    stickToBottom = false;
-  } else if (!bottomSettleRaf) stickToBottom = chatBottomDistance() < CHAT_BOTTOM_THRESHOLD;
+    // 内容收缩时浏览器也会降低 scrollTop，仍在底部就继续跟随。
+    stickToBottom = chatBottomDistance() <= 1;
+  } else if (!bottomSettleRaf) {
+    // 主动向上微滚时，即使只离开几像素也不能被下一帧拉回去。
+    const threshold = stickToBottom || currentTop > lastChatScrollTop ? CHAT_BOTTOM_THRESHOLD : 2;
+    stickToBottom = chatBottomDistance() < threshold;
+  }
   lastChatScrollTop = currentTop;
   updateChatScrollButton();
 });
@@ -573,17 +603,30 @@ els.chat.addEventListener("load", (event) => {
 }, true);
 
 els.chatScrollBottom.addEventListener("click", () => {
+  cancelBottomSettle();
   stickToBottom = true;
   updateChatScrollButton();
-  programmaticScrollUntil = performance.now() + 500;
-  if (typeof els.chat.scrollTo === "function" && !prefersReducedMotion()) {
+  if ("onscrollend" in els.chat && !prefersReducedMotion() && chatBottomDistance() > 1) {
+    returningToLatest = true;
     els.chat.scrollTo({ top: els.chat.scrollHeight, behavior: "smooth" });
   } else {
     scrollToBottom(true);
   }
 });
+els.chat.addEventListener("scrollend", () => {
+  if (!returningToLatest) return;
+  returningToLatest = false;
+  // 动画期间新到的分片和图片也要跟上。
+  scrollToBottom(true);
+});
 
 function cancelBottomSettle() {
+  if (returningToLatest) {
+    returningToLatest = false;
+    els.chat.scrollTo({ top: els.chat.scrollTop, behavior: "instant" });
+    stickToBottom = chatBottomDistance() <= 1;
+    updateChatScrollButton();
+  }
   if (bottomSettleRaf) cancelAnimationFrame(bottomSettleRaf);
   bottomSettleRaf = 0;
   bottomSettleUntil = 0;
@@ -700,6 +743,8 @@ function settleScrollToBottom() {
 }
 
 function scrollToBottom(force) {
+  if (returningToLatest && !force) return;
+  returningToLatest = false;
   if (force) stickToBottom = true;
   if (!force && (!stickToBottom || hasChatTextSelection())) {
     updateChatScrollButton();

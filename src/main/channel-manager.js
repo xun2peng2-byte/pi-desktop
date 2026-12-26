@@ -1,6 +1,7 @@
 "use strict";
 
 const { createChannelSettings } = require("./channel-settings");
+const { agentRoots } = require("./usage-sources");
 const { BUILTIN_PROVIDER_NAMES, createChannelBundleBuilder } = require("./channel-bundle");
 const { createChannelRuntime } = require("./channel-runtime");
 const { createChannelSpares } = require("./channel-spare");
@@ -176,6 +177,7 @@ function createChannelManager(deps) {
   const ANTIGRAVITY_PROVIDER_ID = (antigravityAcp && antigravityAcp.providerId) || "antigravity-acp";
   const ANTIGRAVITY_PROVIDER_NAME = (antigravityAcp && antigravityAcp.providerName) || "Google Antigravity (ACP)";
   const usageStore = new UsageStore({
+    agentRoots: agentRoots(),
     getRoot: getSessionsRoot,
     getCurrentProviders: () => {
       const providers = new Set(Object.keys(readModelsConfig().providers || {}));

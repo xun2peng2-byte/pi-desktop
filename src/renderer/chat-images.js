@@ -33,6 +33,7 @@
         if (this.isConnected) return;
         nearby.unobserve(this);
         this.active = false;
+        this.request = null;
         this.release();
       });
     }
@@ -53,6 +54,8 @@
     }
 
     async loadImage() {
+      const request = this.request = {};
+      const current = () => this.isConnected && this.request === request;
       const { src, alt } = this.dataset;
       this.textContent = "正在加载图片…";
       const remote = /^https:\/\//i.test(src);
@@ -62,7 +65,7 @@
         if (!remote && !data) {
           const result = await api.previewChatImage(src, this.cwd);
           if (!result.ok) throw new Error(result.error);
-          if (!this.isConnected) { api.previewRelease(result.token); return; }
+          if (!current()) { api.previewRelease(result.token); return; }
           this.token = result.token;
           url = result.url;
         }
@@ -72,7 +75,7 @@
         if (!data) img.crossOrigin = "anonymous";
         img.src = url;
         await img.decode();
-        if (!this.isConnected) return;
+        if (!current()) return;
         const button = document.createElement("button");
         button.type = "button";
         button.className = "message-image-trigger";
@@ -82,8 +85,9 @@
         this.replaceChildren(button);
         scrollToBottom();
       } catch (error) {
+        // 节点重新挂载后，旧请求的解码错误不能释放新请求的预览或覆盖新图。
+        if (!current()) return;
         this.release();
-        if (!this.isConnected) return;
         this.showAction(alt + " · 加载失败，点击重试", (data ? "" : src + "\n") + error.message);
         if (remote) {
           const link = document.createElement("a");

@@ -45,6 +45,7 @@ async function refreshGitButton(status) {
 }
 
 function applyConnectData(data, { retainConversation = false, adoptDraft = false } = {}) {
+  const previousFile = state.activeFile;
   const adoptPending = adoptDraft
     || (state.projectConnecting && !state.activeFile)
     || (state.sessionPreparing && !!state.activeFile?.startsWith("ephemeral-ui-new-"));
@@ -94,7 +95,8 @@ function applyConnectData(data, { retainConversation = false, adoptDraft = false
   const connectedStreaming = !!(data.state && data.state.isStreaming);
   state.backgroundTasks = data.backgroundTasks || [];
   state.runLastActivityAt = Date.now();
-  const preservePreparingSend = !connectedStreaming && (state.sendPreparing || state.request?.status === "sending");
+  const preservePreparingSend = !connectedStreaming && (state.sendPreparing ||
+    (previousFile === state.activeFile && state.request?.status === "sending"));
   if (!preservePreparingSend) {
     setRequestStatus(connectedStreaming ? "streaming" : "idle", { runId: data.runId || null, clientMessageId: null, error: null });
   }

@@ -77,7 +77,13 @@
   function updateTail(el, record, tail, decorate, appendedStart) {
     const open = openCodeHeader(tail, record.openCode, appendedStart);
     if (open && record.openCode && record.openCode.header === open.header) {
-      record.openCode.code.textContent = tail.slice(open.header.length).replace(/\n$/, "");
+      // 纯追加只改同一个文本节点，避免每帧重建整段代码、打断选区。
+      // 保留末尾换行到下一片再写入，跨片的 CRLF 也只算一次。
+      const delta = tail.slice(open.written).replace(/(?:\r\n?|\n)$/, "");
+      if (delta) {
+        open.node.appendData(delta.replace(/\r\n?/g, "\n"));
+        open.written += delta.length;
+      }
       return;
     }
     for (let i = 0; i < record.tail.length; i++) record.tail[i].remove();
@@ -87,8 +93,10 @@
       const pre = record.tail.find((node) => node.nodeName === "PRE");
       const code = pre && pre.querySelector(":scope > code");
       if (code) {
-        code.textContent = tail.slice(open.header.length).replace(/\n$/, "");
-        record.openCode = { header: open.header, fenceChar: open.fenceChar, fenceLen: open.fenceLen, code };
+        const source = tail.slice(open.header.length).replace(/(?:\r\n?|\n)$/, "");
+        const node = document.createTextNode(source.replace(/\r\n?/g, "\n"));
+        code.replaceChildren(node);
+        record.openCode = { ...open, node, written: open.header.length + source.length };
       }
     }
   }

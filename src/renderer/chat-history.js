@@ -2,6 +2,7 @@
 
 // Chat history pagination, block mounting, and message replay.
 function clearChat() {
+  cancelBottomSettle();
   if (window.IntelligentUI) IntelligentUI.reset();
   if (window.GenUI) GenUI.reset();
   if (window.PiChatSources) {
@@ -51,7 +52,7 @@ let sentinelEl = null;
 const sentinelObserver = new IntersectionObserver(
   (entries) => {
     for (const en of entries) {
-      if (en.isIntersecting) loadEarlierBlocks();
+      if (en.target === sentinelEl && en.isIntersecting) loadEarlierBlocks();
     }
   },
   { root: els.chat, rootMargin: "400px" }
@@ -82,11 +83,12 @@ function ensureSentinel(inner) {
   updateSentinel();
 }
 
-function insertEarlierBlocks() {
+function insertEarlierBlocks(throughIndex = state.renderStart) {
   if (state.renderStart <= 0) return;
   const inner = chatInner();
   const heightBefore = els.chat.scrollHeight;
-  const from = Math.max(0, state.renderStart - RENDER_STEP);
+  const topBefore = els.chat.scrollTop;
+  const from = Math.max(0, Math.min(throughIndex, state.renderStart - RENDER_STEP));
   const frag = document.createDocumentFragment();
   for (let i = from; i < state.renderStart; i++) {
     const block = state.blocks[i];
@@ -99,7 +101,7 @@ function insertEarlierBlocks() {
   updateSentinel();
   syncTurnNavigation();
   // 保持滚动位置，不跳屏
-  els.chat.scrollTop += els.chat.scrollHeight - heightBefore;
+  els.chat.scrollTop = topBefore + els.chat.scrollHeight - heightBefore;
 }
 
 /**
@@ -138,8 +140,6 @@ function loadEarlierHistoryPage() {
   updateSentinel();
   const load = { file, history, promise: null };
   load.promise = (async () => {
-    const heightBefore = els.chat.scrollHeight;
-    const topBefore = els.chat.scrollTop;
     let response;
     try {
       response = await api.loadEarlierHistory(file, cursor);
@@ -151,8 +151,13 @@ function loadEarlierHistoryPage() {
       toast((response && response.error) || "加载更早消息失败", "error");
       return;
     }
+    // 等待 IPC 时用户可能已继续滚动，底部也可能又生成了内容。仅补偿本次
+    // 前插造成的高度变化，包含最后一页加载完时「更早消息」入口消失的高度。
+    const heightBefore = els.chat.scrollHeight;
+    const topBefore = els.chat.scrollTop;
     prependHistoryMessages(response.page.messages || [], response.page);
     applyHistoryPage(response.page);
+    updateSentinel();
     els.chat.scrollTop = topBefore + els.chat.scrollHeight - heightBefore;
   })().finally(() => {
     if (earlierHistoryLoad === load) earlierHistoryLoad = null;
@@ -298,7 +303,7 @@ function hideChatLoading() {
   els.chatLoading.classList.add("hidden");
 }
 
-function appendBlock(block) {
+function appendBlock(block, { reveal = false } = {}) {
   block.id = block.id || nextBlockId();
   state.blocks.push(block);
   const inner = chatInner();
@@ -312,7 +317,8 @@ function appendBlock(block) {
     syncTurnNavigation({ revealActive: true });
     if (state.inspectorTab === "turn") scheduleSessionInspectorRender();
   }
-  scrollToBottom();
+  // 主动提交新问题时直接回到本轮，后台追加内容仍尊重用户的阅读位置。
+  scrollToBottom(reveal);
 }
 
 function rerenderBlock(block, { scroll = true } = {}) {

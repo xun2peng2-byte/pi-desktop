@@ -202,6 +202,10 @@
             <span id="btn-git-label">Git</span>
             <span id="btn-git-count" class="topbar-action-badge" hidden></span>
           </button>
+          <button id="chat-turn-nav-toggle" class="topbar-action chat-turn-nav-toggle" type="button" data-tip="查找提问（Ctrl+Shift+H）" aria-label="查找提问" aria-expanded="false" aria-controls="chat-turn-nav" hidden>
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 4h8M5.2 8h8M5.2 12h8"/><circle cx="2.4" cy="4" r=".7" fill="currentColor" stroke="none"/><circle cx="2.4" cy="8" r=".7" fill="currentColor" stroke="none"/><circle cx="2.4" cy="12" r=".7" fill="currentColor" stroke="none"/></svg>
+            <span id="chat-turn-nav-badge" class="chat-turn-nav-badge"></span>
+          </button>
           <div class="picker-anchor topbar-more-anchor">
             <button id="btn-topbar-more" class="topbar-action icon-only" type="button" data-tip="更多：导出、会话分支、SSH 连接" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false" aria-controls="topbar-more-menu">
               <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.6" cy="8" r="1.1" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1.1" fill="currentColor" stroke="none"/><circle cx="12.4" cy="8" r="1.1" fill="currentColor" stroke="none"/></svg>
@@ -261,10 +265,7 @@
       <div class="chat-scroll-region">
         <div id="chat" class="chat" role="log" aria-label="对话消息" aria-live="off" aria-relevant="additions"></div>
         <div id="chat-sr-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
-        <button id="chat-turn-nav-toggle" class="chat-turn-nav-toggle" type="button" data-tip="打开对话记录" aria-label="打开对话记录" aria-expanded="false" hidden>
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 4h8M5.2 8h8M5.2 12h8"/><circle cx="2.4" cy="4" r=".7" fill="currentColor" stroke="none"/><circle cx="2.4" cy="8" r=".7" fill="currentColor" stroke="none"/><circle cx="2.4" cy="12" r=".7" fill="currentColor" stroke="none"/></svg>
-          <span id="chat-turn-nav-badge" class="chat-turn-nav-badge"></span>
-        </button>
+        <nav id="chat-turn-rail" class="chat-turn-rail" aria-label="按轮次跳转" hidden></nav>
         <aside id="chat-turn-nav" class="chat-turn-nav" aria-label="对话记录" hidden>
           <div class="chat-turn-nav-head">
             <div class="chat-turn-nav-title">对话记录</div>
@@ -273,7 +274,12 @@
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
             </button>
           </div>
+          <label class="chat-turn-search">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="6.75" cy="6.75" r="4.5"/><path d="m10 10 3.5 3.5"/></svg>
+            <input id="chat-turn-query" type="search" autocomplete="off" spellcheck="false" placeholder="搜索已加载的提问" aria-label="搜索已加载的提问" aria-controls="chat-turn-nav-list" />
+          </label>
           <div id="chat-turn-nav-list" class="chat-turn-nav-list"></div>
+          <div id="chat-turn-no-match" class="chat-turn-no-match" role="status" hidden>没有匹配的提问</div>
           <button id="chat-turn-nav-older" class="chat-turn-nav-older" type="button" hidden>
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 12.5v-9M4.5 7L8 3.5 11.5 7"/></svg>
             <span>载入更早记录</span>

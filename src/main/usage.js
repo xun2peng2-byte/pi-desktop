@@ -9,10 +9,12 @@ const path = require("path");
 const readline = require("readline");
 const { findSessionFiles, mapConcurrent } = require("./session-files");
 const { parseSessionFilesNative } = require("./usage-native");
+const { AgentUsageSources, AGENTS } = require("./usage-sources");
+const { quoteUsage, serviceMode } = require("./usage-pricing");
 const {
   ACP_TIMING_VERSION,
   COMPACT,
-  addCompactUsage,
+  compactUsage,
   calculateTokensPerSecond,
   compactRecordFingerprint,
   compactRecordId,
@@ -82,6 +84,11 @@ function emptyTotals() {
     cacheWrite: 0,
     total: 0,
     cost: 0,
+    unpriced: 0,
+    fastRequests: 0,
+    fastTokens: 0,
+    fastCost: 0,
+    unknownMode: 0,
     requests: 0,
     success: 0,
     firstTokenMs: 0,
@@ -94,8 +101,16 @@ function emptyTotals() {
   };
 }
 
-function addUsage(target, usage, firstTokenMs, totalDurationMs, success) {
-  const u = usageShape(usage);
+function addUsage(target, usage, firstTokenMs, totalDurationMs, success, quote) {
+  const u = quote ? usage : usageShape(usage);
+  if (quote?.source === "missing") target.unpriced += 1;
+  const mode = quote?.mode || serviceMode(u.serviceTier);
+  if (mode === "fast") {
+    target.fastRequests += 1;
+    target.fastTokens += u.totalTokens;
+    target.fastCost += u.cost.total;
+  }
+  if (mode === "unknown") target.unknownMode += 1;
   target.input += u.input;
   target.output += u.output;
   target.cacheRead += u.cacheRead;
@@ -135,6 +150,11 @@ function finalizeTotals(total) {
     cacheWrite: total.cacheWrite,
     total: total.total,
     cost: total.cost,
+    unpriced: total.unpriced,
+    fastRequests: total.fastRequests,
+    fastTokens: total.fastTokens,
+    fastCost: total.fastCost,
+    unknownMode: total.unknownMode,
     requests: total.requests,
     success: total.success,
     successRate: total.requests ? (total.success / total.requests) * 100 : 0,
@@ -517,7 +537,8 @@ function aggregateRecords(records, filters = {}) {
 }
 
 class UsageStore {
-  constructor({ getRoot, getProviderName, getModelPricing, getCurrentProviders, nativeParser, nativeMinBytes } = {}) {
+  constructor({ getRoot, getProviderName, getModelPricing, getCurrentProviders, nativeParser, nativeMinBytes, agentRoots } = {}) {
+    this.sources = new AgentUsageSources(agentRoots);
     this.getRoot = getRoot || (() => "");
     this.getProviderName = getProviderName || ((provider) => provider);
     this.getCurrentProviders = getCurrentProviders || (() => null);
@@ -870,7 +891,7 @@ class UsageStore {
   }
 
   async query(filters = {}) {
-    const [sessions] = await Promise.all([this.scan(), this.loadTimings()]);
+    const [sessions, external] = await Promise.all([this.scan(), this.sources.scan(), this.loadTimings()]);
     const from = filters.from == null ? 0 : timestampMs(filters.from);
     const to = filters.to == null ? Number.MAX_SAFE_INTEGER : timestampMs(filters.to) || Number.MAX_SAFE_INTEGER;
     const providerFilter = filters.provider && filters.provider !== "all" ? String(filters.provider) : null;
@@ -888,6 +909,16 @@ class UsageStore {
     const modelTotals = new Map();
     const requestRefs = [];
     const pricingByModel = new Map();
+    // Dashboard-only rates are final per-tier prices, never applied to the provider or sent upstream.
+    const overrides = new Map();
+    if (Array.isArray(filters.rates)) {
+      for (const row of filters.rates) {
+        const rates = normalizePricing(row?.rates);
+        if (rates && typeof row.provider === "string" && typeof row.model === "string") {
+          overrides.set(JSON.stringify([row.provider, row.model, row.mode, !!row.longContext]), rates);
+        }
+      }
+    }
 
     const pricingFor = (provider, model) => {
       const key = modelKey(provider, model);
@@ -902,33 +933,71 @@ class UsageStore {
       }
       return pricingByModel.get(key);
     };
-    const matches = (timestamp, provider, model) => timestamp >= from && timestamp <= to
-      && (!providerFilter || provider === providerFilter)
-      && (!modelFilter || modelKey(provider, model) === modelFilter || model === modelFilter);
-    const totalsFor = (provider, model) => {
-      if (!providerTotals.has(provider)) providerTotals.set(provider, { provider, ...emptyTotals() });
+    const agentFilter = filters.agent && filters.agent !== "all" ? filters.agent : null;
+    const modeFilter = filters.mode && filters.mode !== "all" ? filters.mode : null;
+    const agentTotals = new Map();
+    const availableAgents = new Map();
+    const modes = new Map();
+    const prices = new Map();
+    const trend = new Map();
+    const period = to - from < 26 * 3600000 ? "hour" : to - from < 62 * 86400000 ? "day" : "month";
+    const group = (map, key, extra = {}) => {
+      if (!map.has(key)) map.set(key, { ...extra, ...emptyTotals() });
+      return map.get(key);
+    };
+    const track = (agent, provider, model, timestamp, usage, success, timing, ref) => {
+      const inRange = timestamp >= from && timestamp <= to;
+      if (!availableAgents.has(agent)) availableAgents.set(agent, 0);
+      if (inRange) availableAgents.set(agent, availableAgents.get(agent) + 1);
+      if (agentFilter && agent !== agentFilter) return;
+      providers.add(provider);
       const key = modelKey(provider, model);
-      if (!modelTotals.has(key)) modelTotals.set(key, { provider, model, ...emptyTotals() });
-      return { provider: providerTotals.get(provider), model: modelTotals.get(key) };
+      models.add(key);
+      if (!inRange || (providerFilter && provider !== providerFilter)
+        || (modelFilter && modelFilter !== key && modelFilter !== model)
+        || (modeFilter && modeFilter !== serviceMode(usage.serviceTier))) return;
+      const quote = quoteUsage(usage, provider, model, pricingFor(provider, model), timestamp, overrides.size ? overrides : null);
+      const priced = { ...usage, cost: quote.cost };
+      const date = new Date(timestamp);
+      if (period === "hour") date.setMinutes(0, 0, 0);
+      else {
+        date.setHours(0, 0, 0, 0);
+        if (period === "month") date.setDate(1);
+      }
+      const bucket = group(trend, date.getTime(), { timestamp: date.getTime() });
+      const rateKey = JSON.stringify([provider, model, quote.mode, quote.source, quote.rates, quote.longContext]);
+      const price = group(prices, rateKey, { provider, model, mode: quote.mode, source: quote.source,
+        rates: quote.rates, multiplier: quote.multiplier, longContext: quote.longContext });
+      for (const target of [total, group(agentTotals, agent), group(providerTotals, provider, { provider }),
+        group(modelTotals, key, { provider, model }), group(modes, quote.mode), bucket, price]) {
+        addUsage(target, priced, timing.firstTokenMs, timing.totalDurationMs, success, quote);
+      }
+      if (includeRequests) requestRefs.push({ timestamp, ...ref, agent, quote });
     };
 
-    for (const session of sessions) {
+    const externalKeys = new Set();
+    for (const session of [...sessions, ...external]) {
+      const local = session.agent === "pi";
       for (const item of session.records) {
         const provider = item[COMPACT.PROVIDER];
         const model = item[COMPACT.MODEL];
         const timestamp = item[COMPACT.TIMESTAMP];
-        providers.add(provider);
-        models.add(modelKey(provider, model));
-        scannedKeys.add(compactRecordId(item, session.file));
-        historicalFingerprints.add(compactRecordFingerprint(item, session.file));
-        if (!matches(timestamp, provider, model)) continue;
-        const timing = compactTiming(item, session.file, this.timings);
-        const pricing = pricingFor(provider, model);
-        const groups = totalsFor(provider, model);
-        addCompactUsage(total, item, pricing, timing.firstTokenMs, timing.totalDurationMs);
-        addCompactUsage(groups.provider, item, pricing, timing.firstTokenMs, timing.totalDurationMs);
-        addCompactUsage(groups.model, item, pricing, timing.firstTokenMs, timing.totalDurationMs);
-        if (includeRequests) requestRefs.push({ timestamp, item, session });
+        if (local) {
+          if (this.live.has(session.file)) {
+            scannedKeys.add(compactRecordId(item, session.file));
+            historicalFingerprints.add(compactRecordFingerprint(item, session.file));
+          }
+        } else {
+          // Copied rollouts, archived sessions and Claude subagent files can
+          // contain the same event. IDs are namespaced by agent.
+          const id = session.agent + ":" + item[COMPACT.ENTRY_ID];
+          if (externalKeys.has(id)) continue;
+          externalKeys.add(id);
+        }
+        const agent = local && provider === "antigravity-acp" ? "acp" : session.agent;
+        const timing = local ? compactTiming(item, session.file, this.timings)
+          : { firstTokenMs: item[COMPACT.FIRST_TOKEN_MS], totalDurationMs: item[COMPACT.TOTAL_DURATION_MS] };
+        track(agent, provider, model, timestamp, compactUsage(item), !!item[COMPACT.SUCCESS], timing, { item, session });
       }
     }
 
@@ -936,15 +1005,8 @@ class UsageStore {
       for (const rawRecord of map.values()) {
         const record = this.withPersistedTiming(rawRecord);
         if (scannedKeys.has(record.id) || historicalFingerprints.has(recordFingerprint(record))) continue;
-        providers.add(record.provider);
-        models.add(modelKey(record.provider, record.model));
-        if (!matches(record.timestamp, record.provider, record.model)) continue;
-        const priced = { ...record, usage: repriceUsage(record.usage, pricingFor(record.provider, record.model), record.timestamp, record.provider) };
-        const groups = totalsFor(priced.provider, priced.model);
-        addUsage(total, priced.usage, priced.firstTokenMs, priced.totalDurationMs, priced.success);
-        addUsage(groups.provider, priced.usage, priced.firstTokenMs, priced.totalDurationMs, priced.success);
-        addUsage(groups.model, priced.usage, priced.firstTokenMs, priced.totalDurationMs, priced.success);
-        if (includeRequests) requestRefs.push({ timestamp: priced.timestamp, record: priced });
+        track(record.provider === "antigravity-acp" ? "acp" : "pi", record.provider, record.model,
+          record.timestamp, record.usage, record.success, record, { record });
       }
     }
 
@@ -960,12 +1022,10 @@ class UsageStore {
         .sort((a, b) => b.timestamp - a.timestamp)
         .slice(offset, offset + limit)
         .map((ref) => {
-          let record = ref.record;
-          if (!record) {
-            record = this.withPersistedTiming(expandCachedRecord(ref.item, ref.session));
-            record = { ...record, usage: repriceUsage(record.usage, pricingFor(record.provider, record.model), record.timestamp, record.provider) };
-          }
-          return { ...record, providerName: providerName(record.provider) };
+          const record = ref.record || this.withPersistedTiming(expandCachedRecord(ref.item, ref.session));
+          const { cost, ...pricing } = ref.quote;
+          return { ...record, agent: ref.agent, agentName: AGENTS[ref.agent], pricing,
+            usage: { ...record.usage, cost }, providerName: providerName(record.provider) };
         });
       // 缓存骤降检测：同会话相邻请求中，命中率和缓存复用量都显著下降 → 标红。
       // （prefix cache 对前缀字节敏感：压缩、插入提醒、reasoning_content 回传都会触发。）
@@ -974,6 +1034,18 @@ class UsageStore {
 
     const result = {
       range: { from, to },
+      agents: [...agentTotals].map(([agent, item]) => ({ agent, name: AGENTS[agent], ...finalizeTotals(item) }))
+        .sort((a, b) => b.total - a.total),
+      modes: [...modes].map(([mode, item]) => ({ mode, ...finalizeTotals(item) })),
+      prices: [...prices.values()].map((item) => ({
+        provider: item.provider, providerName: providerName(item.provider), model: item.model, mode: item.mode,
+        source: item.source, rates: item.rates, multiplier: item.multiplier, longContext: item.longContext,
+        ...finalizeTotals(item),
+      })).sort((a, b) => b.requests - a.requests),
+      period,
+      trend: [...trend.values()].map((item) => ({ timestamp: item.timestamp, ...finalizeTotals(item) }))
+        .sort((a, b) => a.timestamp - b.timestamp),
+      sourceErrors: this.sources.errors.map((id) => AGENTS[id]),
       summary: finalizeTotals(total),
       providers: [...providerTotals.values()]
         .map((item) => ({ ...finalizeTotals(item), provider: item.provider, providerName: providerName(item.provider) }))
@@ -1002,8 +1074,10 @@ class UsageStore {
     }
 
     const currentProviders = this.getCurrentProviders();
-    const providerIds = currentProviders == null ? providers : new Set(currentProviders);
+    const providerIds = new Set([...providers, ...(!agentFilter || agentFilter === "pi" ? currentProviders || [] : [])]);
     result.filters = {
+      agents: Object.entries(AGENTS).filter(([id]) => availableAgents.has(id) || id === "pi")
+        .map(([id, name]) => ({ id, name, requests: availableAgents.get(id) || 0 })),
       providers: [...providerIds].filter(Boolean).sort().map((id) => ({ id, name: providerName(id) })),
       models: [...models].filter((key) => providerIds.has(key.split("/")[0])).sort().map((key) => {
         const [provider, ...rest] = key.split("/");

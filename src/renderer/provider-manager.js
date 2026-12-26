@@ -551,7 +551,7 @@ function chatgptAccountCard() {
     body += `<div class="prov-quota"><div class="prov-quota-head"><strong>官方额度</strong><span class="prov-quota-meta" id="prov-codex-meta"></span>` +
       `<button class="ui-icon-btn" type="button" data-act="codex-usage" id="pv-codex-refresh" aria-label="刷新额度" data-tip="刷新额度">${ICONS.refresh}</button></div>` +
       `<div id="pv-codex-usage" aria-live="polite"></div></div>`;
-    body += accountOption("Fast 模式", "优先处理请求，额度按 2.5 倍消耗。",
+    body += accountOption("Fast 模式", "优先处理请求，订阅额度以官方账户为准。",
       `<button class="ui-switch" type="button" data-act="codex-fast" id="pv-codex-fast" aria-label="Fast 模式" aria-pressed="${codex.fastMode === true}">Fast</button>`);
   }
   body += openaiChannelOption();

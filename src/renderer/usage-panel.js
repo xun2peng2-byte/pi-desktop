@@ -1,4 +1,4 @@
-// Token 使用看板：请求日志、Provider 统计、模型统计。
+// 本地 Agent 用量、速度档位、趋势与逐笔计价。
 "use strict";
 
 /* global escapeHtml, fmtTokens */
@@ -17,8 +17,10 @@ window.UsagePanel = (() => {
     provider: "all",
     model: "all",
     data: null,
-    codexFast: false,
-    statusRequestId: 0,
+    agent: "all",
+    mode: "all",
+    metric: "total",
+    expanded: null,
     loading: false,
     timer: null,
     pollTimer: null,
@@ -36,6 +38,7 @@ window.UsagePanel = (() => {
 
   function range() {
     const end = now();
+    if (up.from === "all") return { from: 0, to: dateEnd(end) };
     if (up.from === "custom") {
       let start = up.customFrom ? new Date(`${up.customFrom}T00:00:00`) : end;
       let finish = up.customTo ? new Date(`${up.customTo}T23:59:59.999`) : end;
@@ -52,8 +55,14 @@ window.UsagePanel = (() => {
     return Math.round(Number(n) || 0).toLocaleString("en-US");
   }
 
-  function fmtMoney(n) {
-    return `$${(Number(n) || 0).toFixed(4)}`;
+  const compactTokenFormat = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 2 });
+
+  function fmtCompactTokens(n) {
+    return compactTokenFormat.format(Number(n) || 0);
+  }
+
+  function fmtMoney(n, digits = 4) {
+    return moneyFor({ cost: Number(n) || 0 }, digits);
   }
 
   function fmtRate(n) {
@@ -80,7 +89,8 @@ window.UsagePanel = (() => {
   function fmtDateTime(ms) {
     if (!ms) return "未知时间";
     const d = new Date(ms);
-    return `${d.getMonth() + 1}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    const day = up.from === "today" ? "" : `${d.getMonth() + 1}/${pad(d.getDate())} `;
+    return `${day}${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
   }
 
   function icon(kind) {
@@ -121,57 +131,97 @@ window.UsagePanel = (() => {
     </div>`;
   }
 
-  function latencyCard(firstTokenMs, totalDurationMs, tokensPerSecond) {
-    return `<div class="usage-metric-card latency">
-      <div class="usage-metric-label">平均性能</div>
-      ${latencyPair(firstTokenMs, totalDurationMs, tokensPerSecond)}
-    </div>`;
+  function totals() {
+    return up.data?.summary || { input: 0, output: 0, total: 0, requests: 0, cacheRead: 0, cacheWrite: 0 };
   }
 
-  function totals() {
-    return (up.data && up.data.summary) || {
-      total: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0,
-      requests: 0, cost: 0, cacheRate: 0, successRate: 0,
-      avgFirstTokenMs: null, avgTotalDurationMs: null, avgTokensPerSecond: null,
+  const modeNames = { fast: "Fast", standard: "普通", unknown: "未知", other: "其他" };
+  const sourceNames = { manual: "本机自定义", catalog: "公开单价", configured: "模型配置", recorded: "日志金额", missing: "未定价" };
+  const origins = { settings: "按会话设置推断，实际处理档位可能不同", response: "来自本次响应", log: "来自请求日志" };
+
+  function moneyFor(item, digits = 4) {
+    if (item.requests && item.unpriced === item.requests) return "未定价";
+    const value = item.cost || 0;
+    const amount = value > 0 && value < 10 ** -digits ? "<$" + (10 ** -digits).toFixed(digits) : "$" + value.toFixed(digits);
+    return amount + (item.unpriced ? " *" : "");
+  }
+
+  function modeBadge(mode, origin) {
+    const hint = origins[origin] || (mode === "unknown" ? "日志没有明确档位，不推断为 Fast" : modeNames[mode]);
+    return `<span class="usage-mode is-${mode}" data-tip="${hint}">${mode === "fast" ? '<svg viewBox="0 0 12 14" aria-hidden="true"><path d="M7 1 2 8h4l-1 5 5-7H6z"/></svg>' : ""}${modeNames[mode] || "未知"}${origin === "settings" ? '<i>估</i>' : ""}</span>`;
+  }
+
+  function chartBuckets(data) {
+    if (!data?.trend?.length) return [];
+    const period = data.period;
+    const byTime = new Map(data.trend.map((r) => [r.timestamp, r]));
+    const d = new Date(data.range.from || data.trend[0].timestamp);
+    d.setHours(0, 0, 0, 0);
+    if (period === "month") d.setDate(1);
+    const buckets = [];
+    while (+d <= data.range.to && buckets.length < 240) {
+      const label = period === "hour" ? pad(d.getHours()) + ":00" : period === "day"
+        ? (d.getMonth() + 1) + "/" + d.getDate() : d.getFullYear() + "/" + pad(d.getMonth() + 1);
+      buckets.push({ label, ...byTime.get(+d) });
+      if (period === "hour") d.setTime(+d + 3600000);
+      else if (period === "day") d.setDate(d.getDate() + 1);
+      else d.setMonth(d.getMonth() + 1);
+    }
+    return buckets;
+  }
+
+  function renderTrend(d) {
+    const metrics = { total: "Tokens", requests: "请求", cost: "费用" };
+    const fastKey = { total: "fastTokens", requests: "fastRequests", cost: "fastCost" }[up.metric];
+    const buckets = chartBuckets(up.data);
+    const max = Math.max(0, ...buckets.map((r) => r[up.metric] || 0));
+    const magnitude = 10 ** Math.floor(Math.log10(max || 1));
+    const ceiling = Math.ceil((max || 1) / magnitude) * magnitude;
+    const fmt = (n) => {
+      if (up.metric === "cost") return "$" + n.toFixed(n && n < 0.1 ? 4 : 2);
+      return up.metric === "total" ? fmtCompactTokens(n) : fmtTokens(n);
     };
+    const stride = Math.max(1, Math.ceil(buckets.length / 8));
+    const graph = buckets.map((r, i) => {
+      const value = r[up.metric] || 0;
+      const fast = r[fastKey] || 0;
+      const tip = `${r.label} · ${fmtExactTokens(r.total)} Tokens · ${fmtExactTokens(r.requests)} 次（Fast ${r.fastRequests || 0}） · ${moneyFor(r)}`;
+      return `<div class="usage-bin" data-tip="${escapeHtml(tip)}">
+        <div class="usage-bar" style="height:${value / ceiling * 100}%"><div style="height:${value ? fast / value * 100 : 0}%"></div></div>
+        ${i % stride ? "" : `<span>${r.label}</span>`}
+      </div>`;
+    }).join("");
+    return `<div class="usage-trend">
+      <div class="usage-trend-head"><strong>使用趋势</strong><span class="usage-axis-title">${escapeHtml(rangeLabel())}</span>
+        <div class="usage-legend"><span>非 Fast / 未知</span><span>Fast</span></div>
+        <div class="usage-switch">${Object.entries(metrics).map(([id, title]) => `<button data-usage-metric="${id}" aria-pressed="${up.metric === id}">${title}</button>`).join("")}</div>
+      </div>
+      ${buckets.length && !(up.metric === "cost" && d.unpriced === d.requests) ? `<div class="usage-y-axis">${[1, 0.5, 0].map((scale) => `<div style="top:${(1 - scale) * 100}%"><span>${fmt(ceiling * scale)}</span></div>`).join("")}
+        <div class="usage-plot">${graph}</div></div>` : '<div class="usage-plot-empty">暂无可显示的数据</div>'}
+    </div>`;
   }
 
   function renderSummary() {
     const d = totals();
-    const cacheBase = d.input + d.cacheRead + d.cacheWrite;
-    const cacheReadPct = d.cacheRate || 0;
+    const errors = up.data?.sourceErrors || [];
+    const notes = [];
+    if (errors.length) notes.push(errors.join("、") + " 部分日志读取失败");
+    if (d.unpriced) notes.push(`* ${fmtExactTokens(d.unpriced)} 次未定价，未计入费用`);
     return `<div class="usage-summary">
-      <div class="usage-summary-head">
-        <div>
-          <div class="usage-kicker">Token 使用总览${up.codexFast ? '<span class="usage-fast-badge" data-tip="Codex 官方订阅当前已开启 Fast；历史请求不一定使用 Fast">Codex 官方订阅 · Fast 已开启</span>' : ""}</div>
-          <div class="usage-total">${fmtExactTokens(d.total)} <span>tokens</span></div>
-          <div class="usage-range">${escapeHtml(rangeLabel())}</div>
-        </div>
-        <div class="usage-summary-side">
-          <div><span>请求数</span><strong>${fmtExactTokens(d.requests)}</strong></div>
-          <div data-tip="按模型配置价格估算；Codex Fast 按订阅套餐额度 ×2.5 折算，非实际美元扣费。官方额度接口已包含 Fast 消耗，不重复乘倍数。未记录档位的历史请求不追溯加价。"><span>估算总成本</span><strong class="money">${fmtMoney(d.cost)}</strong></div>
-        </div>
-      </div>
       <div class="usage-metric-grid">
-        ${metricCard("新增输入", fmtExactTokens(d.input), `${fmtRate(cacheBase ? d.input / cacheBase * 100 : 0)} 计费输入`, "input")}
-        ${metricCard("Output", fmtExactTokens(d.output), "生成与推理输出", "output")}
-        ${metricCard("缓存读取", fmtExactTokens(d.cacheRead), `命中率 ${fmtRate(cacheReadPct)}`, "cache")}
-        ${metricCard("缓存写入", fmtExactTokens(d.cacheWrite), "写入缓存 tokens", "write")}
+        ${metricCard("预估费用 · USD", moneyFor(d, 2), d.unpriced ? `${d.requests - d.unpriced} / ${d.requests} 次已计价` : "按 Token 估算，非订阅账单", "cost")}
+        ${metricCard("请求次数", fmtExactTokens(d.requests), (up.data?.modes || []).map((item) => modeNames[item.mode] + " " + fmtExactTokens(item.requests) + " 次").join(" · ") || "暂无请求", "requests")}
+        ${metricCard("总 Tokens", fmtCompactTokens(d.total), `新增输入 ${fmtCompactTokens(d.input)} · 输出 ${fmtCompactTokens(d.output)}`, "input")}
+        ${metricCard("缓存命中率", fmtRate(d.cacheRate), `读取 ${fmtCompactTokens(d.cacheRead)} · 写入 ${fmtCompactTokens(d.cacheWrite)}`, "cache")}
       </div>
-      <div class="usage-cache-row">
-        <div class="usage-cache-label"><span>缓存命中率</span><strong>${fmtRate(cacheReadPct)}</strong></div>
-        <div class="usage-cache-track"><span style="width:${Math.min(100, Math.max(0, cacheReadPct))}%"></span></div>
-        <div class="usage-cache-foot"><span>${fmtExactTokens(d.cacheRead)} cache read</span><span>${fmtExactTokens(cacheBase)} 输入缓存基数</span></div>
-      </div>
-      <div class="usage-secondary-grid">
-        ${metricCard("成功率", fmtRate(d.successRate), `${fmtExactTokens(d.success)} / ${fmtExactTokens(d.requests)} 成功`, "success")}
-        ${latencyCard(d.avgFirstTokenMs, d.avgTotalDurationMs, d.avgTokensPerSecond)}
-      </div>
+      ${notes.length ? `<div class="usage-warnings">${escapeHtml(notes.join(" · "))}</div>` : ""}
+      ${renderTrend(d)}
     </div>`;
   }
 
   function rangeLabel() {
-    if (up.from === "today") return `今天 · ${isoDate(now())}`;
+    if (up.from === "today") return "今天";
+    if (up.from === "all") return "全部时间";
     if (up.from === "7d") return "最近 7 天";
     if (up.from === "30d") return "最近 30 天";
     return `${up.customFrom || "开始"} 至 ${up.customTo || "今天"}`;
@@ -184,7 +234,7 @@ window.UsagePanel = (() => {
       value,
       ariaLabel: label,
       valueTip: true,
-      searchPlaceholder: field === "provider" ? "搜索供应商" : undefined,
+      searchPlaceholder: field === "provider" ? "搜索供应商" : field === "model" ? "搜索模型" : undefined,
       triggerAttrs: { "data-usage-select": field },
       options: options.map((option) => ({
         value: option.value,
@@ -195,130 +245,173 @@ window.UsagePanel = (() => {
   }
 
   function renderFilters() {
-    const d = up.data || {};
-    const providers = (d.filters && d.filters.providers) || [];
-    const models = (d.filters && d.filters.models) || [];
-    const rangeOptions = [
-      { value: "today", label: "今天" },
-      { value: "7d", label: "最近 7 天" },
-      { value: "30d", label: "最近 30 天" },
-      { value: "custom", label: "自定义" },
-    ];
-    const providerOptions = [
-      { value: "all", label: "全部 Provider" },
-      ...providers.map((provider) => ({ value: provider.id, label: provider.name || provider.id })),
-    ];
-    const modelOptions = [
-      { value: "all", label: "全部模型" },
-      ...models
-        .filter((model) => up.provider === "all" || model.provider === up.provider)
-        .map((model) => ({
-          value: model.id,
-          label: `${model.providerName || model.provider} / ${model.model}`,
-        })),
-    ];
+    const { agents = [], providers = [], models = [] } = up.data?.filters || {};
+    const choices = [{ id: "all", name: "全部" }, ...agents];
+    const filter = (field, name, value, options) => `<div class="usage-filter-group usage-${field}-filter">${renderDropdown(field, name, value, options)}</div>`;
     return `<div class="usage-filterbar">
-      <div class="usage-filter-group usage-range-filter">
-        <label class="usage-filter-label">时间</label>
-        ${renderDropdown("range", "时间范围", up.from, rangeOptions)}
+      <div class="usage-switch usage-agent-switch" aria-label="Agent">
+        ${choices.map((a) => `<button data-usage-agent="${a.id}" aria-pressed="${up.agent === a.id}" data-tip="${escapeHtml(a.name)}${a.id === "all" ? " Agent" : " · 时段内 " + a.requests + " 次"}">${a.id === "all" ? "" : `<i class="usage-dot agent-${a.id}"></i>`}${escapeHtml(a.name)}</button>`).join("")}
       </div>
-      ${up.from === "custom" ? `<div class="usage-date-fields">
-        <input type="date" data-usage-field="custom-from" value="${escapeHtml(up.customFrom)}" aria-label="开始日期">
-        <span>至</span>
-        <input type="date" data-usage-field="custom-to" value="${escapeHtml(up.customTo)}" aria-label="结束日期">
-      </div>` : ""}
-      <div class="usage-filter-group usage-provider-filter">
-        <label class="usage-filter-label">Provider</label>
-        ${renderDropdown("provider", "Provider", up.provider, providerOptions)}
+      <div class="usage-controls">
+        ${filter("mode", "速度模式", up.mode, [{ value: "all", label: "全部模式" },
+          ...Object.entries(modeNames).map(([value, label]) => ({ value, label }))])}
+        ${filter("provider", "供应商", up.provider, [{ value: "all", label: "全部供应商" },
+          ...providers.map((p) => ({ value: p.id, label: p.name || p.id }))])}
+        ${filter("model", "模型", up.model, [{ value: "all", label: "全部模型" },
+          ...models.filter((m) => up.provider === "all" || m.provider === up.provider)
+            .map((m) => ({ value: m.id, label: (m.providerName || m.provider) + " / " + m.model }))])}
+        ${filter("range", "时间范围", up.from, [
+          { value: "today", label: "今天" }, { value: "7d", label: "近 7 天" },
+          { value: "30d", label: "近 30 天" }, { value: "all", label: "全部时间" }, { value: "custom", label: "自定义" }])}
+        ${up.from === "custom" ? `<div class="usage-date-fields">
+          <input type="date" data-usage-field="custom-from" value="${escapeHtml(up.customFrom)}" aria-label="开始日期">
+          <span>至</span><input type="date" data-usage-field="custom-to" value="${escapeHtml(up.customTo)}" aria-label="结束日期">
+        </div>` : ""}
       </div>
-      <div class="usage-filter-group usage-model-filter">
-        <label class="usage-filter-label">模型</label>
-        ${renderDropdown("model", "模型", up.model, modelOptions)}
-      </div>
-      <button class="icon-btn usage-refresh" data-usage-action="refresh" data-tip="刷新用量数据">${icon("refresh")}</button>
     </div>`;
   }
 
   function renderTabs() {
-    const tabs = [
-      ["requests", "请求日志", "requests"],
-      ["providers", "Provider 统计", "provider"],
-      ["models", "模型统计", "model"],
-    ];
-    return `<div class="usage-view-tabs">${tabs.map(([id, label, ico]) =>
-      `<button class="usage-view-tab ${up.tab === id ? "active" : ""}" data-usage-tab="${id}">${icon(ico)}<span>${label}</span></button>`).join("")}</div>`;
+    const tabs = { requests: "请求日志", agents: "Agent", providers: "供应商", models: "模型", prices: "计价明细" };
+    return `<div class="usage-view-tabs">${Object.entries(tabs).map(([id, label]) =>
+      `<button class="usage-view-tab ${up.tab === id ? "active" : ""}" data-usage-tab="${id}" aria-pressed="${up.tab === id}">${label}</button>`).join("")}</div>`;
+  }
+
+  function priceCell(rate) {
+    return rate == null ? "—" : "$" + Number(rate.toFixed(6));
+  }
+
+  function requestDetail(r) {
+    const u = r.usage;
+    const p = r.pricing;
+    const components = Object.entries(rateLabels).map(([k, name]) => {
+      const formula = p.rates ? ` × ${priceCell(p.rates[k])} / 百万` : "";
+      return `<div><span>${name}</span> ${fmtExactTokens(u[k])}${formula}${p.rates ? `<strong>${fmtMoney(u.cost[k], 7)}</strong>` : ""}</div>`;
+    }).join("");
+    const description = [
+      sourceNames[p.source], p.longContext ? "长上下文" : "", p.multiplier > 1 ? `Fast ×${p.multiplier}（已计入单价）` : "",
+      origins[u.tierSource] || (p.source === "recorded" ? "档位未知" : "档位未知，未加收 Fast 费用"),
+      u.cacheWrite1h ? `其中 ${fmtExactTokens(u.cacheWrite1h)} 个 1 小时缓存写入按 1.6 倍写入价计算` : "",
+      r.thinkingLevel ? "思考强度 " + r.thinkingLevel : "", r.sourceLabel, (r.agent === "codex" ? "估算首字 " : "首字 ") + fmtDuration(r.firstTokenMs),
+      "总耗时 " + fmtDuration(r.totalDurationMs),
+    ].filter(Boolean).join(" · ");
+    return `<tr class="usage-detail"><td colspan="10"><div class="usage-detail-info">${escapeHtml(description)}</div>
+      <div class="usage-formula">${components}</div></td></tr>`;
   }
 
   function renderRequests() {
-    const rows = (up.data && up.data.requests) || [];
-    if (!rows.length) return emptyState("当前时间范围暂无请求记录");
-    const total = Number(up.data.totalRequests) || rows.length;
-    const start = Math.min(total, up.offset + 1);
-    const end = Math.min(total, up.offset + rows.length);
+    const rows = up.data?.requests || [];
+    if (!rows.length) return emptyState("当前筛选条件下暂无请求记录");
+    const total = up.data.totalRequests;
+    const end = up.offset + rows.length;
     return `<div class="usage-table-wrap"><table class="usage-table usage-request-table">
-      <thead><tr><th>时间</th><th>Provider</th><th>计费模型</th><th>思考强度</th><th class="num">输入</th><th class="num">输出</th><th class="num">缓存</th><th class="num">总成本</th><th class="num">延迟 / TPS</th><th>状态</th><th>来源</th></tr></thead>
-      <tbody>${rows.map((r) => {
-        const u = r.usage || {};
-        const status = r.success ? "成功" : "失败";
-        return `<tr${r.cacheDrop ? ' class="usage-cache-drop"' : ""}>
-          <td class="mono">${fmtDateTime(r.timestamp)}</td>
-          <td>${escapeHtml(r.providerName || r.provider)}</td>
-          <td class="mono">${escapeHtml(r.model)}${r.provider === "openai-codex" && ["priority", "fast"].includes(u.serviceTier) ? '<span class="usage-fast-badge" data-tip="本次请求使用 Fast：订阅套餐额度 ×2.5 折算，非实际美元扣费">Fast ×2.5</span>' : ""}</td>
-          <td>${escapeHtml(r.thinkingLevel || "-")}</td>
-          <td class="num"><strong>${fmtExactTokens(u.input)}</strong><small>R${fmtExactTokens(u.cacheRead)}</small></td>
-          <td class="num">${fmtExactTokens(u.output)}</td>
-          <td class="num cache-num"${r.cacheDrop ? ' data-tip="缓存命中率骤降：前缀缓存可能已被破坏（压缩/插入提醒/字段变化）"' : ""}>${fmtExactTokens(u.cacheRead)}${r.cacheDrop ? '<span class="usage-drop-badge">骤降</span>' : ""}</td>
-          <td class="num money">${fmtMoney(u.cost && u.cost.total)}</td>
-          <td class="num usage-latency-cell">${latencyPair(r.firstTokenMs, r.totalDurationMs, r.tokensPerSecond)}</td>
-          <td><span class="usage-status ${r.success ? "ok" : "error"}">${status}</span></td>
-          <td><span class="usage-source">${escapeHtml(r.sourceLabel || r.sourceType || "请求")}</span></td>
-        </tr>`;
+      <thead><tr><th>时间</th><th>Agent / 供应商</th><th>模型</th><th>模式</th><th class="num">新增输入</th><th class="num">输出</th><th class="num">缓存读取</th><th class="num">费用</th><th class="num">速度</th><th>状态</th></tr></thead>
+      <tbody>${rows.map((r, index) => {
+        const u = r.usage;
+        const expanded = up.expanded === r.id;
+        const amount = r.pricing.source === "missing" ? "未定价" : fmtMoney(u.cost.total);
+        return `<tr class="usage-log${r.cacheDrop ? " usage-cache-drop" : ""}" data-usage-log="${index}">
+          <td class="usage-time"><button aria-label="展开计价详情" aria-expanded="${expanded}">${icon("right")}${fmtDateTime(r.timestamp)}</button></td>
+          <td><i class="usage-dot agent-${r.agent}"></i>${escapeHtml(r.agentName)}<small>${escapeHtml(r.providerName || r.provider)}</small></td>
+          <td class="mono" data-tip="${escapeHtml(r.model)}">${escapeHtml(r.model)}</td>
+          <td>${modeBadge(r.pricing.mode, u.tierSource)}</td>
+          <td class="num">${fmtExactTokens(u.input)}</td><td class="num">${fmtExactTokens(u.output)}</td>
+          <td class="num cache-num">${fmtExactTokens(u.cacheRead)}${r.cacheDrop ? '<span class="usage-drop-badge" data-tip="缓存命中率骤降">骤降</span>' : ""}</td>
+          <td class="num money" data-tip="点击查看计价详情">${escapeHtml(amount)}</td>
+          <td class="num" data-tip="首字 ${fmtDuration(r.firstTokenMs)} · 总耗时 ${fmtDuration(r.totalDurationMs)}">${r.tokensPerSecond == null ? "—" : (r.agent === "codex" ? "≈" : "") + fmtTps(r.tokensPerSecond) + " t/s"}</td>
+          <td><span class="usage-status ${r.success ? "ok" : "error"}">${r.success ? "成功" : "失败"}</span></td>
+        </tr>${expanded ? requestDetail(r) : ""}`;
       }).join("")}</tbody>
     </table></div><div class="usage-table-foot">
-      <span>第 ${fmtExactTokens(start)}-${fmtExactTokens(end)} 条，共 ${fmtExactTokens(total)} 条</span>
+      <span>第 ${fmtExactTokens(up.offset + 1)}–${fmtExactTokens(end)} 条，共 ${fmtExactTokens(total)} 条</span>
       <span class="usage-page-controls">
-        <button type="button" class="icon-btn" data-usage-page="previous" data-tip="上一页" ${up.offset <= 0 ? "disabled" : ""}>${icon("left")}</button>
-        <button type="button" class="icon-btn" data-usage-page="next" data-tip="下一页" ${end >= total ? "disabled" : ""}>${icon("right")}</button>
+        <button type="button" class="icon-btn" data-usage-page="previous" aria-label="上一页" ${up.offset <= 0 ? "disabled" : ""}>${icon("left")}</button>
+        <button type="button" class="icon-btn" data-usage-page="next" aria-label="下一页" ${end >= total ? "disabled" : ""}>${icon("right")}</button>
       </span>
     </div>`;
   }
 
-  function renderProviders() {
-    const rows = (up.data && up.data.providers) || [];
-    if (!rows.length) return emptyState("当前时间范围暂无 Provider 数据");
+  function renderGroups() {
+    const rows = up.data?.[up.tab] || [];
+    if (!rows.length) return emptyState("当前筛选条件下暂无数据");
+    const title = { agents: "Agent", providers: "供应商", models: "模型" }[up.tab];
     return `<div class="usage-table-wrap"><table class="usage-table">
-      <thead><tr><th>Provider</th><th class="num">请求数</th><th class="num">Tokens</th><th class="num">输入 / 输出</th><th class="num">缓存命中率</th><th class="num">成本</th><th class="num">成功率</th><th class="num">平均性能</th></tr></thead>
+      <thead><tr><th>${title}</th><th class="num">请求</th><th class="num">Fast</th><th class="num">Tokens</th><th class="num">新增输入 / 输出</th><th class="num">命中率</th><th class="num">费用</th><th class="num">成功率</th><th class="num">平均性能</th></tr></thead>
       <tbody>${rows.map((r) => `<tr>
-        <td class="usage-primary">${escapeHtml(r.providerName || r.provider)}</td>
+        <td class="usage-primary">${r.agent ? `<i class="usage-dot agent-${r.agent}"></i>` : ""}${escapeHtml(r.name || r.model || r.providerName)}
+          ${r.model ? `<small>${escapeHtml(r.providerName)}</small>` : ""}</td>
         <td class="num">${fmtExactTokens(r.requests)}</td>
-        <td class="num strong-num">${fmtExactTokens(r.total)}</td>
-        <td class="num">${fmtExactTokens(r.input)} / ${fmtExactTokens(r.output)}</td>
+        <td class="num">${fmtExactTokens(r.fastRequests)}</td>
+        <td class="num strong-num" data-tip="${fmtExactTokens(r.total)} Tokens">${fmtCompactTokens(r.total)}</td>
+        <td class="num" data-tip="新增输入 ${fmtExactTokens(r.input)} · 输出 ${fmtExactTokens(r.output)}">${fmtCompactTokens(r.input)} / ${fmtCompactTokens(r.output)}</td>
         <td class="num cache-num">${fmtRate(r.cacheRate)}</td>
-        <td class="num money">${fmtMoney(r.cost)}</td>
+        <td class="num money">${escapeHtml(moneyFor(r))}<small>均 ${escapeHtml(moneyFor({ ...r, cost: r.cost / Math.max(1, r.requests - r.unpriced) }))}</small></td>
         <td class="num">${fmtRate(r.successRate)}</td>
         <td class="num usage-latency-cell">${latencyPair(r.avgFirstTokenMs, r.avgTotalDurationMs, r.avgTokensPerSecond)}</td>
       </tr>`).join("")}</tbody>
     </table></div>`;
   }
 
-  function renderModels() {
-    const rows = (up.data && up.data.models) || [];
-    if (!rows.length) return emptyState("当前时间范围暂无模型数据");
-    return `<div class="usage-table-wrap"><table class="usage-table">
-      <thead><tr><th>模型</th><th>Provider</th><th class="num">请求数</th><th class="num">Tokens</th><th class="num">输入</th><th class="num">Output</th><th class="num">缓存命中率</th><th class="num">总成本</th><th class="num">平均成本</th><th class="num">平均性能</th></tr></thead>
-      <tbody>${rows.map((r) => `<tr>
-        <td class="usage-primary mono">${escapeHtml(r.model)}</td>
-        <td>${escapeHtml(r.providerName || r.provider)}</td>
-        <td class="num">${fmtExactTokens(r.requests)}</td>
-        <td class="num strong-num">${fmtExactTokens(r.total)}</td>
-        <td class="num">${fmtExactTokens(r.input)}</td>
-        <td class="num">${fmtExactTokens(r.output)}</td>
-        <td class="num cache-num">${fmtRate(r.cacheRate)}</td>
-        <td class="num money">${fmtMoney(r.cost)}</td>
-        <td class="num money">${fmtMoney(r.requests ? r.cost / r.requests : 0)}</td>
-        <td class="num usage-latency-cell">${latencyPair(r.avgFirstTokenMs, r.avgTotalDurationMs, r.avgTokensPerSecond)}</td>
-      </tr>`).join("")}</tbody>
-    </table></div>`;
+  const RATE_STORAGE = "pi.usage.rates.v1";
+  const rateLabels = { input: "新增输入", output: "输出", cacheRead: "缓存读取", cacheWrite: "缓存写入" };
+
+  function readRates() {
+    try {
+      const rates = JSON.parse(localStorage.getItem(RATE_STORAGE) || "[]");
+      return Array.isArray(rates) ? rates.filter((row) => row && typeof row.model === "string") : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function editRate(row) {
+    if (!row) return;
+    const dialog = document.createElement("dialog");
+    dialog.className = "usage-price-editor";
+    dialog.setAttribute("aria-label", "自定义计价");
+    const { provider, model, mode, longContext } = row;
+    dialog.innerHTML = `<form>
+      <h3>自定义计价</h3>
+      <strong>${escapeHtml(row.providerName)} / ${escapeHtml(model)} · ${modeNames[mode]}${longContext ? " · 长上下文" : ""}</strong>
+      <p>填写这一档的最终单价，单位为美元 / 百万 Token。仅在本机用量统计中重算历史和新请求，不再叠加 Fast 或长上下文倍率。</p>
+      <div>${Object.entries(rateLabels).map(([key, label]) => `<label>${label}<input type="number" name="${key}" required min="0" max="1000000" step="any" value="${row.rates?.[key] ?? ""}"></label>`).join("")}</div>
+      <footer>${row.source === "manual" ? '<button type="button" data-reset>恢复默认</button>' : ""}
+        <button type="button" data-cancel>取消</button><button type="submit">保存并重算</button></footer>
+      </form>`;
+    const form = dialog.querySelector("form");
+    const save = (rates) => {
+      const next = readRates().filter((entry) => entry.provider !== provider || entry.model !== model
+        || entry.mode !== mode || entry.longContext !== longContext);
+      if (rates) next.push({ provider, model, mode, longContext, rates });
+      try { localStorage.setItem(RATE_STORAGE, JSON.stringify(next)); }
+      catch { ctx.toast("无法保存本地单价", "error"); return; }
+      dialog.close();
+      refresh();
+    };
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      save(Object.fromEntries(Object.keys(rateLabels).map((key) => [key, form.elements.namedItem(key).valueAsNumber])));
+    });
+    dialog.querySelector("[data-reset]")?.addEventListener("click", () => save(null));
+    dialog.querySelector("[data-cancel]").addEventListener("click", () => dialog.close());
+    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    panel().append(dialog);
+    dialog.showModal();
+  }
+
+  function renderPrices() {
+    const prices = up.data?.prices || [];
+    if (!prices.length) return emptyState("当前筛选条件下暂无计价记录");
+    return `<p class="usage-rules">单价为每百万 Token 的美元估值，已计入速度档位和上下文长度。以响应档位为先，仅有会话设置时标“估”。档位未知时不加收 Fast 费用。未定价的请求不计入总费用。</p>
+      <div class="usage-table-wrap"><table class="usage-table">
+      <thead><tr><th>模型 / 供应商</th><th>模式</th><th>依据</th><th class="num">新增输入</th><th class="num">输出</th><th class="num">缓存读取</th><th class="num">缓存写入</th><th class="num">请求</th><th class="num">费用</th><th></th></tr></thead>
+      <tbody>${prices.map((r, i) => `<tr>
+        <td>${escapeHtml(r.model)}<small>${escapeHtml(r.providerName)}</small></td>
+        <td>${modeBadge(r.mode)}${r.longContext ? "<small>长上下文</small>" : ""}</td>
+        <td>${sourceNames[r.source]}</td>
+        ${["input", "output", "cacheRead", "cacheWrite"].map((key) => `<td class="num">${priceCell(r.rates?.[key])}</td>`).join("")}
+        <td class="num">${fmtExactTokens(r.requests)}</td><td class="num">${escapeHtml(moneyFor(r))}</td>
+        <td>${r.source === "recorded" ? "" : `<button class="usage-edit-rate" data-usage-rate="${i}">${r.source === "missing" ? "补单价" : "调价"}</button>`}</td></tr>`).join("")}</tbody></table></div>`;
   }
 
   function loadingContent() {
@@ -332,9 +425,10 @@ window.UsagePanel = (() => {
     if (shell && shell.querySelectorAll("[data-usage-region]").length === 4) return shell;
     renderedRegions.clear();
     el.innerHTML = `<header class="ui-panel-head usage-head">
-        <span class="ui-panel-title"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 12.5V8.8M6.3 12.5V5.6M9.7 12.5V3.5M13 12.5v-6"/><path d="M2 13.5h12"/></svg>用量</span>
-        <span class="ui-panel-context usage-head-sub">所有会话的请求、缓存与成本</span>
-        <div class="ui-panel-actions"><span class="ui-live" data-tip="新请求完成后自动刷新">实时</span><span class="ui-panel-sep" aria-hidden="true"></span>
+        <span class="ui-panel-title"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 12.5V8.8M6.3 12.5V5.6M9.7 12.5V3.5M13 12.5v-6"/><path d="M2 13.5h12"/></svg>用量统计</span>
+        <div class="ui-panel-actions"><span class="ui-live" data-tip="仅在面板打开时读取本地用量记录">本地日志 · 每 10 秒更新</span>
+        <button class="ui-icon-btn usage-refresh" data-usage-action="refresh" data-tip="立即刷新" aria-label="立即刷新">${icon("refresh")}</button>
+        <span class="ui-panel-sep" aria-hidden="true"></span>
         <button class="ui-icon-btn" type="button" data-usage-close data-tip="回到会话" aria-label="回到会话"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg></button></div>
       </header>
       <div class="usage-panel-inner" data-usage-shell>
@@ -411,7 +505,7 @@ window.UsagePanel = (() => {
 
   function contentMarkup() {
     if (up.loading && !up.data) return loadingContent();
-    return up.tab === "requests" ? renderRequests() : up.tab === "providers" ? renderProviders() : renderModels();
+    return up.tab === "requests" ? renderRequests() : up.tab === "prices" ? renderPrices() : renderGroups();
   }
 
   function setRefreshing(refreshing) {
@@ -437,6 +531,9 @@ window.UsagePanel = (() => {
       from: current.from,
       to: current.to,
       provider: up.provider,
+      agent: up.agent,
+      mode: up.mode,
+      rates: readRates(),
       model: up.model,
       limit: REQUEST_PAGE_SIZE,
       offset: up.tab === "requests" ? up.offset : 0,
@@ -445,23 +542,7 @@ window.UsagePanel = (() => {
   }
 
   function queryKey(params) {
-    return JSON.stringify([params.from, params.to, params.provider, params.model, params.limit, params.offset, params.includeRequests]);
-  }
-
-  async function refreshCodexStatus() {
-    const requestId = ++up.statusRequestId;
-    try {
-      const result = await ctx.api.getCodexAccountStatus();
-      if (!up.open || requestId !== up.statusRequestId) return;
-      if (!result || !result.ok) throw new Error((result && result.error) || "读取 Codex 账户状态失败");
-      up.codexFast = result.connected === true && result.fastMode === true;
-      render({ filters: false, tabs: false, content: false });
-    } catch (error) {
-      if (!up.open || requestId !== up.statusRequestId) return;
-      up.codexFast = false;
-      render({ filters: false, tabs: false, content: false });
-      ctx.toast(errorText(error), "error");
-    }
+    return JSON.stringify(params);
   }
 
   async function refresh() {
@@ -543,6 +624,12 @@ window.UsagePanel = (() => {
         up.customFrom = isoDate(now());
         up.customTo = isoDate(now());
       }
+    } else if (field === "agent") {
+      up.agent = value;
+      up.provider = "all";
+      up.model = "all";
+    } else if (field === "mode") {
+      up.mode = value;
     } else if (field === "provider") {
       up.provider = value;
       up.model = "all";
@@ -561,6 +648,21 @@ window.UsagePanel = (() => {
       if (window.WorkspaceTabs) WorkspaceTabs.togglePanel("usage");
       return;
     }
+    const edit = e.target.closest("[data-usage-rate]");
+    if (edit) return editRate(up.data.prices[Number(edit.dataset.usageRate)]);
+    const agent = e.target.closest("[data-usage-agent]");
+    if (agent) return applyFilter("agent", agent.dataset.usageAgent);
+    const metric = e.target.closest("[data-usage-metric]");
+    if (metric) {
+      up.metric = metric.dataset.usageMetric;
+      return render({ filters: false, tabs: false, content: false });
+    }
+    const log = e.target.closest("[data-usage-log]");
+    if (log) {
+      const selected = up.data.requests[Number(log.dataset.usageLog)];
+      up.expanded = up.expanded === selected.id ? null : selected.id;
+      return render({ filters: false, summary: false, tabs: false });
+    }
     const tab = e.target.closest("[data-usage-tab]");
     if (tab) {
       up.tab = tab.dataset.usageTab;
@@ -572,7 +674,6 @@ window.UsagePanel = (() => {
     const action = e.target.closest("[data-usage-action]");
     if (action && action.dataset.usageAction === "refresh") {
       refresh();
-      refreshCodexStatus();
     }
     const page = e.target.closest("[data-usage-page]");
     if (page && !page.disabled) {
@@ -612,8 +713,7 @@ window.UsagePanel = (() => {
     panel().classList.remove("hidden");
     render();
     refresh();
-    refreshCodexStatus();
-    // Other pi processes can write session files without emitting renderer events.
+    // Other agents can write session files without emitting renderer events.
     up.pollTimer = setInterval(() => {
       if (up.open && !document.hidden) refresh();
     }, 10000);
@@ -623,10 +723,11 @@ window.UsagePanel = (() => {
   function clearContext() {
     if (!up.open && !up.pollTimer) return;
     up.open = false;
+    panel().querySelector(".usage-price-editor")?.close();
     up.requestId += 1;
     up.refreshQueued = false;
     up.loading = false;
-    up.statusRequestId += 1;
+    up.expanded = null;
     clearTimeout(up.timer);
     clearInterval(up.pollTimer);
     up.pollTimer = null;
@@ -639,7 +740,7 @@ window.UsagePanel = (() => {
   function closeContext() {
     clearContext();
     up.data = null;
-    up.codexFast = false;
+    up.expanded = null;
     up.offset = 0;
     const el = panel();
     el.replaceChildren();
