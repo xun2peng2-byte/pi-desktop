@@ -340,8 +340,11 @@
   }
 
   /** 构建消息底部的「来源」条 DOM（不阻塞正文显示，按需展开）。 */
-  function buildSourcesBar(sources = []) {
-    const list = mergeSourceList(sources);
+  function buildSourcesBar(sources = [], include = () => true) {
+    // 先编号后筛选，正文中已登记的 [n] 仍指向原来源。
+    const list = mergeSourceList(sources)
+      .map((source, idx) => ({ ...source, index: idx + 1 }))
+      .filter(include);
     if (!list.length || typeof document === "undefined") return null;
     list.forEach((s) => sessionRegistry.register(s));
 
@@ -365,17 +368,17 @@
     drawer.className = "assistant-sources-list";
     drawer.hidden = true;
 
-    list.forEach((source, idx) => {
+    list.forEach((source) => {
       const chip = document.createElement("button");
       chip.type = "button";
       chip.className = "source-chip";
       chip.dataset.sourceId = source.sourceId;
-      chip.dataset.sourceIndex = String(idx + 1);
+      chip.dataset.sourceIndex = String(source.index);
       chip.setAttribute("aria-haspopup", "dialog");
       chip.setAttribute("aria-expanded", "false");
-      chip.setAttribute("aria-label", `查看来源 ${idx + 1}：${source.title}`);
+      chip.setAttribute("aria-label", `查看来源 ${source.index}：${source.title}`);
       chip.innerHTML =
-        `<span class="source-chip-index">${idx + 1}</span>` +
+        `<span class="source-chip-index">${source.index}</span>` +
         `<span class="source-chip-icon" aria-hidden="true">${KIND_ICONS[source.kind] || KIND_ICONS.web}</span>` +
         `<span class="source-chip-copy"><span class="source-chip-title">${escapeHtml(source.title)}</span>` +
         `<span class="source-chip-domain">${escapeHtml(source.domain || KIND_LABELS[source.kind] || "")}</span></span>`;

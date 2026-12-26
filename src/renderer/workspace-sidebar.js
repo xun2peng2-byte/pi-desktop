@@ -8,15 +8,23 @@ let projectPrepareTimer = null;
 let projectPrepareTarget = null;
 let projectDragCwd = null;
 const PROJECT_EXPANDED_KEY = "piDesktop.sidebarExpandedProjects";
+const PROJECT_COLLAPSED_KEY = "piDesktop.sidebarCollapsedProjects";
+const PROJECTS_SECTION_KEY = "piDesktop.sidebarProjectsCollapsed";
 const UNSCOPED_COLLAPSED_KEY = "piDesktop.sidebarUnscopedCollapsed";
 const GROUP_BY_PROJECT_KEY = "piDesktop.sidebarGroupByProject";
-const expandedProjectCwds = new Set(loadExpandedProjects());
-const toggledProjectCwds = new Set(); // 用户亲手开合过的工作区：不再被「当前工作区自动展开」覆盖
+const expandedProjectCwds = new Set(loadProjectCwds(PROJECT_EXPANDED_KEY));
+const collapsedProjectCwds = new Set(loadProjectCwds(PROJECT_COLLAPSED_KEY));
+// 搜索期间临时展开命中项，开合操作只对本次搜索生效。
+const searchProjectExpansion = new Map();
+let searchProjectsCollapsed = false;
 const expandedProjectSessionCwds = new Set();
 const PROJECT_SESSION_LIMIT = 5;
 const UNSCOPED_SESSION_LIMIT = 20;
-let unscopedCollapsed = loadUnscopedCollapsed();
-if (typeof state !== "undefined") state.sidebarGroupByProject = loadGroupByProject();
+let unscopedCollapsed = loadSidebarCollapse(UNSCOPED_COLLAPSED_KEY);
+if (typeof state !== "undefined") {
+  state.sidebarGroupByProject = loadGroupByProject();
+  state.projectsCollapsed = loadSidebarCollapse(PROJECTS_SECTION_KEY);
+}
 
 const PROJECT_PIN_ICON =
   '<svg viewBox="0 0 16 16"><path d="M9.6 2.2l4.2 4.2-1.1 1.1-1.7-.4-2.3 2.3.4 1.7-1.1 1.1-4.2-4.2 1.1-1.1 1.7.4 2.3-2.3-.4-1.7z" stroke-linejoin="round"/><path d="M5.2 10.8L2.4 13.6" stroke-linecap="round"/></svg>';
@@ -34,18 +42,18 @@ const PROJECT_FOLDER_ICON =
   '<svg class="project-icon project-icon-closed" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5a1 1 0 011-1h2.6a1 1 0 01.8.4l.7 1a1 1 0 00.8.4h5.1a1 1 0 011 1v5.3a1 1 0 01-1 1h-10a1 1 0 01-1-1V4.5z" stroke-linejoin="round"/></svg>' +
   '<svg class="project-icon project-icon-open" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 11.8V4.5a1 1 0 011-1h2.6a1 1 0 01.8.4l.7 1a1 1 0 00.8.4h4.1a1 1 0 011 1v1.1" stroke-linejoin="round"/><path d="M2.6 12.2l1.6-4.3a1 1 0 01.9-.6h8.6a.8.8 0 01.8 1.1l-1.4 3.6a1 1 0 01-.9.6H3.4a.8.8 0 01-.8-.4z" stroke-linejoin="round"/></svg>';
 
-function loadExpandedProjects() {
+function loadProjectCwds(key) {
   try {
-    const saved = JSON.parse(localStorage.getItem(PROJECT_EXPANDED_KEY) || "[]");
+    const saved = JSON.parse(localStorage.getItem(key) || "[]");
     return Array.isArray(saved) ? saved.filter((cwd) => typeof cwd === "string") : [];
   } catch {
     return [];
   }
 }
 
-function loadUnscopedCollapsed() {
+function loadSidebarCollapse(key) {
   try {
-    return localStorage.getItem(UNSCOPED_COLLAPSED_KEY) === "1";
+    return localStorage.getItem(key) === "1";
   } catch {
     return false;
   }
@@ -68,14 +76,33 @@ function saveGroupByProject(enabled) {
 function saveExpandedProjects() {
   try {
     localStorage.setItem(PROJECT_EXPANDED_KEY, JSON.stringify([...expandedProjectCwds]));
+    localStorage.setItem(PROJECT_COLLAPSED_KEY, JSON.stringify([...collapsedProjectCwds]));
   } catch { /* 忽略持久化失败 */ }
 }
 
-/** 点工作区行：开合它的会话列表（DSH 的文件夹行），并把它设为当前工作区 */
-function toggleProjectExpanded(cwd) {
-  toggledProjectCwds.add(cwd);
-  if (expandedProjectCwds.has(cwd)) expandedProjectCwds.delete(cwd);
-  else expandedProjectCwds.add(cwd);
+function setProjectsCollapsed(collapsed) {
+  if (sessionFilterText()) {
+    searchProjectsCollapsed = collapsed;
+    return;
+  }
+  state.projectsCollapsed = collapsed;
+  try {
+    localStorage.setItem(PROJECTS_SECTION_KEY, collapsed ? "1" : "0");
+  } catch { /* 忽略持久化失败 */ }
+}
+
+function setProjectExpanded(cwd, expanded) {
+  if (sessionFilterText()) {
+    searchProjectExpansion.set(cwd, expanded);
+    return;
+  }
+  if (expanded) {
+    collapsedProjectCwds.delete(cwd);
+    expandedProjectCwds.add(cwd);
+  } else {
+    expandedProjectCwds.delete(cwd);
+    collapsedProjectCwds.add(cwd);
+  }
   saveExpandedProjects();
 }
 
@@ -167,21 +194,21 @@ function projectItemEl(p, { running = false, phase = null, attention = false, pi
     (expanded ? " expanded" : "");
   el.dataset.cwd = p;
   el.dataset.expanded = expanded ? "true" : "false";
-  el.setAttribute("role", "button");
-  el.tabIndex = 0;
-  el.setAttribute("aria-expanded", expanded ? "true" : "false");
   el.dataset.pinned = pinned ? "true" : "false";
   el.draggable = true;
+  const name = escapeHtml(projectName(p));
+  const action = expanded ? "收起" : "展开";
   el.innerHTML =
-    PROJECT_FOLDER_ICON +
-    `<span class="project-name" data-tip="${escapeHtml(p)}">${escapeHtml(projectName(p))}</span>` +
+    `<button type="button" class="project-toggle" aria-expanded="${expanded}" aria-label="${action}“${name}”的会话" data-tip="${action}会话">` +
+      PROJECT_FOLDER_ICON + PROJECT_EXPAND_ICON + "</button>" +
+    `<button type="button" class="project-name" data-tip="${escapeHtml(p)}">${name}</button>` +
     (pinned ? `<span class="project-pinned-mark" data-tip="已固定">${PROJECT_PIN_ICON}</span>` : "") +
     (running
       ? `<span class="run-spin project-run" data-tip="${escapeHtml(runPhaseLabel(phase))}"></span>`
       : attention ? `<span class="session-done-dot project-attention-dot" data-tip="有已完成待查看的会话"></span>` : "") +
     `<div class="project-actions">` +
-      `<button class="project-more" type="button" data-tip="项目操作" aria-label="项目“${escapeHtml(projectName(p))}”的操作">${SIDEBAR_MORE_ICON}</button>` +
-      `<button class="project-new-session" type="button" data-tip="在此项目中新建会话" aria-label="在“${escapeHtml(projectName(p))}”中新建会话">${PROJECT_CHAT_ICON}</button>` +
+      `<button class="project-more" type="button" data-tip="项目操作" aria-label="项目“${name}”的操作">${SIDEBAR_MORE_ICON}</button>` +
+      `<button class="project-new-session" type="button" data-tip="在此项目中新建会话" aria-label="在“${name}”中新建会话">${PROJECT_CHAT_ICON}</button>` +
       `</div>`;
   return el;
 }
@@ -296,17 +323,14 @@ function renderProjectGroup(cwd, options) {
     projectGroupCache.set(cwd, cached);
   } else if (cached.itemSig !== sig) {
     const focused = document.activeElement;
-    const focusSelector = focused === cached.itemEl
-      ? ""
-      : (cached.itemEl.contains(focused)
-        ? (focused.classList?.contains("project-more") ? ".project-more" : focused.classList?.contains("project-new-session") ? ".project-new-session" : null)
-        : null);
+    const focusSelector = cached.itemEl.contains(focused)
+      ? [".project-toggle", ".project-name", ".project-more", ".project-new-session"].find((selector) => focused.matches(selector))
+      : null;
     const nextItem = projectItemEl(cwd, options);
     cached.itemEl.replaceWith(nextItem);
     cached.itemEl = nextItem;
     cached.itemSig = sig;
-    if (focusSelector === "") nextItem.focus({ preventScroll: true });
-    else if (focusSelector) nextItem.querySelector(focusSelector)?.focus({ preventScroll: true });
+    if (focusSelector) nextItem.querySelector(focusSelector)?.focus({ preventScroll: true });
   }
   if (options.expanded) {
     const sessionsEl = updateProjectSessions(cached, cwd, options.sessionsByProject);
@@ -319,9 +343,9 @@ function renderProjectGroup(cwd, options) {
 
 /** 当前工作区（含它的工作树）默认展开，除非用户亲手收起过 */
 function projectIsExpanded(cwd, filter, sessionsByProject) {
-  if (filter) return sessionsByProject.has(cwd);
+  if (filter) return searchProjectExpansion.get(cwd) ?? sessionsByProject.has(cwd);
   const current = (window.Worktrees && Worktrees.projectOf(state.cwd)) || state.cwd;
-  if (cwd === current && !toggledProjectCwds.has(cwd) && !expandedProjectCwds.has(cwd)) {
+  if (cwd === current && !collapsedProjectCwds.has(cwd) && !expandedProjectCwds.has(cwd)) {
     expandedProjectCwds.add(cwd);
     saveExpandedProjects();
   }
@@ -339,7 +363,14 @@ function latestProjectRuns() {
 }
 
 function renderProjects({ syncTabstop = true, matched } = {}) {
-  if (state.sessionActiveOnly || state.sessionArchivedOnly || state.sidebarGroupByProject === false) {
+  const filter = sessionFilterText();
+  const collapsed = filter ? searchProjectsCollapsed : state.projectsCollapsed;
+  els.projectList.hidden = collapsed;
+  if (els.btnToggleProjects.getAttribute("aria-expanded") !== String(!collapsed)) {
+    els.btnToggleProjects.setAttribute("aria-expanded", String(!collapsed));
+    PiTooltip.setText(els.btnToggleProjects, collapsed ? "展开项目列表" : "收起项目列表");
+  }
+  if (collapsed || state.sessionActiveOnly || state.sessionArchivedOnly || state.sidebarGroupByProject === false) {
     reconcileChildren(els.projectList, []);
     refreshContextReferencePopup();
     if (syncTabstop) ensureSessionRowTabstop();
@@ -353,7 +384,6 @@ function renderProjects({ syncTabstop = true, matched } = {}) {
       .map((s) => projectOwner(s.cwd))
   );
   // 一个搜索框同时筛选工作区与会话：工作区名命中或其下有命中的会话都保留
-  const filter = sessionFilterText();
   const sessionsByProject = groupProjectSessions(matched || matchingSessions(filter));
   const matches = (cwd) => {
     const value = String(cwd || "").toLowerCase();
@@ -523,11 +553,10 @@ function applyProjectState(next) {
   if (!next || !Array.isArray(next.projects) || !Array.isArray(next.pinnedProjects)) return false;
   state.projects = next.projects;
   state.pinnedProjects = new Set(next.pinnedProjects);
-  for (const cwd of expandedProjectCwds) {
-    if (!state.projects.includes(cwd)) expandedProjectCwds.delete(cwd);
-  }
-  for (const cwd of expandedProjectSessionCwds) {
-    if (!state.projects.includes(cwd)) expandedProjectSessionCwds.delete(cwd);
+  for (const set of [expandedProjectCwds, collapsedProjectCwds, expandedProjectSessionCwds]) {
+    for (const cwd of set) {
+      if (!state.projects.includes(cwd)) set.delete(cwd);
+    }
   }
   return true;
 }
@@ -642,6 +671,7 @@ async function removeProject(p) {
   state.projects = await api.removeProject(p);
   state.pinnedProjects.delete(p);
   expandedProjectCwds.delete(p);
+  collapsedProjectCwds.delete(p);
   expandedProjectSessionCwds.delete(p);
   saveExpandedProjects();
   if (p === state.cwd && state.projects.length) {
@@ -655,10 +685,15 @@ async function pickAndAddProject(switchTo = switchProject) {
   const folder = await api.pickFolder();
   if (!folder) return;
   state.projects = await api.addProject(folder);
+  if (els.projectList.hidden && !els.btnToggleProjects.hidden) setProjectsCollapsed(false);
   renderProjects();
   await switchTo(folder);
 }
 
+els.btnToggleProjects.addEventListener("click", () => {
+  setProjectsCollapsed(!els.projectList.hidden);
+  renderProjects();
+});
 els.btnAddProject.addEventListener("click", () => {
   pickAndAddProject().catch((error) => toast(`打开项目失败：${error.message}`, "error"));
 });
@@ -696,20 +731,27 @@ els.projectList.addEventListener("click", (event) => {
   const item = event.target.closest(".project-item");
   if (!item || event.target.closest(".project-sessions")) return;
   const cwd = item.dataset.cwd;
-  toggleProjectExpanded(cwd);
-  renderProjects();
-  if (cwd !== state.cwd || state.projectConnecting) switchProject(cwd);
+  // 点文件夹只整理列表，点名称仍可切换工作区；切换时保留已展开的会话。
+  const navigate = !event.target.closest(".project-toggle") && (cwd !== state.cwd || state.projectConnecting);
+  if (!navigate || item.dataset.expanded !== "true") {
+    setProjectExpanded(cwd, item.dataset.expanded !== "true");
+    renderProjects();
+  }
+  if (navigate) switchProject(cwd);
 });
 els.projectList.addEventListener("keydown", (event) => {
-  const item = event.target;
-  if (!item || !item.classList || !item.classList.contains("project-item")) return;
-  if (event.key !== "Enter" && event.key !== " ") return;
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+  if (!event.target.matches(".project-toggle, .project-name")) return;
   event.preventDefault();
-  item.click();
+  const item = event.target.closest(".project-item");
+  const expand = event.key === "ArrowRight";
+  if (item.dataset.expanded === String(expand)) return;
+  setProjectExpanded(item.dataset.cwd, expand);
+  renderProjects();
 });
 els.projectList.addEventListener("pointerover", (event) => {
   const item = event.target.closest(".project-item");
-  if (!item || (event.relatedTarget && item.contains(event.relatedTarget))) return;
+  if (!item || event.target.closest(".project-toggle") || (event.relatedTarget && item.contains(event.relatedTarget))) return;
   scheduleProjectPrepare(item.dataset.cwd);
 });
 els.projectList.addEventListener("pointerout", (event) => {
@@ -721,8 +763,8 @@ els.projectList.addEventListener("pointerdown", (event) => {
   const item = event.target.closest(".project-item");
   if (!item) return;
   const cwd = item.dataset.cwd;
-  // 只有「更多」菜单操作才取消预热；点击工作区本身或「新建会话」按钮时立即保留/触发预热，让新会话秒接管。
-  if (event.button !== 0 || event.target.closest(".project-more")) {
+  // 展开会话或打开菜单都无需连接项目。
+  if (event.button !== 0 || event.target.closest(".project-toggle, .project-more")) {
     cancelProjectPrepare(cwd);
     return;
   }
@@ -1873,6 +1915,9 @@ function renderSidebarOptionsState() {
     0,
   );
   if (els.projectsSectionTitle) {
+    const showProjects = groupByProject && !archivedOnly && !activeOnly;
+    els.btnToggleProjects.hidden = !showProjects;
+    els.projectsSectionTitle.hidden = showProjects;
     const base = groupByProject ? "项目" : "最近会话";
     els.projectsSectionTitle.textContent = archivedOnly
       ? `${base}（已归档）`
@@ -2150,12 +2195,18 @@ function focusSessionSearch() {
   els.sessionFilter.select();
 }
 
+function updateSessionFilter() {
+  state.sessionFilter = els.sessionFilter.value;
+  searchProjectExpansion.clear();
+  searchProjectsCollapsed = false;
+  scheduleSessionContentSearch();
+  renderSessionList();
+}
+
 function clearSessionSearch() {
   if (!els.sessionFilter.value) return;
   els.sessionFilter.value = "";
-  state.sessionFilter = "";
-  scheduleSessionContentSearch();
-  renderSessionList();
+  updateSessionFilter();
 }
 
 els.btnSidebarSearch.addEventListener("click", () => {
@@ -2192,11 +2243,7 @@ els.unscopedHead.addEventListener("keydown", (e) => {
   toggleUnscopedGroup();
 });
 
-els.sessionFilter.addEventListener("input", () => {
-  state.sessionFilter = els.sessionFilter.value;
-  scheduleSessionContentSearch();
-  renderSessionList();
-});
+els.sessionFilter.addEventListener("input", updateSessionFilter);
 
 // --- 全文搜索：过滤词 >= 2 个字符时搜会话正文，结果追加在标题匹配下方 ----------
 

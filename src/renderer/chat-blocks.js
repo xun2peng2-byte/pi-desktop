@@ -564,6 +564,7 @@ const COMPLETION_REVIEW_ICON =
 /** 只给聊天正文加操作按钮，导出、编辑器和文件预览不受影响。 */
 function decorateMarkdown(el, streaming) {
   if (!streaming) {
+    window.VisualAnswers?.enhance(el);
     el.querySelectorAll("pre.code-block:not(.code-block-file) .code-actions").forEach((actions) => {
       if (actions.querySelector("[data-wrap-code]")) return;
       const button = document.createElement("button");
@@ -705,6 +706,14 @@ function refreshStreamingThought() {
     const labelEl = block.phEl && block.phEl.querySelector(".streaming-thought-label");
     if (labelEl) labelEl.textContent = label;
   }
+}
+
+// 工具自动登记的本地路径、查阅文件时偶然扫到的网址不作为回答的来源清单。
+// 登记表与正文引用保持完整，用户仍可直接打开明确引用的文件和链接。
+function showAnswerSource(source) {
+  if (!source.toolName) return true;
+  const tool = state.toolBlocks.get(source.toolCallId) || { name: source.toolName };
+  return source.kind !== "file" && !isLocalLookup(tool);
 }
 
 function renderAssistantBody(bodyEl, block) {
@@ -882,7 +891,7 @@ function renderAssistantBody(bodyEl, block) {
   // 底部来源条：只要有已登记来源且包含可见文字就渲染，绝不因来源等待而扣住正文。
   if (effectiveSources.length && fileContext.trim() && window.PiChatSources) {
     if (block.renderedSourcesSig !== sourceSig) {
-      const bar = PiChatSources.buildSourcesBar(effectiveSources);
+      const bar = PiChatSources.buildSourcesBar(effectiveSources, showAnswerSource);
       block.sourcesEl.replaceChildren();
       if (bar) {
         block.sourcesEl.appendChild(bar);

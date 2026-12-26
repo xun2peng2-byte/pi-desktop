@@ -281,6 +281,20 @@ window.UsagePanel = (() => {
     return rate == null ? "—" : "$" + Number(rate.toFixed(6));
   }
 
+  function tierDescription(usage, source, provider) {
+    if (provider === "openai-codex" && usage.requestedServiceTier === "priority" && usage.serviceTier === "default") {
+      return "旧版 Codex 请求 Fast（priority） · 回传 default，无法确认实际档位，金额仅供参考";
+    }
+    if (!usage.requestedServiceTier) {
+      return origins[usage.tierSource] || (source === "recorded" ? "档位未知" : "档位未知，未加收 Fast 费用");
+    }
+    const tierName = (tier) => ({ priority: "Fast（priority）", default: "普通（default）" }[tier] || tier);
+    const request = "请求 " + tierName(usage.requestedServiceTier);
+    return usage.tierSource === "response"
+      ? request + " · 返回 " + tierName(usage.serviceTier)
+      : request + " · 未收到最终档位，按请求估算";
+  }
+
   function requestDetail(r) {
     const u = r.usage;
     const p = r.pricing;
@@ -290,7 +304,7 @@ window.UsagePanel = (() => {
     }).join("");
     const description = [
       sourceNames[p.source], p.longContext ? "长上下文" : "", p.multiplier > 1 ? `Fast ×${p.multiplier}（已计入单价）` : "",
-      origins[u.tierSource] || (p.source === "recorded" ? "档位未知" : "档位未知，未加收 Fast 费用"),
+      tierDescription(u, p.source, r.provider),
       u.cacheWrite1h ? `其中 ${fmtExactTokens(u.cacheWrite1h)} 个 1 小时缓存写入按 1.6 倍写入价计算` : "",
       r.thinkingLevel ? "思考强度 " + r.thinkingLevel : "", r.sourceLabel, (r.agent === "codex" ? "估算首字 " : "首字 ") + fmtDuration(r.firstTokenMs),
       "总耗时 " + fmtDuration(r.totalDurationMs),
@@ -314,7 +328,7 @@ window.UsagePanel = (() => {
           <td class="usage-time"><button aria-label="展开计价详情" aria-expanded="${expanded}">${icon("right")}${fmtDateTime(r.timestamp)}</button></td>
           <td><i class="usage-dot agent-${r.agent}"></i>${escapeHtml(r.agentName)}<small>${escapeHtml(r.providerName || r.provider)}</small></td>
           <td class="mono" data-tip="${escapeHtml(r.model)}">${escapeHtml(r.model)}</td>
-          <td>${modeBadge(r.pricing.mode, u.tierSource)}</td>
+          <td>${modeBadge(r.pricing.mode, u.tierSource)}${["priority", "fast"].includes(u.requestedServiceTier) && r.pricing.mode !== "fast" ? "<small>请求 Fast</small>" : ""}</td>
           <td class="num">${fmtExactTokens(u.input)}</td><td class="num">${fmtExactTokens(u.output)}</td>
           <td class="num cache-num">${fmtExactTokens(u.cacheRead)}${r.cacheDrop ? '<span class="usage-drop-badge" data-tip="缓存命中率骤降">骤降</span>' : ""}</td>
           <td class="num money" data-tip="点击查看计价详情">${escapeHtml(amount)}</td>

@@ -79,11 +79,9 @@ function registerRuntime(deps) {
     piMaintenance: deps.piMaintenance,
     sendToRenderer: deps.sendToRenderer,
     channelManager: deps.channelManager,
-    codexAccount: deps.codexAccount,
+    chatGPTAccount: deps.chatGPTAccount,
     antigravityAcp: deps.antigravityAcp,
     piServices: deps.piServices,
-    getCodexFastMode: deps.getCodexFastMode,
-    setCodexFastMode: deps.setCodexFastMode,
   });
 }
 

@@ -10,7 +10,7 @@ const readline = require("readline");
 const { findSessionFiles, mapConcurrent } = require("./session-files");
 const { parseSessionFilesNative } = require("./usage-native");
 const { AgentUsageSources, AGENTS } = require("./usage-sources");
-const { quoteUsage, serviceMode } = require("./usage-pricing");
+const { quoteUsage, requestMode, serviceMode } = require("./usage-pricing");
 const {
   ACP_TIMING_VERSION,
   COMPACT,
@@ -955,7 +955,7 @@ class UsageStore {
       models.add(key);
       if (!inRange || (providerFilter && provider !== providerFilter)
         || (modelFilter && modelFilter !== key && modelFilter !== model)
-        || (modeFilter && modeFilter !== serviceMode(usage.serviceTier))) return;
+        || (modeFilter && modeFilter !== requestMode(provider, usage))) return;
       const quote = quoteUsage(usage, provider, model, pricingFor(provider, model), timestamp, overrides.size ? overrides : null);
       const priced = { ...usage, cost: quote.cost };
       const date = new Date(timestamp);

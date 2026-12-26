@@ -1446,7 +1446,7 @@ window.TerminalWorkspace = (() => {
     const model = ctx.state.session?.model;
     const sessionModel = model ? `${model.provider}/${model.id}` : "";
     // Codex 复用已登录的同名模型，避免启动带工具的 codex exec。
-    const codex = request.agent === "codex" && ctx.state.models?.find((m) => m.provider === "openai-codex" && m.id === request.model);
+    const codex = request.agent === "codex" && ctx.state.models?.find((m) => m.provider === "pi-chatgpt" && m.id === request.model);
     const target = codex ? { agent: "pi", model: `${codex.provider}/${codex.id}`, task: request.task } : request;
     const result = await api.terminalAiTitle(pane.sessionId, { ...target, sessionModel });
     if (pane.disposed || pane.exited || pane.stream.blocks.at(-1) !== block) return;

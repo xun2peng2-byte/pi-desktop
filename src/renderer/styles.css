@@ -498,6 +498,28 @@ body.col-resizing * { cursor: col-resize !important; }
 .side-section-head .icon-btn { min-width: 26px; width: 26px; height: 26px; padding: 0; border-radius: 50%; color: var(--text-dim); position: relative; }
 .side-section-head .icon-btn svg { width: 15px; height: 15px; }
 .side-section-title { display: inline-flex; align-items: center; gap: 5px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.projects-toggle, .project-toggle, button.project-name {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  border-radius: var(--r-xs);
+  cursor: pointer;
+}
+.projects-toggle {
+  flex: 1;
+  height: 26px;
+  gap: 4px;
+  letter-spacing: inherit;
+  transition: color 0.15s var(--ease);
+}
+.projects-toggle:hover, .projects-toggle:focus-visible { color: var(--text); }
+.projects-toggle svg { width: 12px; height: 12px; stroke-width: 1.8; }
+.projects-toggle svg, .project-toggle .project-expand-icon { transition: transform 0.15s var(--ease); }
+.projects-toggle[aria-expanded="true"] svg,
+.project-toggle[aria-expanded="true"] .project-expand-icon { transform: rotate(90deg); }
 .side-section-count { font: var(--fs-xs) var(--mono); color: var(--text-faint); font-variant-numeric: tabular-nums; }
 .side-section-clear {
   padding: 2px 6px;
@@ -759,6 +781,20 @@ body.col-resizing * { cursor: col-resize !important; }
 .project-item.expanded .project-icon-open { display: inline; }
 .project-item.expanded .project-icon-closed { display: none; }
 .project-item.active .project-icon { color: var(--accent); }
+.project-toggle {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  margin: 0 -5px;
+  color: var(--text-dim);
+}
+.project-toggle:hover { background: var(--bg-hover); color: var(--text); }
+.project-toggle .project-expand-icon { display: none; width: 14px; height: 14px; stroke-width: 1.7; }
+.project-item:is(:hover, :focus-within) .project-toggle .project-icon { display: none; }
+.project-item:is(:hover, :focus-within) .project-toggle .project-expand-icon { display: block; }
+button.project-name { height: 100%; }
 .project-name { flex: 1; min-width: 0; font-size: var(--fs-lg); line-height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-pinned-mark { display: inline-flex; color: var(--text-faint); }
 .project-pinned-mark svg { width: 12px; height: 12px; }

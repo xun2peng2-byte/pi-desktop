@@ -70,6 +70,7 @@ function currentProviderId() {
 }
 
 const BUILTIN_PROVIDER_NAMES = {
+  "pi-chatgpt": "ChatGPT · 订阅",
   "google-ai-ultra": "Google AI Ultra",
 };
 
@@ -130,6 +131,7 @@ function updateSessionIdentity() {
 /** 只刷新选择器标签（轻量）；弹层 DOM 在打开时才重建 */
 function updatePickerLabels() {
   updateSessionIdentity();
+  window.SideChat?.sync();
   syncModelSetup();
   const modelLabel = currentModelLabel();
   const routed = state.session?.integration?.routedModel;
@@ -171,7 +173,7 @@ function updatePickerLabels() {
     : "";
   PiTooltip.setText(els.modelPicker, currentText ? `模型与推理等级（当前：${currentText}${collabTip}）` : "选择模型");
   syncEffortSegment();
-  updateCodexFastToggle();
+  updateChatGPTFastToggle();
   if (window.PlanMode) PlanMode.sync();
   if (window.Worktrees) Worktrees.refresh();
   refreshRunMetrics();
@@ -390,6 +392,27 @@ function fitModelPopover() {
   els.modelPopover.style.maxHeight = `${Math.max(240, Math.min(560, room))}px`;
 }
 
+async function refreshPickerChatGPTModels() {
+  if (!state.chatGPTAccountConnected || typeof api.getChatGPTModels !== "function") return;
+  const { activeFile, models } = state;
+  try {
+    const res = await api.getChatGPTModels(activeFile);
+    // 切换会话、退出或重新登录时，不让旧请求覆盖新的目录。
+    if (!res?.ok || !Array.isArray(res.models) || !state.chatGPTAccountConnected ||
+        activeFile !== state.activeFile || models !== state.models) return;
+    const isChatGPT = (model) => model.provider === "pi-chatgpt";
+    const current = models.filter(isChatGPT);
+    if (JSON.stringify(current) === JSON.stringify(res.models)) return;
+    const index = models.findIndex(isChatGPT);
+    const next = models.filter((model) => !isChatGPT(model));
+    next.splice(index < 0 ? next.length : index, 0, ...res.models);
+    state.models = next;
+    rebuildModelPicker();
+  } catch {
+    // 会话切换或 RPC 暂时不可用时，保留上次可用的列表。
+  }
+}
+
 function openModelPicker() {
   if (window.AcpOrchestrator && typeof AcpOrchestrator.closeSubview === "function") {
     AcpOrchestrator.closeSubview();
@@ -399,6 +422,7 @@ function openModelPicker() {
   renderModelPopover();
   fitModelPopover();
   togglePopover(els.modelPopover, els.modelPicker);
+  void refreshPickerChatGPTModels();
   els.modelPopover.querySelector(".picker-row.active")?.scrollIntoView({ block: "center" });
   if (window.AcpOrchestrator && AcpOrchestrator.getToolbarState().visible) {
     AcpOrchestrator.refresh();
@@ -886,34 +910,34 @@ function applyStats(data) {
 }
 
 // ---------------------------------------------------------------------------
-// Codex Fast 模式开关
+// ChatGPT Fast 模式开关
 // ---------------------------------------------------------------------------
 
-let codexAccountStatus = { connected: false, fastMode: false };
+let chatGPTAccountStatus = { connected: false, fastMode: false };
 
-async function refreshCodexStatus() {
+async function refreshChatGPTStatus() {
   try {
-    const result = await api.getCodexAccountStatus();
+    const result = await api.getChatGPTStatus();
     if (result && result.ok) {
-      codexAccountStatus = result;
-      state.codexAccountConnected = result.connected === true;
-      state.codexFastMode = result.fastMode === true;
-      updateCodexFastToggle();
+      chatGPTAccountStatus = result;
+      state.chatGPTAccountConnected = result.connected === true;
+      state.chatGPTFastMode = result.fastMode === true;
+      updateChatGPTFastToggle();
     }
   } catch (error) {
-    console.error("[codex status]", error);
+    console.error("[chatGPT status]", error);
   }
 }
 
-function updateCodexFastToggle() {
-  const toggle = els.codexFastToggle;
+function updateChatGPTFastToggle() {
+  const toggle = els.chatGPTFastToggle;
   if (!toggle) return;
 
-  const connected = state.codexAccountConnected === true;
-  const fastMode = state.codexFastMode === true;
-  // 只有 Codex 官方 OAuth 模型支持 Fast；API Key 模型不显示。
-  const model = state.session && state.session.model;
-  const available = connected && !!model && model.provider === "openai-codex" && model.api === "openai-codex-responses";
+  const connected = state.chatGPTAccountConnected === true;
+  const fastMode = state.chatGPTFastMode === true;
+  const model = state.session?.model;
+  const available = connected && model?.provider === "pi-chatgpt" &&
+    chatGPTAccountStatus.models?.some(m => m.id === model.id && m.fastTier);
 
   toggle.classList.toggle("hidden", !available);
   toggle.disabled = !available;
@@ -922,20 +946,20 @@ function updateCodexFastToggle() {
   toggle.setAttribute("data-tip", fastMode ? "关闭 Fast 模式" : "开启 Fast 模式");
 }
 
-els.codexFastToggle.addEventListener("click", async (e) => {
+els.chatGPTFastToggle.addEventListener("click", async (e) => {
   e.stopPropagation();
-  const toggle = els.codexFastToggle;
-  const enabled = state.codexFastMode !== true;
+  const toggle = els.chatGPTFastToggle;
+  const enabled = state.chatGPTFastMode !== true;
   toggle.disabled = true;
 
   try {
-    const result = await api.setCodexFastMode(enabled);
+    const result = await api.setChatGPTFastMode(enabled);
     if (result && result.ok) {
-      codexAccountStatus.fastMode = result.fastMode === true;
-      state.codexFastMode = result.fastMode === true;
-      updateCodexFastToggle();
+      chatGPTAccountStatus.fastMode = result.fastMode === true;
+      state.chatGPTFastMode = result.fastMode === true;
+      updateChatGPTFastToggle();
       toast(
-        state.codexFastMode ? "已开启 Fast 模式" : "已关闭 Fast 模式",
+        state.chatGPTFastMode ? "已开启 Fast 请求" : "已关闭 Fast 模式",
         "info",
         2000
       );
@@ -943,17 +967,12 @@ els.codexFastToggle.addEventListener("click", async (e) => {
       throw new Error((result && result.error) || "设置 Fast 模式失败");
     }
   } catch (error) {
-    const message = errorText(error);
-    if (message.includes("CODEX_FAST_REQUIRES_OAUTH")) {
-      toast("只有已登录 Codex 官方账户才能使用 Fast 模式", "error");
-    } else {
-      showErrorToast("设置 Fast 模式失败", message);
-    }
+    showErrorToast("设置 Fast 模式失败", errorText(error));
   } finally {
-    updateCodexFastToggle();
+    updateChatGPTFastToggle();
   }
 });
 
-// 初始加载时检查 Codex 状态
-refreshCodexStatus();
+// 初始加载时检查 ChatGPT 状态
+refreshChatGPTStatus();
 

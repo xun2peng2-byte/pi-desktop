@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="styles-chat.css" />
   <link rel="stylesheet" href="styles-workspace.css" />
   <link rel="stylesheet" href="styles-chat-actions.css" />
+  <link rel="stylesheet" href="styles-side-chat.css" />
   <link rel="stylesheet" href="styles-overlays.css" />
   <script src="boot-theme.js"></script>
 </head>
@@ -53,7 +54,10 @@
 
       <div class="side-section projects-section" id="projects-section">
         <div class="side-section-head">
-          <span id="projects-section-title" class="side-section-title">项目</span>
+          <button id="btn-toggle-projects" class="side-section-title projects-toggle" type="button" aria-controls="project-list" aria-expanded="true" data-tip="收起项目列表">
+            项目<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
+          </button>
+          <span id="projects-section-title" class="side-section-title" hidden></span>
           <span class="head-actions">
             <button id="btn-sidebar-search" class="icon-btn" type="button" data-tip="搜索会话（Ctrl+Shift+F）" aria-label="搜索会话" aria-expanded="false" aria-controls="sidebar-search">
               <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.4"/><path d="M10.3 10.3l3.2 3.2"/></svg>
@@ -245,6 +249,9 @@
               </button>
             </div>
           </div>
+          <button id="btn-side-chat" class="topbar-action icon-only" type="button" data-tip="侧边聊天（/side）" aria-label="侧边聊天" aria-controls="side-chat" aria-expanded="false">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16.5 13.6A7.5 7.5 0 1 0 13 17l4.5.8zM7 10h6m-3-3v6"/></svg>
+          </button>
           <button id="btn-inspector" class="topbar-action icon-only rightbar-toggle" type="button" data-tip="打开右侧栏（Ctrl+Alt+B）" aria-label="打开右侧栏" aria-controls="session-inspector" aria-expanded="false">
             <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2.4"/><path d="M9.9 2.8v10.4"/></svg>
             <span id="inspector-badge" class="topbar-action-badge" hidden></span>
@@ -351,7 +358,7 @@
                 <svg class="picker-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 2.6h6.2a1.2 1.2 0 011.2 1.2v9.4a1.2 1.2 0 01-1.2 1.2H4.8a1.2 1.2 0 01-1.2-1.2V4" stroke-linecap="round" stroke-linejoin="round"/><path d="M6.2 6.2h4M6.2 8.7h4M6.2 11.2h2.4" stroke-linecap="round"/><path d="M2.6 2.2l1 1 1.8-1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
                 <span class="picker-label">计划</span>
               </button>
-              <button id="codex-fast-toggle" class="picker-btn codex-fast-toggle hidden" type="button" role="switch" aria-checked="false" aria-label="Codex Fast 模式" data-tip="开启 Fast 模式" disabled>
+              <button id="codex-fast-toggle" class="picker-btn codex-fast-toggle hidden" type="button" role="switch" aria-checked="false" aria-label="ChatGPT Fast 模式" data-tip="开启 Fast 模式" disabled>
                 <svg class="picker-icon codex-fast-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.4 1.8L3.7 8.2h3.5l-.6 6 5.7-7.4H8.8l.6-5z" stroke-linejoin="round"/></svg>
                 <span class="picker-label">Fast</span>
               </button>
@@ -372,6 +379,44 @@
         </div>
       </div>
       </div>
+      <aside id="side-chat" aria-label="侧边聊天" hidden>
+        <div class="side-resizer" data-tip="拖动调整宽度，双击恢复"></div>
+        <header class="side-header">
+          <div class="side-tabs" role="group" aria-label="侧边聊天标签"></div>
+          <button type="button" class="side-icon" data-side="new" data-tip="新建侧边聊天" aria-label="新建侧边聊天">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 10h13M10 3.5v13"/></svg>
+          </button>
+          <button type="button" class="side-icon" data-side="expand" aria-pressed="false" data-tip="展开侧边聊天" aria-label="展开侧边聊天">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12 4h4v4M8 16H4v-4"/></svg>
+          </button>
+          <button type="button" class="side-icon" data-side="collapse" data-tip="收起侧边聊天" aria-label="收起侧边聊天">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="3.5"/><path d="M12 3v14"/></svg>
+          </button>
+        </header>
+        <div class="side-empty">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16.5 13.6A7.5 7.5 0 1 0 13 17l4.5.8zM7 10h6m-3-3v6"/></svg>
+          <h2>侧边聊天</h2><p>这里继续提问，不会打断主聊天</p>
+        </div>
+        <div class="side-log" role="log" aria-label="侧边聊天消息" aria-live="off" hidden></div>
+        <div class="side-composer">
+          <div class="side-quote" hidden>
+            <button type="button" data-side="quote" aria-expanded="false" data-tip="查看引用">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3h10a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3h-2l-3 2.5L7 16H5a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3ZM7 8h6m-6 3h3"/></svg>
+              <span></span>
+            </button>
+            <button type="button" class="side-icon" data-side="remove" data-tip="移除引用" aria-label="移除引用">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg>
+            </button>
+          </div>
+          <textarea id="side-input" aria-label="侧边提问" placeholder="在侧边聊天中提问…" rows="2" maxlength="20000"></textarea>
+          <div class="side-tools">
+            <span class="side-model" data-tip="跟随主聊天模型，仅问答，不调用工具"></span>
+            <button class="side-send" type="button" data-side="send" aria-label="发送侧边提问" disabled>
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4M4.5 9.5 10 4l5.5 5.5"/><rect x="5" y="5" width="10" height="10" rx="1.5" fill="currentColor" stroke="none"/></svg>
+            </button>
+          </div>
+        </div>
+      </aside>
       <aside id="artifact-dock" class="artifact-dock" aria-label="Artifact" hidden>
         <div class="artifact-dock-resizer" data-tip="拖拽调整宽度 · 双击恢复默认" aria-hidden="true"></div>
         <div class="artifact-dock-body"></div>

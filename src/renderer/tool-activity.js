@@ -60,7 +60,9 @@ function runStatsFolded(block) {
 
 /** 把 runStats 块渲染成当前时刻的耗时/成本；重复调用只做最小 DOM 更新。 */
 function renderRunStatsEl(el, block) {
-  el.hidden = runStatsFolded(block);
+  // 常规视图用输入框上方的整轮计时器，保留最终费用、中断和错误信息。
+  el.hidden = runStatsFolded(block) || (!block.finalized && !transcriptPolicy().showToolDetails);
+  if (el.hidden) return;
   const end = block.endedAt || Date.now();
   const secs = (end - block.startedAt) / 1000;
   const parts = [`<span class="rs-time">${fmtDuration(secs)}</span>`];
@@ -260,6 +262,36 @@ function transcriptPolicy() {
   return PiTranscriptView.policy();
 }
 
+// 只过滤对话里的例行查阅。工具状态、结果和审阅栏仍使用完整记录。
+const LOOKUP_TOOLS = new Set([
+  "read", "read_file", "read_text_file", "read_multiple_files", "read_many_files",
+  "read_image", "read_media_file", "view_image", "describe_image", "get_file_info",
+  "ls", "list_dir", "list_files", "list_directory", "list_directory_with_sizes", "directory_tree",
+  "grep", "glob", "find", "search", "search_files", "search_code", "file_search",
+]);
+const SHELL_TOOLS = new Set(["bash", "pwsh", "powershell", "shell", "exec", "exec_command"]);
+
+function activityToolName(item) {
+  return String(item.name || "").toLowerCase().split(/\.|__/).pop();
+}
+
+function isLocalLookup(item) {
+  const name = activityToolName(item);
+  if (LOOKUP_TOOLS.has(name)) return true;
+  if (name === "artifact") return item.args?.action === "read";
+  if (!SHELL_TOOLS.has(name)) return false;
+  // 只识别简单查阅命令。重定向、命令组合、执行外部程序的选项等保留命令摘要。
+  const command = item.args?.command ?? item.args?.cmd;
+  if (typeof command !== "string" || /[\r\n;<>&$\x60(){}]|\s--pre(?:=|\s)/.test(command)) return false;
+  const [first, ...pipes] = command.trim().split("|");
+  return /^(?:cat|head|tail|ls|dir|type|rg|grep|findstr|git\s+(?:grep|ls-files)|get-content|get-childitem|select-string)(?:\s|$)/i.test(first)
+    && pipes.every((part) => /^\s*(?:head|tail|grep|rg|select-object|select-string|measure-object)(?:\s|$)/i.test(part));
+}
+
+function showToolInChat(item) {
+  return transcriptPolicy().showToolDetails || item.status === "error" || item.cancelled || !isLocalLookup(item);
+}
+
 /** 完全展开模式不收起整轮过程：标题仍作为分隔保留，但不再提供折叠。 */
 function turnProcessExpanded(block) {
   const policy = transcriptPolicy();
@@ -267,14 +299,25 @@ function turnProcessExpanded(block) {
   return !!block?.expanded && !(policy.mode === "compact" && block.deferredCollapse);
 }
 
-/** 完全展开模式不分批：执行记录没有标题行，操作直接平铺在对话里。 */
+/** 手动展开整轮时，单批操作直接跟在整轮标题下，避免连着显示两次相同的摘要。 */
 function activityGroupFlat(group) {
   const policy = transcriptPolicy();
+  if (!policy.showToolDetails && group?.expanded && group.processOwner?.manualChoice) {
+    return !group.processOwner.items.some((other) =>
+      other !== group && other.kind === "activity" && other.items.some(showToolInChat));
+  }
   return policy.stepGrouping === "none" || (policy.stepGrouping === "history" && group?.presentationLive === true);
 }
 
 function activityGroupExpanded(group) {
   return activityGroupFlat(group) || !!group.expanded;
+}
+
+function hasProcessNote(item) {
+  if (item.kind !== "assistant" || transcriptPolicy().showToolDetails) return true;
+  // 简洁模式的正文常驻，不需要另加折叠入口。
+  if (transcriptPolicy().mode === "compact") return false;
+  return !!PiThinkingFilter.visibleMessageText(item.message).trim() || messageHasStructuredContent(item.message);
 }
 
 function turnProcessMetrics(block) {
@@ -283,24 +326,30 @@ function turnProcessMetrics(block) {
   let failed = 0;
   const categories = new Set();
   for (const item of block.items || []) {
-    if (item.kind === "assistant") notes++;
     if (item.kind === "activity") {
-      const metrics = activityGroupMetrics(item);
+      const metrics = activityGroupActivity(item);
       operations += metrics.count;
       failed += metrics.failed;
-      for (const category of activityGroupActivity(item).categories) categories.add(category);
+      for (const category of metrics.categories) categories.add(category);
+    } else if (hasProcessNote(item)) {
+      notes++;
     }
   }
   return { notes, operations, failed, categories: [...categories] };
 }
 
+function commandSummary(count) {
+  return count === 1 ? "已运行命令" : `已运行 ${count} 条命令`;
+}
+
 function turnProcessLabel({ categories, operations, failed, notes }) {
-  if (!operations) return notes ? "查看过程说明" : "查看工作步骤";
+  if (!operations) return notes ? "查看过程说明" : "";
   if (failed) return `共 ${operations} 项操作`;
   if (categories.length === 1 && categories[0] === "commands") {
-    return operations === 1 ? "已运行命令" : `已运行 ${operations} 条命令`;
+    return commandSummary(operations);
   }
   if (categories.length === 1) return ACTIVITY_CATEGORIES[categories[0]].done;
+  if (categories.length === 2) return activityCategorySummary(categories);
   return `已完成 ${operations} 项操作`;
 }
 
@@ -309,7 +358,7 @@ function syncTurnProcessItem(item, el, expanded) {
     && !el.classList.contains("assistant-without-prose");
   el.classList.add("turn-process-item");
   el.toggleAttribute("data-process-expanded", expanded);
-  el.hidden = !expanded && !compactProse;
+  el.hidden = (!expanded && !compactProse) || (item.kind === "activity" && !item.items.some(showToolInChat));
 }
 
 function refreshTurnProcess(block) {
@@ -338,6 +387,7 @@ function refreshTurnProcess(block) {
     PiTooltip.setText(header, foldable ? (expanded ? "收起分析与执行过程" : "展开分析与执行过程") : "");
   }
   const metrics = turnProcessMetrics(block);
+  el.hidden = !metrics.operations && !metrics.notes;
   const icon = ACTIVITY_CATEGORIES[metrics.categories[0]]?.icon || "think";
   el.querySelector(".turn-process-icon").innerHTML = toolIconSvg(icon);
   el.querySelector(".turn-process-label").textContent = turnProcessLabel(metrics);
@@ -368,8 +418,9 @@ function renderTurnProcess(el, block) {
         block.deferredCollapse = false;
         block.manualChoice = true;
         // 单一批次直接显示工具行，不要求用户连续展开两个相同的标题。
-        if (block.expanded && block.items.length === 1 && block.items[0].kind === "activity") {
-          const group = block.items[0];
+        const groups = block.items.filter((item) => item.kind === "activity" && item.items.some(showToolInChat));
+        if (block.expanded && groups.length === 1) {
+          const [group] = groups;
           group.expanded = true;
           if (group.el) refreshActivityGroup(group);
         }
@@ -750,17 +801,6 @@ function createActivityGroup(startedAt = null, expanded = false) {
   };
 }
 
-function activityGroupMetrics(group) {
-  const items = Array.isArray(group.items) ? group.items : [];
-  const active = items.some((item) => item.status === "running" || item.status === "waiting");
-  const failed = items.filter((item) => item.status === "error").length;
-  return {
-    count: items.length,
-    failed,
-    status: active ? "running" : failed ? "error" : "done",
-  };
-}
-
 function activityTodoProgress(group) {
   for (let i = group.items.length - 1; i >= 0; i--) {
     const item = group.items[i];
@@ -778,27 +818,27 @@ const ACTIVITY_CATEGORIES = Object.freeze({
   read: { live: "正在读取文件", done: "已读取文件", icon: "read" },
   readImage: { live: "正在读取图片", done: "已读取图片", icon: "read" },
   search: { live: "正在搜索代码", done: "已搜索代码", icon: "search" },
-  write: { live: "正在写入文件", done: "写入了文件", icon: "edit" },
-  edit: { live: "正在修改文件", done: "修改了文件", icon: "edit" },
-  commands: { live: "正在执行命令", done: "执行了命令", icon: "bash" },
-  code: { live: "正在执行代码", done: "执行了代码", icon: "code" },
+  write: { live: "正在写入文件", done: "已写入文件", icon: "edit" },
+  edit: { live: "正在修改文件", done: "已修改文件", icon: "edit" },
+  commands: { live: "正在运行命令", done: "已运行命令", icon: "bash" },
+  code: { live: "正在执行代码", done: "已执行代码", icon: "code" },
   webSearch: { live: "正在搜索网页", done: "已搜索网页", icon: "search" },
   webFetch: { live: "正在访问网页", done: "已访问网页", icon: "web" },
   subagents: { live: "正在协调子任务", done: "已协调子任务", icon: "generic" },
   plan: { live: "正在更新计划", done: "已更新计划", icon: "todo" },
   questions: { live: "等待你的操作", done: "已发起询问", icon: "generic" },
-  tools: { live: "正在调用工具", done: "调用了工具", icon: "generic" },
+  tools: { live: "正在调用工具", done: "已调用工具", icon: "generic" },
 });
 
 function activityCategory(item) {
-  const name = String(item.name || "").split(".").pop();
+  const name = activityToolName(item);
   if (name === "generate_image") return "generateImage";
   if (name === "read_image" || (name === "read" && (item.images?.length || /\.(png|jpe?g|webp|gif|bmp|svg)(?:$|[?#])/i.test(item.args?.file_path || item.args?.path || "")))) return "readImage";
-  if (["read", "read_file"].includes(name)) return "read";
-  if (["grep", "glob", "find", "search"].includes(name) || name.endsWith("_inspect")) return "search";
+  if (["grep", "glob", "find", "search", "search_files", "search_code", "file_search"].includes(name) || name.endsWith("_inspect")) return "search";
+  if (LOOKUP_TOOLS.has(name)) return "read";
   if (["write", "write_file"].includes(name)) return "write";
   if (["edit", "apply_patch", "str_replace_editor"].includes(name)) return "edit";
-  if (["bash", "pwsh", "shell", "exec", "exec_command", "write_stdin"].includes(name) || name.startsWith("terminal_")) return "commands";
+  if (SHELL_TOOLS.has(name) || name === "write_stdin" || name === "test_run" || name.startsWith("terminal_")) return "commands";
   if (["code", "run_code"].includes(name)) return "code";
   if (name === "web_search") return "webSearch";
   if (["web_fetch", "fetch", "browser"].includes(name)) return "webFetch";
@@ -819,47 +859,57 @@ function activityDetail(item) {
   return "";
 }
 
-/** 一批操作的语义摘要；父子调用按真实 id 去重，数量仅用于排序，不显示计数。 */
+/** 标题、统计和展开列表共用同一批可见操作，嵌套调用按真实 id 去重。 */
 function activityGroupActivity(group) {
+  const items = (group.items || []).filter(showToolInChat);
   const counts = new Map();
   const seen = new Set();
+  let count = 0;
+  let failed = 0;
   let live = null;
   let liveTime = -Infinity;
   const visit = (item) => {
     if (!item || (item.toolCallId && seen.has(item.toolCallId))) return;
     if (item.toolCallId) seen.add(item.toolCallId);
+    count++;
+    if (item.status === "error" || item.cancelled) failed++;
     const category = activityCategory(item);
     counts.set(category, (counts.get(category) || 0) + 1);
     if (item.status === "running" || item.status === "waiting") {
       const time = timestampMs(item.startedAt) ?? 0;
       if (time >= liveTime) { live = item; liveTime = time; }
     }
-    for (const child of item.nestedTools || []) visit(child);
+    for (const child of item.nestedTools || []) if (showToolInChat(child)) visit(child);
   };
-  for (const item of group.items || []) visit(item);
+  for (const item of items) visit(item);
   const categories = [...counts].sort((a, b) => b[1] - a[1]).map(([category]) => category);
-  return { categories, live: group.closed ? null : live };
+  const status = live ? "running" : failed ? "error" : "done";
+  return { items, count, categories, live: group.closed ? null : live, failed, status };
 }
 
 function activityGroupSummary(group, activity = activityGroupActivity(group)) {
-  if (!group.closed) {
-    if (activity.live) return ACTIVITY_CATEGORIES[activityCategory(activity.live)].live;
-    return "正在分析";
+  if (!activity.count) return "";
+  if (activity.live) return ACTIVITY_CATEGORIES[activityCategory(activity.live)].live;
+  if (activity.failed) return "操作记录";
+  if (activity.categories.length === 1 && activity.categories[0] === "commands") {
+    return commandSummary(activity.count);
   }
-  const labels = activity.categories.slice(0, 3).map((category) => ACTIVITY_CATEGORIES[category].done);
-  if (!labels.length) return "分析完成";
+  return activityCategorySummary(activity.categories);
+}
+
+function activityCategorySummary(categories) {
+  const labels = categories.slice(0, 3).map((category) => ACTIVITY_CATEGORIES[category].done);
   if (labels.length === 1) return labels[0];
-  if (labels.length === 2) return labels[0] + "并" + (labels[0].startsWith("已") && labels[1].startsWith("已") ? labels[1].slice(1) : labels[1]);
-  return labels.join("，") + (activity.categories.length > 3 ? "等" : "");
+  if (labels.length === 2) return labels[0] + "并" + labels[1].replace(/^已/, "");
+  return labels.join("，") + (categories.length > 3 ? "等" : "");
 }
 
 /**
- * 批次标题行的三段内容：图标、动作、目标。
- * 只有一项操作时直接展示这一项（与展开后的工具行一致），多项才用类别摘要。
+ * 默认只显示动作摘要，命令原文和工具参数在主动展开后查看。
  */
 function activityGroupHeading(group, activity = activityGroupActivity(group)) {
-  const items = group.items || [];
-  if (items.length === 1) {
+  const items = activity.items;
+  if (transcriptPolicy().showToolDetails && items.length === 1) {
     const [item] = items;
     return {
       icon: toolIconName(item.name),
@@ -867,11 +917,11 @@ function activityGroupHeading(group, activity = activityGroupActivity(group)) {
       detail: activityDetail(item) || toolKeyArg(item.args, item.name),
     };
   }
-  const category = activity.live ? activityCategory(activity.live) : group.closed ? activity.categories[0] : null;
+  const category = activity.live ? activityCategory(activity.live) : activity.categories[0];
   return {
     icon: category ? ACTIVITY_CATEGORIES[category].icon : "think",
     title: activityGroupSummary(group, activity),
-    detail: activity.live ? activityDetail(activity.live) : "",
+    detail: transcriptPolicy().showToolDetails && activity.live ? activityDetail(activity.live) : "",
   };
 }
 
@@ -881,17 +931,18 @@ function refreshActivityGroup(group) {
   }
   const el = group && group.el;
   if (!el) return;
-  const metrics = activityGroupMetrics(group);
+  const metrics = activityGroupActivity(group);
   const flat = activityGroupFlat(group);
   const expanded = flat || !!group.expanded;
-  const heading = activityGroupHeading(group);
+  const heading = activityGroupHeading(group, metrics);
   // 整轮过程收起后批次是过程项：重绘时保留 turn-process-item，hidden 才不会被样式盖掉。
   el.className = `activity-group st-${metrics.status}${group.closed ? " closed" : ""}${expanded ? " expanded" : ""}${flat ? " flat" : ""}${group.processOwner ? " turn-process-item" : ""}`;
+  el.hidden = !metrics.count || (!!group.processOwner && !turnProcessExpanded(group.processOwner));
   const summary = el.querySelector(".activity-summary");
   if (summary) summary.textContent = heading.title;
   const leadingIcon = el.querySelector(".activity-leading-icon");
   if (leadingIcon) leadingIcon.innerHTML = toolIconSvg(heading.icon);
-  // 折叠态下让用户看见"当前在做什么"：单项给目标，多项给正在执行的那一项；展开后行内已有完整信息。
+  // 详细模式下补充当前目标，展开后行内已有完整信息。
   const current = el.querySelector(".activity-current");
   if (current) {
     const detail = expanded ? "" : heading.detail;
@@ -915,7 +966,15 @@ function refreshActivityGroup(group) {
   }
   const failure = el.querySelector(".activity-failure");
   if (failure) { failure.hidden = !metrics.failed; failure.textContent = metrics.failed ? `${metrics.failed} 项失败` : ""; }
-  if (expanded) mountActivityItems(group);
+  if (metrics.items.length !== group.items.length) {
+    // 从详细模式切回时移除已挂载的查阅行，包括之前手动展开的输出。
+    for (const item of group.items) {
+      if (!item.el || showToolInChat(item)) continue;
+      item.el.remove();
+      item.el = null;
+    }
+  }
+  if (expanded) mountActivityItems(group, metrics.items);
   if (expanded && !flat && !group.closed && group.followBody) {
     const body = el.querySelector(".activity-body");
     if (body) body.scrollTop = body.scrollHeight;
@@ -932,18 +991,18 @@ function playRowEntrance(block, index) {
   el.addEventListener("animationend", () => el.classList.remove("tool-row-enter"), { once: true });
 }
 
-function mountActivityItems(group) {
+function mountActivityItems(group, items) {
   const body = group.el && group.el.querySelector(".activity-body");
   if (!body) return;
   // 首次展开时让各行依次淡入；再次展开不再重播，避免重复刷屏。
   const entrance = !group.entrancePlayed;
   group.entrancePlayed = true;
-  group.items.forEach((item, index) => {
+  items.forEach((item, index) => {
     if (!item.el) {
       item.el = buildBlockEl(item);
-      if (entrance) playRowEntrance(item, index);
+      if (entrance || !group.closed) playRowEntrance(item, entrance ? index : 0);
     }
-    if (item.el.parentNode !== body) body.appendChild(item.el);
+    if (item.el.parentNode !== body) body.insertBefore(item.el, body.children[index] || null);
   });
 }
 
@@ -1020,13 +1079,6 @@ function attachToolToActivityGroup(group, toolBlock, timing = {}) {
   const endedAt = timestampMs(timing.endedAt);
   if (startedAt != null && (group.startedAt == null || startedAt < group.startedAt)) group.startedAt = startedAt;
   if (endedAt != null && (group.endedAt == null || endedAt > group.endedAt)) group.endedAt = endedAt;
-  if (group.el && activityGroupExpanded(group)) {
-    const body = group.el.querySelector(".activity-body");
-    toolBlock.el = buildBlockEl(toolBlock);
-    // 运行中批次展开时，每个操作落地即淡入一行（DSH 会话里新行动画的手感）。
-    playRowEntrance(toolBlock);
-    body.appendChild(toolBlock.el);
-  }
   refreshActivityGroup(group);
 }
 
@@ -1097,12 +1149,18 @@ function applyTranscriptViewToChat(policy = transcriptPolicy()) {
       block.presentationLive = block.processOwner.presentationLive === true;
     }
     for (const block of state.blocks) {
-      if (block.kind === "activity" && block.el) renderActivityGroup(block.el, block);
+      if (block.kind !== "activity" || !block.el) continue;
+      renderActivityGroup(block.el, block);
+      for (const item of block.items) {
+        if (item.el && item.nestedTools?.length) renderToolCard(item.el, item);
+      }
     }
     // 过程项要在批次重绘之后同步显隐。
     for (const block of state.blocks) {
       if (block.kind === "turnProcess") refreshTurnProcess(block);
     }
+    tickRunStats();
+    updateRunIndicator();
   };
   const anchor = stickToBottom ? null : transcriptViewAnchor();
   if (anchor) preserveChatScroll(anchor, update);
@@ -1399,18 +1457,19 @@ function restoreNestedCalls(parent, snapshot) {
 }
 
 function renderNestedCalls(el, block) {
-  if (!block.nestedTools?.length) return;
+  const items = block.nestedTools?.filter(showToolInChat);
+  if (!items?.length) return;
   const details = document.createElement("details");
   details.className = "tool-nested-calls";
   const summary = document.createElement("summary");
-  summary.textContent = `${block.nestedTools.length} 个子调用${block.nestedIncomplete ? "（摘要不完整）" : ""}`;
+  summary.textContent = `${items.length} 个子调用${block.nestedIncomplete ? "（摘要不完整）" : ""}`;
   details.open = block.nestedExpanded === true;
   summary.addEventListener("click", (event) => {
     event.preventDefault();
     preserveChatScroll(el, () => { block.nestedExpanded = !details.open; details.open = block.nestedExpanded; });
   });
   details.appendChild(summary);
-  for (const item of block.nestedTools) {
+  for (const item of items) {
     const button = document.createElement("button");
     button.type = "button"; button.className = "btn tool-item-header";
     button.dataset.nestedTool = item.toolCallId;

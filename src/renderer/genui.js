@@ -122,8 +122,9 @@ window.GenUI = (() => {
   }
 
   class View {
-    constructor({ sessionFile, key, live = false }) {
+    constructor({ sessionFile, key, live = false, local = null }) {
       this.sessionFile = sessionFile;
+      this.local = local;
       this.key = key;
       // live：这个界面是本窗口里刚生成的（见过流式输出，或消息很新），它的问题才报给模型
       this.live = !!live;
@@ -226,7 +227,7 @@ window.GenUI = (() => {
     }
 
     checkSuperseded() {
-      if (!this.isSuperseded && this.closed && !this.streaming && superseded.has(hash(this.source))) this.setSuperseded();
+      if (!this.local && !this.isSuperseded && this.closed && !this.streaming && superseded.has(hash(this.source))) this.setSuperseded();
     }
 
     /** 模型已在同一次回答里重写了这个界面：只留一行说明，需要时可以展开看原界面。 */
@@ -313,6 +314,7 @@ window.GenUI = (() => {
       try {
         const initialState = initialStateOverride !== undefined
           ? initialStateOverride
+          : this.local ? this.local.values[this.key] || null
           : await savedStateFor(this.sessionFile, this.key, this.closed ? hash(this.source) : "");
         if (this.destroyed || this.runner !== runner) return;
         const first = this.latest;
@@ -516,7 +518,7 @@ window.GenUI = (() => {
         ].join("\n");
         this.flushState();
         await this.flushReport(true);
-        await sendTextPrompt(text);
+        await (this.local ? this.local.send(text) : sendTextPrompt(text));
       } finally {
         this.fixBtn.disabled = false;
       }
@@ -524,6 +526,10 @@ window.GenUI = (() => {
 
     /** initial / shape 是基线（立即保存，保证先于用户操作落盘）；event 是用户操作，合并后延迟保存。 */
     queueState(state, reason) {
+      if (this.local) {
+        this.local.values[this.key] = state;
+        return;
+      }
       if (!this.sessionFile || !state || typeof state !== "object") return;
       this.lastState = state;
       if (reason !== "event") {
@@ -583,7 +589,7 @@ window.GenUI = (() => {
         const text = String(args[0] ?? "").trim();
         if (text) {
           this.flushState(); // 先把界面状态落盘，下一轮的隐藏上下文才能带上
-          await sendTextPrompt(text);
+          await (this.local ? this.local.send(text) : sendTextPrompt(text));
         }
       }
     }
@@ -651,7 +657,7 @@ window.GenUI = (() => {
    * 渲染助手消息里的一个文本 part。没有 ```dil 块时返回 false，调用方照常整体渲染 Markdown；
    * 有界面时把 part 拆成 Markdown 片段与界面片段逐个对齐更新：流式中的界面保持同一个沙箱与 DOM，不会闪烁。
    */
-  function renderPart(rec, text, { streaming = false, message = null, partIndex = 0, decorate = null } = {}) {
+  function renderPart(rec, text, { streaming = false, message = null, partIndex = 0, decorate = null, local = null } = {}) {
     if (!ctx || !window.GenuiSegments || !GenuiSegments.hasBlocks(text)) {
       if (rec.genui) {
         teardown(rec);
@@ -683,7 +689,8 @@ window.GenUI = (() => {
           item = { kind: "md", el, rendered: undefined };
         } else {
           const view = new View({
-            sessionFile: ctx.state.activeFile || "",
+            sessionFile: local ? "" : ctx.state.activeFile || "",
+            local,
             key: viewKey(message, partIndex, dilIndex, segment.source),
             live: streaming || isRecent(message),
           });
@@ -710,10 +717,14 @@ window.GenUI = (() => {
     return true;
   }
 
-  /** 会话切换 / 历史重建：释放全部 Worker（状态已落盘，重建后的界面会恢复）。 */
+  /** 主聊天重建时保留独立侧栏，侧栏关闭或切换时自行释放。 */
   function reset() {
-    for (const view of [...views]) view.destroy();
+    for (const view of [...views]) if (!view.local) view.destroy();
   }
 
-  return { init, renderPart, reset, hash, validateRun, markAutofix, get viewCount() { return views.size; } };
+  function disposePart(rec) {
+    if (rec?.genui) teardown(rec);
+  }
+
+  return { init, renderPart, disposePart, reset, hash, validateRun, markAutofix, get viewCount() { return views.size; } };
 })();

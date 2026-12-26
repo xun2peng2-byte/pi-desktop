@@ -1,19 +1,28 @@
-.chat-selection-add {
+:is(#chat, .side-log) ::selection { background: color-mix(in srgb, var(--accent) 27%, transparent); }
+.chat-selection-menu {
   position: fixed;
   z-index: var(--z-popover);
-  min-height: 30px;
-  padding: 5px 10px;
-  border: 1px solid var(--accent-border);
-  border-radius: var(--r-sm);
+  display: flex;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 11px;
   background: var(--bg-elevated);
+  box-shadow: 0 4px 12px var(--shadow);
+  user-select: none;
+}
+.chat-selection-menu[hidden] { display: none; }
+.chat-selection-menu button {
+  padding: 7px 10px;
+  border: none;
+  background: transparent;
   color: var(--text);
-  box-shadow: var(--shadow-lg);
-  font: inherit;
-  font-size: var(--fs-sm);
+  white-space: nowrap;
+  font: 450 var(--fs-md)/1.4 var(--sans);
   cursor: pointer;
 }
-.chat-selection-add:hover { background: var(--bg-hover); }
-.chat-selection-add:focus-visible { outline: none; box-shadow: var(--shadow-lg), var(--ring); }
+.chat-selection-menu button + button { border-left: 1px solid var(--border-strong); }
+.chat-selection-menu button:hover { background: var(--bg-hover); }
+.chat-selection-menu button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 .assistant-actions {
   display: flex;

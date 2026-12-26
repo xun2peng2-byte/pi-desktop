@@ -4,8 +4,26 @@
 // 只读取频道与配置，不改动进程池状态；缓存与并发合并由 channel-manager 的 bundleCache 负责。
 
 const BUILTIN_PROVIDER_NAMES = Object.freeze({
+  "pi-chatgpt": "ChatGPT · 订阅",
   "google-ai-ultra": "Google AI Ultra",
 });
+
+// Pi 在 RPC 启动后异步刷新目录。查询与 set_model 相同的实时快照，并更新频道的首屏缓存。
+async function readChannelModels(channel) {
+  const previous = channel.staticExtrasPromise;
+  const response = await channel.client.sendCommand({ type: "get_available_models" }, { timeoutMs: 5000 });
+  const models = response?.data?.models;
+  if (!response?.success || !Array.isArray(models) || channel.dead) throw new Error("无法读取当前会话的模型");
+  if (previous) {
+    const extras = await previous;
+    if (channel.staticExtrasPromise === previous && JSON.stringify(extras.models) !== JSON.stringify(models)) {
+      channel.staticExtrasPromise = Promise.resolve({ ...extras, models });
+      channel.extrasPromise = null;
+      channel.bundleCache.invalidate();
+    }
+  }
+  return models;
+}
 
 function applyBuiltinProviderNames(providerNames, models) {
   if (!providerNames || !Array.isArray(models)) return providerNames;
@@ -25,6 +43,7 @@ function applyBuiltinProviderNames(providerNames, models) {
  * 同名内置供应商（如 opencode）会因此带出几十个未配置的内置模型。
  */
 function filterConfiguredModels(models, configuredProviders) {
+  models = models.filter((model) => model.provider !== "openai-codex");
   const configuredIds = new Map();
   for (const [id, config] of Object.entries(configuredProviders || {})) {
     const list = Array.isArray(config && config.models) ? config.models : [];
@@ -71,7 +90,7 @@ function createChannelBundleBuilder({ fs, historyStore, readModelsConfig, getExt
   async function buildChannelBundle(channel, stateResponse) {
     const c = channel.client;
     const bundleSessionFile = channel.sessionFile;
-    // 模型列表与斜杠命令在同一进程内稳定，按频道独立缓存；
+    // 模型列表与斜杠命令按频道缓存，打开选择器时可通过 readChannelModels 更新目录。
     // 切换模型只需重读思考级别（thinkingLevelsPromise），避免重复拉取模型目录和命令。
     if (!channel.staticExtrasPromise) {
       channel.staticExtrasPromise = Promise.all([
@@ -173,4 +192,5 @@ module.exports = {
   applyBuiltinProviderNames,
   createChannelBundleBuilder,
   filterConfiguredModels,
+  readChannelModels,
 };

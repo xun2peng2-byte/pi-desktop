@@ -277,8 +277,10 @@ html[data-has-background="true"] .chat-scroll-region::after { display: none; }
 .chat-turn-nav-older:disabled { opacity: 0.5; cursor: wait; }
 .chat-turn-nav-older svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
 
-.chat-inner {
+.chat-inner, #side-chat {
   --chat-font: "Segoe UI Variable Text", "Segoe UI", "MiSans", var(--sans);
+}
+.chat-inner {
   max-width: var(--content-w);
   margin: 0 auto;
   display: flex;
@@ -488,7 +490,7 @@ pi-chat-image .message-image-trigger:hover { transform: none; box-shadow: var(--
 
 .msg-assistant { display: block; width: 100%; padding: 0 2px; }
 .assistant-body { min-width: 0; color: var(--text); line-height: 1.65; }
-.assistant-body > .md {
+.assistant-body > .md, .assistant-body > .md-flow > .md {
   font-family: var(--chat-font);
   font-size: var(--fs-xl);
   line-height: 1.62;
@@ -547,7 +549,7 @@ pi-chat-image .message-image-trigger:hover { transform: none; box-shadow: var(--
 }
 .assistant-error-label { flex: none; color: var(--red); font-weight: 650; }
 .assistant-error-message { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
-.turn-process-item[hidden] { display: none !important; }
+.turn-process-item[hidden], .activity-group[hidden], .turn-process[hidden] { display: none !important; }
 
 /* 完成态：中间说明与执行记录收进一行 disclosure，最终答复保持主内容。 */
 .turn-process { width: 100%; min-width: 0; }
@@ -1068,11 +1070,9 @@ pi-chat-image .message-image-trigger:hover { transform: none; box-shadow: var(--
 /* 运行中让最新一行留在可视区（与 DSH 的 data-follow-end 一致）。 */
 .reasoning-summary[data-follow-end] { display: flex; justify-content: flex-end; }
 .reasoning-summary[data-follow-end] .reasoning-summary-text { flex: none; width: max-content; min-width: 100%; overflow: visible; text-overflow: clip; }
-/* 简洁模式用底部运行状态提示进度，保留正文及可展开的活动摘要。 */
-/* 已完成的批次一律收起：整轮折叠（turn-process-item）里的由折叠标题控制，其余直接隐藏。 */
-:root[data-transcript-view="compact"] .msg-assistant:not([data-process-expanded]) > .assistant-body > .reasoning-row:not(:focus-within),
-:root[data-transcript-view="compact"] .assistant-without-prose:not([data-process-expanded]):not(:focus-within),
-:root[data-transcript-view="compact"] .streaming-thought,
+/* 常规视图统一用底部状态指示进度，避免每轮查阅都插入一条推理或占位行。 */
+:root:is([data-transcript-view="standard"], [data-transcript-view="compact"]) :is(.assistant-without-prose, .assistant-body > .reasoning-row, .streaming-thought) { display: none; }
+/* 简洁模式额外收起已完成的批次。 */
 :root[data-transcript-view="compact"] .activity-group.closed:not(.turn-process-item, .expanded, .st-error, :focus-within, :has(.activity-failure:not([hidden]))) { display: none; }
 .reasoning-row.st-running > .reasoning-header { position: relative; overflow: hidden; }
 .reasoning-row.st-running > .reasoning-header::after {
@@ -1686,6 +1686,18 @@ button.cm-pill:focus-visible { outline: 2px solid var(--accent-border); outline-
   background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--accent) 10%, transparent) 55%, transparent 100%);
   animation: tool-row-sweep 2.8s ease-out infinite;
 }
+/* 常规对话只留一行轻量状态，和正文左边缘对齐。 */
+:root:is([data-transcript-view="standard"], [data-transcript-view="compact"]) .streaming-indicator {
+  max-width: var(--content-w);
+  gap: 8px;
+  padding: 4px 2px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-dim);
+  font-size: var(--fs-md);
+}
+:root:is([data-transcript-view="standard"], [data-transcript-view="compact"]) .streaming-indicator::after { display: none; }
 .run-spinner { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; flex: none; color: var(--accent); }
 .run-spinner svg { width: 18px; height: 18px; fill: none; }
 .run-spinner-track { stroke: color-mix(in srgb, var(--accent) 24%, transparent); stroke-width: 2; }

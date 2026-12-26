@@ -139,6 +139,7 @@ async function boot() {
     return;
   }
   state.emptyProjectCwd = info.emptyProjectCwd || null;
+  VisualAnswers.setMode(info.intelligentUi);
   state.projects = info.projects || [];
   state.pinnedProjects = new Set(info.pinnedProjects || []);
   state.autoPin = info.autoPin === true;

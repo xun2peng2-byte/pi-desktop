@@ -36,6 +36,12 @@ function serviceMode(tier) {
   return tier === "flex" || tier === "ultrafast" ? "other" : "unknown";
 }
 
+function requestMode(provider, usage) {
+  // The legacy ChatGPT backend did not reliably echo the routed tier (openai/codex#14204).
+  if (provider === "openai-codex" && usage.requestedServiceTier === "priority" && usage.serviceTier === "default") return "unknown";
+  return serviceMode(usage.serviceTier);
+}
+
 function modelName(model) {
   return String(model || "").toLowerCase().split("/").pop().replace(/-(?:\d{8}|\d{4}-\d{2}-\d{2})$/, "");
 }
@@ -52,7 +58,7 @@ function costMultiplier(provider, serviceTier, model) {
 function quoteUsage(usage, provider, model, pricing, timestamp, overrides) {
   const id = modelName(model);
   const spec = prices.get(id);
-  const mode = serviceMode(usage.serviceTier);
+  const mode = requestMode(provider, usage);
   const configured = selectRates(pricing, timestamp);
   const prompt = usage.input + usage.cacheRead + usage.cacheWrite;
   const longContext = !!spec?.longThreshold && prompt > spec.longThreshold;
@@ -80,4 +86,4 @@ function quoteUsage(usage, provider, model, pricing, timestamp, overrides) {
   return { source: override ? "manual" : configured ? "configured" : "catalog", rates, cost, multiplier, longContext, mode };
 }
 
-module.exports = { serviceMode, quoteUsage, costMultiplier };
+module.exports = { serviceMode, requestMode, quoteUsage, costMultiplier };

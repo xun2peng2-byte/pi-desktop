@@ -715,6 +715,7 @@ function ensureSessionInspectorStyles() {
 }
 
 function setSessionInspectorOpen(open, save = true) {
+  if (open) window.SideChat?.collapse();
   const restoreFocus = !open && els.sessionInspector.contains(document.activeElement);
   state.inspectorOpen = !!open;
   if (state.inspectorOpen) ensureSessionInspectorStyles();

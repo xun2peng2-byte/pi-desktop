@@ -3,6 +3,8 @@
 const fs = require("fs");
 const path = require("path");
 const { registerResultHandler } = require("./ipc-result");
+const { PROVIDER: CHATGPT_PROVIDER } = require("./chatgpt-account");
+const { filterConfiguredModels, readChannelModels } = require("./channel-bundle");
 const { OPENCODE_GO, checkOpenCodeGoKey } = require("./provider-automation");
 const { describeImages } = require("./vision-describe");
 const { SUPPORTED_PI_VERSION, compatibilityStatus } = require("../../tools/pi-compatibility");
@@ -32,10 +34,8 @@ function registerRuntimeIpc({
   piMaintenance,
   sendToRenderer,
   channelManager,
-  codexAccount,
+  chatGPTAccount,
   antigravityAcp,
-  getCodexFastMode,
-  setCodexFastMode,
   piServices,
 }) {
   const notifyUsagePricingChanged = () => {
@@ -43,11 +43,14 @@ function registerRuntimeIpc({
       sendToRenderer("pi:event", { type: "__usage_updated__", reason: "model_pricing" });
     }
   };
+  const configuredModels = (models) => filterConfiguredModels(models, modelsStore.read().providers);
   const syncPiModelsCache = async () => {
     if (!piServices || typeof piServices.availableModels !== "function") return;
     if (!channelManager || typeof channelManager.setCachedPiModels !== "function") return;
     try {
-      channelManager.setCachedPiModels(await piServices.availableModels());
+      const models = configuredModels(await piServices.availableModels());
+      channelManager.setCachedPiModels(models);
+      return models;
     } catch {
       /* 同步 Pi 模型缓存失败不阻断账号登录/登出 */
     }
@@ -118,43 +121,42 @@ function registerRuntimeIpc({
     registerResultHandler(ipcMain, "pi:experimentalStatus", () => piServices.experimentalStatus());
   }
 
-  const requireCodexAccount = () => {
-    if (!codexAccount) throw new Error("Codex 账户服务不可用");
-    return codexAccount;
-  };
-  registerResultHandler(ipcMain, "codexAccount:status", async () => {
-    const status = await requireCodexAccount().status();
-    return {
-      ...status,
-      ...(typeof getCodexFastMode === "function"
-        ? { fastMode: status && status.connected === true && getCodexFastMode() === true }
-        : {}),
-    };
+  registerResultHandler(ipcMain, "chatgpt:status", () => chatGPTAccount.status());
+  registerResultHandler(ipcMain, "chatgpt:fast", (_event, enabled) => chatGPTAccount.setFastMode(enabled === true));
+  registerResultHandler(ipcMain, "chatgpt:cancel", () => chatGPTAccount.cancelLogin());
+  registerResultHandler(ipcMain, "chatgpt:models", async (_event, sessionFile) => {
+    const status = chatGPTAccount.status();
+    if (!status.connected) return { models: [] };
+    const channel = sessionFile && channelManager.pool.get(sessionFile);
+    const list = channel && channel.backend !== "antigravity-acp"
+      ? await readChannelModels(channel) : await piServices.availableModels(CHATGPT_PROVIDER);
+    const allowed = new Set(status.models.map(m => m.id));
+    return { models: list.filter(m => m.provider === CHATGPT_PROVIDER && allowed.has(m.id)) };
   });
-  registerResultHandler(ipcMain, "codexAccount:setFastMode", async (_event, enabled) => {
-    const fastMode = enabled === true;
-    const status = fastMode ? await requireCodexAccount().status() : null;
-    if (fastMode && (!status || status.connected !== true)) {
-      const error = new Error("只有已登录 Codex 官方账户才能使用 Fast 模式");
-      error.code = "CODEX_FAST_REQUIRES_OAUTH";
-      throw error;
+  async function updateChatGPT(result, refresh) {
+    let catalogWarning;
+    if (refresh) {
+      try { await chatGPTAccount.refreshModels(); }
+      catch (e) {
+        catalogWarning = "订阅模型目录更新失败，请检查网络或重新授权。" + (e.message || "");
+      }
     }
-    if (typeof setCodexFastMode !== "function") throw new Error("Codex Fast 设置不可用");
-    await setCodexFastMode(fastMode);
-    return { fastMode };
-  });
-  registerResultHandler(ipcMain, "codexAccount:usage", () => requireCodexAccount().usage());
-  registerResultHandler(ipcMain, "codexAccount:login", async () => {
-    const result = await requireCodexAccount().login();
-    await syncPiModelsCache();
-    return { ...result, ...(await resourceReloader.restartIdleChannels()) };
-  });
-  registerResultHandler(ipcMain, "codexAccount:cancelLogin", () => requireCodexAccount().cancelLogin());
-  registerResultHandler(ipcMain, "codexAccount:logout", async () => {
-    const result = await requireCodexAccount().logout();
-    const fastMode = typeof setCodexFastMode === "function" ? { fastMode: await setCodexFastMode(false) } : {};
-    await syncPiModelsCache();
-    return { ...result, ...fastMode, ...(await resourceReloader.restartIdleChannels()) };
+    const models = await syncPiModelsCache();
+    sendToRenderer?.("pi:event", {
+      type: "__models_updated__", providerId: CHATGPT_PROVIDER,
+      models: (models || []).filter(m => m.provider === CHATGPT_PROVIDER),
+    });
+    if (result.revoked === false) catalogWarning = "本机已退出，未确认远程撤销。请在 ChatGPT 设置中断开此应用。";
+    try { return { ...result, catalogWarning, ...(await resourceReloader.restartIdleChannels()) }; }
+    catch { return { ...result, catalogWarning: catalogWarning || "账号状态已更新，请重新打开会话以加载模型。" }; }
+  }
+  registerResultHandler(ipcMain, "chatgpt:login", async (_event, id) =>
+    updateChatGPT(await chatGPTAccount.login(id), true));
+  registerResultHandler(ipcMain, "chatgpt:logout", async () =>
+    updateChatGPT(await chatGPTAccount.logout(), false));
+  registerResultHandler(ipcMain, "chatgpt:refresh", async () => {
+    if (!chatGPTAccount.status().connected) throw new Error("请先登录 ChatGPT。");
+    return updateChatGPT({}, true);
   });
 
   const requireAntigravityAcp = () => {

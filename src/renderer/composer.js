@@ -1976,6 +1976,16 @@ async function resolveChatReferenceContext(referenceAtts) {
 async function sendCurrentInput({ complementary = false } = {}) {
   if (composerSendPending) return false;
   if (!els.input.value.trim() && !state.pendingAttachments.length) return false;
+  const side = els.input.value.trim().match(/^\/side(?:\s+([\s\S]+))?$/i);
+  if (side && window.SideChat) {
+    els.input.value = "";
+    hideSlashPopup();
+    autogrow();
+    saveComposerDraft();
+    updateSendEnabled();
+    SideChat.open("", side[1] || "");
+    return true;
+  }
   const owner = captureComposerOwner();
   const resumeTyping = document.activeElement === els.input || document.activeElement === els.btnSend;
   // 在第一个 await（包括 /plan）之前锁定本次提交。再次主动输入的相同文本或
@@ -2443,10 +2453,11 @@ function updateSlashPopup(cachedValue) {
   }
   const query = match[1].toLowerCase();
   const desktopCommands = [{ name: "compact", description: "压缩当前会话上下文（可接压缩说明）" }];
+  if (window.SideChat) desktopCommands.push({ name: "side", description: "打开侧边聊天，不打断主任务" });
   if (window.PlanMode) {
     desktopCommands.push({ name: "plan", description: "进入计划模式：先调研并给出方案，批准后再动手（可接要做的事）" });
   }
-  slashItems = [...desktopCommands, ...state.commands.filter((c) => c.name !== "plan" && c.name !== "compact")]
+  slashItems = [...desktopCommands, ...state.commands.filter((c) => !desktopCommands.some((d) => d.name === c.name))]
     .filter((c) => c.name && c.name.toLowerCase().includes(query))
     .slice(0, 12);
   slashIndex = 0;
@@ -2492,6 +2503,11 @@ function moveSlashSelection(delta) {
 function pickSlashSelection() {
   const item = slashItems[slashIndex];
   if (!item) return;
+  if (item.name === "side" && window.SideChat) {
+    els.input.value = "/side";
+    sendCurrentInput();
+    return;
+  }
   els.input.value = `/${item.name} `;
   autogrow();
   updateSendEnabled();

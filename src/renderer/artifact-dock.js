@@ -90,6 +90,7 @@ window.ArtifactDock = (() => {
 
   function show({ restore = false } = {}) {
     if (!dock) return;
+    window.SideChat?.collapse();
     if (!restore && window.FilePreviewDock && FilePreviewDock.isOpen()) FilePreviewDock.close();
     if (!isOpen) {
       dock.hidden = false;

@@ -65,6 +65,7 @@ function applyConnectData(data, { retainConversation = false, adoptDraft = false
   }
   state.session = data.state;
   state.activeFile = (data.state && data.state.sessionFile) || null;
+  if (adoptPending) window.SideChat?.adopt(composerOwner?.key);
   syncNotificationSeen(state.activeFile);
   if (data.state && data.state.model && data.state.model.id) {
     const emptySession = !((data.messages && data.messages.length) || (data.history && data.history.total));

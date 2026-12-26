@@ -309,9 +309,36 @@ function buildWindowsBundle(outDir) {
 }
 
 function finishWindowsBundle(outDir) {
+  const { Data, NtExecutable, NtExecutableResource, Resource } = require("resedit");
   const source = path.join(outDir, "electron.exe");
   const destination = path.join(outDir, `${PKG.name}.exe`);
-  fs.renameSync(source, destination);
+  const exe = NtExecutable.from(fs.readFileSync(source));
+  const resources = NtExecutableResource.from(exe);
+
+  // Windows 外壳和第三方 Dock 会直接读 EXE 的默认图标和文件描述。
+  const icon = Data.IconFile.from(fs.readFileSync(path.join(ROOT, "assets", "icon.ico")));
+  const images = icon.icons.map((item) => item.data);
+  const groups = Resource.IconGroupEntry.fromEntries(resources.entries);
+  if (!images.length || !groups.length) throw new Error("缺少 PI 图标或 Electron 默认图标组");
+  for (const group of groups) {
+    if (group.id === groups[0].id) {
+      Resource.IconGroupEntry.replaceIconsForResource(resources.entries, group.id, group.lang, images);
+    }
+  }
+  for (const version of Resource.VersionInfo.fromEntries(resources.entries)) {
+    for (const language of version.getAllLanguagesForStringValues()) {
+      version.setStringValues(language, {
+        FileDescription: "PI Desktop",
+        ProductName: "PI Desktop",
+        InternalName: PKG.name,
+        OriginalFilename: path.basename(destination),
+      });
+    }
+    version.outputToResourceEntries(resources.entries);
+  }
+  resources.outputResource(exe);
+  fs.writeFileSync(destination, Buffer.from(exe.generate()));
+  fs.unlinkSync(source);
   return destination;
 }
 

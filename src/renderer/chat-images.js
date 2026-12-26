@@ -3,13 +3,15 @@
 // 只在图片接近视口时请求文件。历史分页、流式重绘和会话切换都会移除节点，
 // 每张图独立释放自己的预览令牌，不影响侧栏和同一文件的其他预览。
 (() => {
-  const nearby = new IntersectionObserver((entries) => {
+  const observeIn = (root) => new IntersectionObserver((entries, observer) => {
     for (const { target, isIntersecting } of entries) {
       if (!isIntersecting || !target.isConnected) continue;
-      nearby.unobserve(target);
+      observer.unobserve(target);
       target.loadImage();
     }
-  }, { root: els.chat, rootMargin: "500px 0px" });
+  }, { root, rootMargin: "500px 0px" });
+  const nearby = observeIn(els.chat);
+  const side = observeIn(document.querySelector(".side-log"));
 
   class ChatImage extends HTMLElement {
     connectedCallback() {
@@ -24,7 +26,7 @@
         return;
       }
       this.textContent = this.dataset.alt;
-      nearby.observe(this);
+      (this.closest(".side-log") ? side : nearby).observe(this);
     }
 
     disconnectedCallback() {
@@ -32,6 +34,7 @@
       queueMicrotask(() => {
         if (this.isConnected) return;
         nearby.unobserve(this);
+        side.unobserve(this);
         this.active = false;
         this.request = null;
         this.release();
@@ -83,7 +86,7 @@
         button.setAttribute("aria-label", "放大查看 " + alt);
         button.appendChild(img);
         this.replaceChildren(button);
-        scrollToBottom();
+        if (els.chat.contains(this)) scrollToBottom();
       } catch (error) {
         // 节点重新挂载后，旧请求的解码错误不能释放新请求的预览或覆盖新图。
         if (!current()) return;

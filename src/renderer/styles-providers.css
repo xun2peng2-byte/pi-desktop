@@ -82,7 +82,7 @@
 .prov-quota-meta { display: flex; gap: 14px; color: var(--text-faint); font-size: var(--fs-sm); }
 .prov-quota-row { display: grid; grid-template-columns: 92px minmax(0, 1fr) 52px; align-items: center; gap: 10px; min-height: 26px; }
 .prov-quota-row > span:first-child { color: var(--text-dim); font-size: var(--fs-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.prov-quota-row .usage-bar { margin: 0; }
+.prov-quota-row .usage-bar { width: 100%; margin: 0; border-radius: 999px; background: var(--tint); }
 .prov-quota-row strong { font-size: var(--fs-sm); font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
 .prov-quota-row small { grid-column: 2 / -1; margin-top: -4px; color: var(--text-faint); font-size: var(--fs-xs); }
 .prov-quota-group + .prov-quota-group { margin-top: 8px; padding-top: 8px; border-top: 0.5px dashed var(--border); }

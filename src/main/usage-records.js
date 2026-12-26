@@ -31,6 +31,7 @@ const COMPACT = Object.freeze({
   TIER_SOURCE: 25,
   CACHE_WRITE_1H: 26,
   PROVIDER_COST: 27,
+  REQUESTED_SERVICE_TIER: 28,
 });
 
 function normalizeServiceTier(value) {
@@ -71,12 +72,14 @@ function usageShape(usage) {
   const cacheWrite = finiteNumber(u.cacheWrite);
   const totalTokens = finiteNumber(u.totalTokens) || input + output + cacheRead + cacheWrite;
   const cost = u.cost || {};
+  const requestedServiceTier = normalizeServiceTier(u.requestedServiceTier);
   return {
     input,
     output,
     cacheRead,
     cacheWrite,
     totalTokens,
+    ...(requestedServiceTier ? { requestedServiceTier } : {}),
     ...(normalizeServiceTier(u.serviceTier || u.service_tier) ? {
       serviceTier: normalizeServiceTier(u.serviceTier || u.service_tier),
       tierSource: ["settings", "response"].includes(u.tierSource) ? u.tierSource : "log",
@@ -153,6 +156,7 @@ function compactRecord(record) {
     usage.tierSource || null,
     usage.cacheWrite1h || 0,
     usage.cost.totalFromProvider === true,
+    usage.requestedServiceTier || null,
   ];
 }
 
@@ -173,6 +177,7 @@ function compactUsage(item) {
     cacheRead: item[COMPACT.CACHE_READ],
     cacheWrite: item[COMPACT.CACHE_WRITE],
     totalTokens: item[COMPACT.TOTAL],
+    ...(item[COMPACT.REQUESTED_SERVICE_TIER] ? { requestedServiceTier: item[COMPACT.REQUESTED_SERVICE_TIER] } : {}),
     ...(item[COMPACT.SERVICE_TIER] ? { serviceTier: item[COMPACT.SERVICE_TIER], tierSource: item[COMPACT.TIER_SOURCE] } : {}),
     ...(item[COMPACT.CACHE_WRITE_1H] ? { cacheWrite1h: item[COMPACT.CACHE_WRITE_1H] } : {}),
     cost: {

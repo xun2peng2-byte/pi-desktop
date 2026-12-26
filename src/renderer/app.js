@@ -49,7 +49,7 @@ const els = {
   modelPickerLabel: $("model-picker-label"),
   modelPickerEffort: $("model-picker-effort"),
   modelPopover: $("model-popover"),
-  codexFastToggle: $("codex-fast-toggle"),
+  chatGPTFastToggle: $("codex-fast-toggle"),
   sessionProjectLabel: $("session-project-label"),
   sessionProjectPicker: $("session-project-picker"),
   projectSwitcher: $("project-switcher"),
@@ -82,6 +82,7 @@ const els = {
   btnUnpinAll: $("btn-unpin-all"),
   pinnedList: $("pinned-list"),
   projectsSectionTitle: $("projects-section-title"),
+  btnToggleProjects: $("btn-toggle-projects"),
   projectList: $("project-list"),
   btnAddProject: $("btn-add-project"),
   sessionList: $("session-list"),
@@ -181,8 +182,8 @@ const state = {
   projects: [],
   pinnedProjects: new Set(),
   connected: false,
-  codexAccountConnected: false,
-  codexFastMode: false,
+  chatGPTAccountConnected: false,
+  chatGPTFastMode: false,
   projectConnecting: false,
   sessionPreparing: false, // 新会话前端已切换，后端 new_session 尚未完成
   sendPreparing: false, // 用户已提交，正在等待项目/会话后端就绪

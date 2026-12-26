@@ -13,6 +13,13 @@ if (process.argv.includes("--pi-dev-workbench")) {
 contextBridge.exposeInMainWorld("piDesktop", {
   // app / connection
   init: () => ipcRenderer.invoke("app:init"),
+  sideChatAsk: (request) => ipcRenderer.invoke("sideChat:ask", request),
+  sideChatStop: (id) => ipcRenderer.invoke("sideChat:stop", id),
+  onSideChatDelta: (callback) => {
+    const listener = (_event, part) => callback(part);
+    ipcRenderer.on("sideChat:delta", listener);
+    return () => ipcRenderer.removeListener("sideChat:delta", listener);
+  },
   setSystemProxy: (enabled) => ipcRenderer.invoke("systemProxy:set", enabled === true),
   // DEV_WORKBENCH_BEGIN
   getPurge: () => ipcRenderer.invoke("purge:get"),
@@ -203,12 +210,13 @@ contextBridge.exposeInMainWorld("piDesktop", {
 
   // 自定义供应商与模型（models.json）
   readModelsConfig: () => ipcRenderer.invoke("modelsConfig:read"),
-  getCodexAccountStatus: () => ipcRenderer.invoke("codexAccount:status"),
-  getCodexUsage: () => ipcRenderer.invoke("codexAccount:usage"),
-  loginCodex: () => ipcRenderer.invoke("codexAccount:login"),
-  logoutCodex: () => ipcRenderer.invoke("codexAccount:logout"),
-  cancelCodexLogin: () => ipcRenderer.invoke("codexAccount:cancelLogin"),
-  setCodexFastMode: (enabled) => ipcRenderer.invoke("codexAccount:setFastMode", enabled === true),
+  getChatGPTStatus: () => ipcRenderer.invoke("chatgpt:status"),
+  getChatGPTModels: (sessionFile) => ipcRenderer.invoke("chatgpt:models", sessionFile),
+  refreshChatGPTModels: () => ipcRenderer.invoke("chatgpt:refresh"),
+  loginChatGPT: (accountId) => ipcRenderer.invoke("chatgpt:login", accountId),
+  logoutChatGPT: () => ipcRenderer.invoke("chatgpt:logout"),
+  cancelChatGPTLogin: () => ipcRenderer.invoke("chatgpt:cancel"),
+  setChatGPTFastMode: (enabled) => ipcRenderer.invoke("chatgpt:fast", enabled === true),
   getAntigravityAcpStatus: (options) => ipcRenderer.invoke("antigravityAcp:status", options || {}),
   getAntigravityAcpUsage: (options) => ipcRenderer.invoke("antigravityAcp:usage", options || {}),
   loginAntigravityAcp: () => ipcRenderer.invoke("antigravityAcp:login"),

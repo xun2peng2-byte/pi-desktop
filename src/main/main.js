@@ -26,7 +26,7 @@ const { ArtifactThumbnails, SCHEME: ARTIFACT_SCHEME, createArtifactProtocolHandl
 const { RUNNER_SCHEME_PRIVILEGE, SCHEME: GENUI_SCHEME, createRunnerProtocolHandler } = require("./genui/runner");
 const { SCHEME: PREVIEW_SCHEME, SCHEME_PRIVILEGE: PREVIEW_SCHEME_PRIVILEGE, createFilePreviewService } = require("./file-preview");
 const { createFileAccess } = require("./file-access");
-const { httpsUrl, installIpcSenderGuard, protectWindowNavigation } = require("./ipc-security");
+const { installIpcSenderGuard, protectWindowNavigation } = require("./ipc-security");
 const { createStartupState, startAppLifecycle } = require("./app-lifecycle");
 const { createSystemProxyController } = require("./system-proxy-controller");
 
@@ -314,7 +314,7 @@ function initDeferredServices() {
   const { applyPendingSessionMigration, remapSessionPath } = require("./session-storage");
   const { ModelsStore } = require("./models-store");
   const { ProviderAutomation } = require("./provider-automation");
-  const { createCodexAccountService } = require("./codex-account");
+  const { createChatGPTAccountService } = require("./chatgpt-account");
   const { ResourceReloader } = require("./resource-reloader");
   const { DevReloadController } = require("./dev-reloader");
   const { createRestartRecoveryStore } = require("./restart-recovery");
@@ -465,22 +465,8 @@ function initDeferredServices() {
     appRoot: APP_ROOT,
     cacheDir: path.join(app.getPath("userData"), "model-catalog"),
   });
-  const codexAccount = createCodexAccountService({
-    resolvePiCli,
-    getAgentDir,
-    openExternal: (url) => {
-      const external = httpsUrl(url);
-      if (!external) throw new Error("登录地址必须使用 HTTPS");
-      return shell.openExternal(external);
-    },
-    onDeviceCode: (event) => sendToRenderer("pi:event", {
-      type: "__codex_device_code__",
-      userCode: event.userCode,
-      verificationUri: event.verificationUri,
-    }),
-  });
-  const getCodexFastMode = () => configStore.getCodexFastMode();
-  const setCodexFastMode = async (enabled) => configStore.setCodexFastMode(enabled);
+  const chatGPTAccount = createChatGPTAccountService({ getAgentDir, openExternal: url => shell.openExternal(url) });
+  app.on("will-quit", () => chatGPTAccount.cancelLogin());
   const antigravityAcp = createAntigravityAcpService({
     getPermissionMode: () => configStore.getAntigravityAcpMode(),
     setPermissionMode: (mode) => configStore.setAntigravityAcpMode(mode),
@@ -518,11 +504,18 @@ function initDeferredServices() {
   const genuiSandbox = createSandboxRequester({ getWindow: () => win });
   const genuiValidateCompile = createCompileCache(16);
   registerGenuiIpc({ ipcMain, store: genuiStateStore, sandboxRequester: genuiSandbox });
+  const genuiMode = () => readGeneralSettings(configStore.load(), defaultEmptyProjectCwd).intelligentUi;
+  const stopSideChats = require("./side-chat").registerSideChatIpc({
+    ipcMain, genuiMode, cwd: app.getPath("userData"),
+    createClient: () => new PiRpcClient(), resolveCliPath: resolvePiCli,
+    getEnv: () => ({ ...systemProxy.environment() }),
+  });
+  app.on("will-quit", stopSideChats);
   const artifactBridge = new ArtifactBridge({
     store: artifactStore,
     genuiStates: genuiStateStore,
     genuiValidator: (request) => validateAnswer(request, { compile: genuiValidateCompile, runInSandbox: genuiSandbox.request }),
-    genuiMode: () => readGeneralSettings(configStore.load(), defaultEmptyProjectCwd).intelligentUi,
+    genuiMode,
     onGenuiAutofix: (payload) => sendToRenderer("genui:autofix", payload),
     planModes: planModeStore,
     onPlanChange: broadcastPlanMode,
@@ -688,7 +681,6 @@ function initDeferredServices() {
   const { createChannelManager } = require("./channel-manager");
 
   const getRpcEnvironment = () => ({
-    PI_DESKTOP_CODEX_CONFIG_PATH: configStore.file,
     ...systemProxy.environment(),
     ...bashRuntime.environment({ appRoot: APP_ROOT }),
     ...sshManager.bridgeEnvironment(),
@@ -1044,10 +1036,8 @@ function initDeferredServices() {
     resourceReloader,
     piMaintenance,
     resolveNode: () => require(path.join(__dirname, "..", "..", "tools", "node-runtime.js")).resolveNodeForSpawn(),
-    codexAccount,
+    chatGPTAccount,
     antigravityAcp,
-    getCodexFastMode,
-    setCodexFastMode,
     fileAccess,
   });
   registerGeneralSettingsIpc({

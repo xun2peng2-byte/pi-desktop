@@ -20,7 +20,6 @@ const MODEL_CATALOG_KEYS = [
  * 内核没有这个供应商时入口自动隐藏。
  */
 const OAUTH_LOGINS = {
-  openai: { label: "OpenAI", timeoutMs: 3 * 60 * 1000 },
   // 与 Pi 的回调等待一致：留出在浏览器里升级套餐、付款的时间。
   "google-ai-ultra": { label: "Google AI Ultra", timeoutMs: 10 * 60 * 1000 },
 };
@@ -118,11 +117,12 @@ class PiServices {
     });
     return this._sdkPromise;
   }
-  async runtime() {
+  async runtime({ loadCatalog = false } = {}) {
     const { ModelRuntime } = await this.sdk();
     const dir = this.getAgentDir();
     return ModelRuntime.create({ authPath: path.join(dir, "auth.json"), modelsPath: path.join(dir, "models.json"),
-      modelsStorePath: path.join(dir, "models-store.json"), refreshOnCreate: false });
+      // Pi 1.9 只在 refresh 时合并 models-store.json。常规目录读取只加载磁盘，不等待网络。
+      modelsStorePath: path.join(dir, "models-store.json"), refreshOnCreate: loadCatalog, allowModelNetwork: false });
   }
 
   async trust() {
@@ -295,15 +295,26 @@ class PiServices {
   }
 
   async catalog() {
-    const runtime = await this.runtime();
-    return { models: runtime.getAllModels().map((model) => Object.fromEntries(MODEL_CATALOG_KEYS.filter((key) => model[key] !== undefined).map((key) => [key, model[key]]))),
-      credentials: await runtime.listCredentials(), oauthLogins: oauthLogins(runtime) };
+    const runtime = await this.runtime({ loadCatalog: true });
+    return { models: runtime.getAllModels().filter(m => m.provider !== "openai-codex").map((model) => Object.fromEntries(MODEL_CATALOG_KEYS.filter((key) => model[key] !== undefined).map((key) => [key, model[key]]))),
+      credentials: (await runtime.listCredentials()).filter(c => c.providerId !== "openai-codex"), oauthLogins: oauthLogins(runtime) };
   }
 
-  async availableModels() {
-    const runtime = await this.runtime();
-    const models = await runtime.getAvailable();
+  async availableModels(providerId) {
+    const runtime = await this.runtime({ loadCatalog: true });
+    const { PROVIDER, createChatGPTStore, toModel } = require("./chatgpt-account");
+    const models = providerId === PROVIDER ? [] : (await runtime.getAvailable(providerId)).filter(m => m.provider !== "openai-codex" && m.provider !== PROVIDER);
+    if (!providerId || providerId === PROVIDER) {
+      const current = createChatGPTStore(this.getAgentDir()).current();
+      for (const row of current?.models || []) models.push(toModel(row, runtime.getModel("openai", row.id)));
+    }
     return models.map((model) => Object.fromEntries(MODEL_CATALOG_KEYS.filter((key) => model[key] !== undefined).map((key) => [key, model[key]])));
+  }
+
+  async refreshProviderCatalog(providerId, { force = false } = {}) {
+    const runtime = await this.runtime();
+    const result = await runtime.refresh({ providers: [providerId], force, signal: AbortSignal.timeout(10000) });
+    if (result.aborted || result.errors.size) throw new Error("无法更新模型目录，请检查网络后重试");
   }
 
   /** 走内核自带的 OAuth 登录：浏览器回调完成即结束；设备码、手动粘贴回调地址之类的交互留给 Pi CLI /login。 */

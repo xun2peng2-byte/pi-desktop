@@ -751,9 +751,8 @@ function handleEvent(raw) {
   const meta = { runId: __runId || null, clientMessageId: __clientMessageId || null, sources: __sources || null };
 
   switch (event.type) {
-    case "__codex_device_code__":
     case "__openai_device_code__":
-      toast(`${event.type === "__openai_device_code__" ? "OpenAI" : "Codex"} 登录需要设备代码：${event.userCode || "未知"}；已打开验证页面`, "info", 120000);
+      toast("登录需要设备代码 " + (event.userCode || "未知") + "，已打开验证页面", "info", 120000);
       return;
     case "__vision_stream__": handleVisionStreamEvent(event); return;
     case "__pool_status__": applyRunningSessions(event.running || []); return;

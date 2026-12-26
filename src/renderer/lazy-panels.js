@@ -421,8 +421,12 @@ window.GenUI = (() => {
       if (actual) return actual.markAutofix(hashes);
       if (Array.isArray(hashes)) pendingAutofix.push(...hashes);
     },
+    disposePart(rec) {
+      pendingParts.delete(rec);
+      actual?.disposePart(rec);
+    },
     reset() {
-      pendingParts.clear();
+      for (const [rec, part] of pendingParts) if (!part.options.local) pendingParts.delete(rec);
       if (actual) actual.reset();
     },
     get viewCount() {
@@ -431,6 +435,11 @@ window.GenUI = (() => {
   };
   return proxy;
 })();
+
+window.ensureGenuiRenderer = async () => {
+  if (!window.GenuiCharts) await LazyPanels.loadSequential(GENUI_PATHS.slice(0, GENUI_PATHS.indexOf("genui-charts.js") + 1));
+  return window.GenuiRenderer;
+};
 
 window.PiChatWidgets = (() => {
   const WIDGET_FENCE_RE = /(?:^|\n)[ \t]{0,3}```widget[ \t]*\r?\n/i;

@@ -587,7 +587,10 @@ function runCodeBlock(button) {
     });
 }
 
-els.chat.addEventListener("click", (e) => {
+els.chat.addEventListener("click", handleChatClick);
+document.querySelector(".side-log")?.addEventListener("click", handleChatClick);
+
+function handleChatClick(e) {
   const inlineAction = e.target.closest("[data-user-edit-action]");
   if (inlineAction) {
     const line = inlineAction.closest(".msg-user-line");
@@ -641,7 +644,7 @@ els.chat.addEventListener("click", (e) => {
     const wrapped = pre.classList.toggle("code-wrapped");
     wrapBtn.setAttribute("aria-pressed", String(wrapped));
     PiTooltip.setText(wrapBtn, wrapped ? "取消自动换行" : "自动换行");
-    if (stickToBottom) scrollToBottom();
+    if (e.currentTarget === els.chat && stickToBottom) scrollToBottom();
     return;
   }
   const runBtn = e.target.closest("[data-run-code]");
@@ -719,7 +722,7 @@ els.chat.addEventListener("click", (e) => {
     e.preventDefault();
     api.openExternal(link.href);
   }
-});
+}
 
 /** 在侧栏预览文件引用；路径里的 :行号 / #L行号 用来定位。目录或无法预览时退回系统打开。 */
 async function previewFileChip(chip) {
@@ -808,41 +811,55 @@ function showChatSelectionButton() {
   if (parent && parent.closest("button, textarea, input, [contenteditable=true]")) return hideChatSelectionButton();
   const text = selection.toString().trim();
   const rects = range.getClientRects();
-  const rect = rects.length ? rects[rects.length - 1] : range.getBoundingClientRect();
-  if (!text || (!rect.width && !rect.height)) return hideChatSelectionButton();
+  const bounds = els.chat.getBoundingClientRect();
+  const rect = Array.from(rects).find((r) => r.width && r.height && r.bottom > bounds.top && r.top < bounds.bottom);
+  if (!text || !rect) return hideChatSelectionButton();
 
   if (!chatSelectionButton) {
-    chatSelectionButton = document.createElement("button");
-    chatSelectionButton.type = "button";
-    chatSelectionButton.className = "chat-selection-add";
-    chatSelectionButton.textContent = "添加到会话";
+    chatSelectionButton = document.createElement("div");
+    chatSelectionButton.className = "chat-selection-menu";
+    chatSelectionButton.setAttribute("role", "group");
+    chatSelectionButton.setAttribute("aria-label", "选中文字操作");
+    chatSelectionButton.innerHTML = '<button type="button" class="chat-selection-add">添加到对话</button>' +
+      '<button type="button" class="chat-selection-side">在侧边聊天中提问</button>';
     chatSelectionButton.hidden = true;
     chatSelectionButton.addEventListener("mousedown", (event) => event.preventDefault());
-    chatSelectionButton.addEventListener("click", () => {
+    chatSelectionButton.addEventListener("click", (event) => {
+      if (!chatSelectionText || !event.target.closest("button")) return;
       const clipped = chatSelectionText.slice(0, 12000);
-      if (window.ChatComposer && ChatComposer.addQuote(clipped)) {
-        if (clipped.length < chatSelectionText.length) toast("选中内容较长，已截取前 12000 个字符", "warning");
-      }
+      if (clipped.length < chatSelectionText.length) toast("选中内容较长，已截取前 12000 个字符", "warning");
       window.getSelection()?.removeAllRanges();
       hideChatSelectionButton();
+      if (event.target.closest(".chat-selection-side")) SideChat.open(clipped);
+      else ChatComposer.addQuote(clipped);
     });
     document.body.appendChild(chatSelectionButton);
   }
   chatSelectionText = text;
   chatSelectionButton.hidden = false;
   const buttonRect = chatSelectionButton.getBoundingClientRect();
-  chatSelectionButton.style.left = `${Math.max(8, Math.min(rect.right - buttonRect.width, window.innerWidth - buttonRect.width - 8))}px`;
-  chatSelectionButton.style.top = `${Math.max(8, Math.min(rect.bottom + 8, window.innerHeight - buttonRect.height - 8))}px`;
+  const left = rect.left - buttonRect.width * 0.28;
+  const above = rect.top - buttonRect.height - 7;
+  const top = above >= bounds.top ? above : Math.min(range.getBoundingClientRect().bottom + 7, bounds.bottom - buttonRect.height);
+  chatSelectionButton.style.left = `${Math.max(bounds.left + 6, Math.min(left, bounds.right - buttonRect.width - 6))}px`;
+  chatSelectionButton.style.top = `${Math.max(8, top)}px`;
 }
 
 els.chat.addEventListener("mouseup", () => setTimeout(showChatSelectionButton));
-els.chat.addEventListener("keyup", () => setTimeout(showChatSelectionButton));
+els.chat.addEventListener("keyup", (event) => {
+  if (event.key !== "Escape") setTimeout(showChatSelectionButton);
+});
 els.chat.addEventListener("scroll", hideChatSelectionButton, { passive: true });
+window.addEventListener("resize", hideChatSelectionButton);
+window.addEventListener("blur", hideChatSelectionButton);
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") hideChatSelectionButton();
+});
 document.addEventListener("selectionchange", () => {
   if (window.getSelection()?.isCollapsed) hideChatSelectionButton();
 });
 document.addEventListener("mousedown", (event) => {
-  if (!event.target.closest(".chat-selection-add")) hideChatSelectionButton();
+  if (!event.target.closest(".chat-selection-menu")) hideChatSelectionButton();
 });
 
 els.chat.addEventListener("input", (event) => {

@@ -70,9 +70,9 @@ els.btnSound.addEventListener("click", () => {
 const RUN_PHASE_LABELS = Object.freeze({
   sending: "正在发送",
   starting: "准备中",
-  thinking: "等待首段回复",
+  thinking: "思考中",
   responding: "正在生成回答",
-  tool: "执行工具",
+  tool: "处理中",
   waiting: "等待操作",
   compacting: "压缩上下文",
   retrying: "重试中",
@@ -112,8 +112,6 @@ function setRunPhase(phase, { startedAt = null } = {}) {
     state.runStarts.set(state.activeFile, startedAt);
     state.runStartedAt = startedAt;
   }
-  if (phase) setStatusEntry("agent", `${runPhaseLabel(phase)}…`);
-  else if (!state.isStreaming) setStatusEntry("agent", null);
   refreshStreamingThought();
   updateRunIndicator();
 }
@@ -189,9 +187,13 @@ function updateRunIndicator() {
   const isSending = reqStatus === "sending";
   const visible = state.sendPreparing || isSending || state.isStreaming || background.length > 0;
   els.streamingIndicator.classList.toggle("hidden", !visible);
+  // 进度已经出现在输入框上方时，页脚只保留扩展、重试等额外状态。
+  const footer = !visible && state.runPhase ? `${runPhaseLabel(state.runPhase)}…` : null;
+  if ((state.statusEntries.get("agent") || null) !== footer) setStatusEntry("agent", footer);
   if (!visible) return;
   const now = Date.now();
-  const tools = collectActiveIndicatorTools();
+  // 普通对话只显示整轮进度，避免每次读取文件时切换目标路径、重置计时。
+  const tools = transcriptPolicy().showToolDetails ? collectActiveIndicatorTools() : [];
   const tool = tools[0];
   let label = state.sendPreparing && !state.isStreaming
     ? "正在准备会话…"
@@ -199,7 +201,7 @@ function updateRunIndicator() {
       ? "已发送，等待首段内容…"
       : runPhaseLabel(state.runPhase);
   let target = "";
-  let startedAt = state.isStreaming ? state.runStartedAt : isSending ? state.request?.updatedAt : null;
+  let startedAt = state.isStreaming ? runSummary?.statsBlock?.startedAt || state.runStartedAt : isSending ? state.request?.updatedAt : null;
   let lastActivityAt = state.isStreaming ? state.runLastActivityAt || startedAt : null;
   if (tool && state.runPhase !== "waiting") {
     label = `等待工具结果 · ${toolRowLabel(tool.name)}${tools.length > 1 ? `（${tools.length} 项操作运行中）` : ""}`;
@@ -222,10 +224,8 @@ function updateRunIndicator() {
   if (parts.titleEl.textContent !== label) parts.titleEl.textContent = label;
   if (parts.timeEl.textContent !== elapsed) parts.timeEl.textContent = elapsed;
   parts.targetEl.hidden = !target;
-  if (target) {
-    if (parts.targetEl.textContent !== target) parts.targetEl.textContent = target;
-    if (parts.targetEl.title !== target) parts.targetEl.title = target;
-  }
+  if (parts.targetEl.textContent !== target) parts.targetEl.textContent = target;
+  if (parts.targetEl.title !== target) parts.targetEl.title = target;
   parts.noteEl.hidden = !note;
   if (note && parts.noteEl.textContent !== note) parts.noteEl.textContent = note;
   parts.hintEl.hidden = !canAbort;

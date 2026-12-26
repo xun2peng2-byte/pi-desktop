@@ -53,6 +53,8 @@ globalThis.PiRendererScriptManifest = Object.freeze([
   "tabs-view.js",
   "tabs.js",
   "intelligent-ui.js",
+  "visual-answers.js",
+  "side-chat.js",
   "artifact-dock.js",
   "plan-mode.js",
   "worktrees.js",

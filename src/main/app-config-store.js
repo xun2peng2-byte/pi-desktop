@@ -328,17 +328,6 @@ class AppConfigStore {
     return normalized;
   }
 
-  getCodexFastMode() {
-    return this.load().codexFastMode === true;
-  }
-
-  setCodexFastMode(enabled) {
-    return this.update((config) => {
-      config.codexFastMode = enabled === true;
-      return config.codexFastMode;
-    });
-  }
-
   getAntigravityAcpMode() {
     const mode = this.load().antigravityAcpMode;
     return ["inherit", "default", "accept-edits", "auto", "plan"].includes(mode) ? mode : "inherit";

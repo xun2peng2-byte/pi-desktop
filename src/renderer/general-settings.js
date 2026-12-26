@@ -222,6 +222,7 @@ const GeneralSettings = (() => {
       info = { ...info, ...result };
       lastRenderSig = renderSignature(info);
       if (group === "terminal") window.dispatchEvent(new CustomEvent("pi:terminal-suggest-mode", { detail: info.settings.terminalSuggest }));
+      if (group === "genui") window.VisualAnswers?.setMode(info.settings.intelligentUi);
       renderStatus(true, group);
     } catch (error) {
       renderStatus(false, group);
