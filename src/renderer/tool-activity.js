@@ -281,23 +281,27 @@ function turnProcessMetrics(block) {
   let notes = 0;
   let operations = 0;
   let failed = 0;
+  const categories = new Set();
   for (const item of block.items || []) {
     if (item.kind === "assistant") notes++;
     if (item.kind === "activity") {
       const metrics = activityGroupMetrics(item);
       operations += metrics.count;
       failed += metrics.failed;
+      for (const category of activityGroupActivity(item).categories) categories.add(category);
     }
   }
-  return { notes, operations, failed };
+  return { notes, operations, failed, categories: [...categories] };
 }
 
-function turnProcessLabel(metrics, compact) {
-  if (compact) return metrics.operations ? `工作步骤 · ${metrics.operations} 项操作` : "工作步骤";
-  const parts = [];
-  if (metrics.notes) parts.push(`${metrics.notes} 条说明`);
-  if (metrics.operations) parts.push(`${metrics.operations} 项操作`);
-  return parts.length ? `分析与执行过程 · ${parts.join(" · ")}` : "分析与执行过程";
+function turnProcessLabel({ categories, operations, failed, notes }) {
+  if (!operations) return notes ? "查看过程说明" : "查看工作步骤";
+  if (failed) return `共 ${operations} 项操作`;
+  if (categories.length === 1 && categories[0] === "commands") {
+    return operations === 1 ? "已运行命令" : `已运行 ${operations} 条命令`;
+  }
+  if (categories.length === 1) return ACTIVITY_CATEGORIES[categories[0]].done;
+  return `已完成 ${operations} 项操作`;
 }
 
 function syncTurnProcessItem(item, el, expanded) {
@@ -323,7 +327,6 @@ function refreshTurnProcess(block) {
     if (transcriptPolicy().mode === "compact") block.deferredCollapse = false;
   }
   const policy = transcriptPolicy();
-  const compact = policy.mode === "compact";
   const foldable = policy.foldCompletedTurns && block.foldable !== false;
   const expanded = turnProcessExpanded(block);
   el.className = `turn-process${expanded ? " expanded" : ""}${foldable ? "" : " static"}`;
@@ -335,9 +338,11 @@ function refreshTurnProcess(block) {
     PiTooltip.setText(header, foldable ? (expanded ? "收起分析与执行过程" : "展开分析与执行过程") : "");
   }
   const metrics = turnProcessMetrics(block);
-  el.querySelector(".turn-process-label").textContent = turnProcessLabel(metrics, compact);
+  const icon = ACTIVITY_CATEGORIES[metrics.categories[0]]?.icon || "think";
+  el.querySelector(".turn-process-icon").innerHTML = toolIconSvg(icon);
+  el.querySelector(".turn-process-label").textContent = turnProcessLabel(metrics);
   const failure = el.querySelector(".turn-process-failure");
-  failure.hidden = !compact || !metrics.failed;
+  failure.hidden = !metrics.failed;
   failure.textContent = failure.hidden ? "" : `${metrics.failed} 项失败`;
   for (const item of block.items) {
     if (item.el) syncTurnProcessItem(item, item.el, expanded);
@@ -348,9 +353,10 @@ function renderTurnProcess(el, block) {
   block.el = el;
   el.innerHTML =
     `<button type="button" class="turn-process-header" aria-expanded="${block.expanded ? "true" : "false"}">` +
-    `<span class="turn-process-chevron" aria-hidden="true">${TOOL_DISCLOSURE_ICON}</span>` +
+    '<span class="turn-process-icon" aria-hidden="true"></span>' +
     '<span class="turn-process-label"></span>' +
     '<span class="activity-failure turn-process-failure" hidden></span>' +
+    `<span class="turn-process-chevron" aria-hidden="true">${TOOL_DISCLOSURE_ICON}</span>` +
     '</button>';
   if (!el.dataset.bound) {
     el.dataset.bound = "1";
@@ -361,6 +367,12 @@ function renderTurnProcess(el, block) {
         block.expanded = !turnProcessExpanded(block);
         block.deferredCollapse = false;
         block.manualChoice = true;
+        // 单一批次直接显示工具行，不要求用户连续展开两个相同的标题。
+        if (block.expanded && block.items.length === 1 && block.items[0].kind === "activity") {
+          const group = block.items[0];
+          group.expanded = true;
+          if (group.el) refreshActivityGroup(group);
+        }
         if (!block.expanded) el.querySelector(".turn-process-header").focus({ preventScroll: true });
         refreshTurnProcess(block);
       });
@@ -584,6 +596,18 @@ function decorateCompletedTurnBlocks(blocks, userBlock, { historical = false, is
   const deferCollapse = latest && !interrupted && transcriptPolicy().collapseTiming === "next-input";
   finalBlock.isTurnFinal = true;
 
+  // 生图工具的成品随最终回复显示，即使模型只交付了一个文件名。读取、调试用图留在过程里。
+  const generated = turnBlocks.filter((block) => block.kind === "activity")
+    .flatMap((group) => group.items)
+    .filter((item) => item?.name === "generate_image" && item.status === "done" && !item.cancelled)
+    .map((item) => item.details?.path).filter((path) => typeof path === "string" && path);
+  if (!interrupted && generated.length && !answers.some((answer) =>
+    /!\[[^\]\n]*\]\(/.test(PiThinkingFilter.visibleMessageText(answer.message)) || messageImages(answer.message).length
+  )) {
+    finalBlock.generatedImages = [...new Set(generated)];
+    if (finalBlock.bodyEl) appendGeneratedImages(finalBlock);
+  }
+
   // 终态只保留最终答复和摘要入口；重新展开时由用户主动打开过程。
   // 运行期间批次是展开的（操作行直接可见），这里连同已挂载的行一起收回折叠态。
   for (const block of turnBlocks) {
@@ -750,6 +774,7 @@ function activityTodoProgress(group) {
 }
 
 const ACTIVITY_CATEGORIES = Object.freeze({
+  generateImage: { live: "正在生成图片", done: "已生成图片", icon: "generic" },
   read: { live: "正在读取文件", done: "已读取文件", icon: "read" },
   readImage: { live: "正在读取图片", done: "已读取图片", icon: "read" },
   search: { live: "正在搜索代码", done: "已搜索代码", icon: "search" },
@@ -767,6 +792,7 @@ const ACTIVITY_CATEGORIES = Object.freeze({
 
 function activityCategory(item) {
   const name = String(item.name || "").split(".").pop();
+  if (name === "generate_image") return "generateImage";
   if (name === "read_image" || (name === "read" && (item.images?.length || /\.(png|jpe?g|webp|gif|bmp|svg)(?:$|[?#])/i.test(item.args?.file_path || item.args?.path || "")))) return "readImage";
   if (["read", "read_file"].includes(name)) return "read";
   if (["grep", "glob", "find", "search"].includes(name) || name.endsWith("_inspect")) return "search";

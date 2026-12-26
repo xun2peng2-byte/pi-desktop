@@ -11,6 +11,11 @@
   const zoomOut = $("image-preview-zoom-out");
   const scaleInput = $("image-preview-scale");
   const status = $("image-preview-status");
+  const gallery = $("image-preview-gallery");
+  const position = $("image-preview-index");
+  const caption = $("image-preview-caption");
+  let slides = [];
+  let index = 0;
   const ZOOM_FACTOR = 1.25;
   const PERCENT = 100;
   const DRAG_THRESHOLD = 4;
@@ -53,27 +58,39 @@
 
   function open(trigger) {
     returnFocus = trigger;
-    const source = trigger.querySelector("img");
+    const group = trigger.closest(".assistant-body, .user-text, .tool-images");
+    slides = group ? [...group.querySelectorAll("[data-image-preview]")].filter((el) => el.querySelector("img")) : [trigger];
+    gallery.hidden = slides.length < 2;
+    showSlide(slides.indexOf(trigger));
+    overlay.classList.remove("hidden");
+    closeButton.focus();
+  }
+
+  function showSlide(next) {
+    index = (next + slides.length) % slides.length;
+    const source = slides[index].querySelector("img");
+    position.textContent = (index + 1) + " / " + slides.length;
+    caption.textContent = source.alt;
     fitting = true;
     dragged = false;
+    drag = null;
     status.textContent = "";
     setReady(false);
     image.style.removeProperty("width");
     image.style.removeProperty("height");
     const nextSrc = source.currentSrc || source.src;
-    if (/^pi-preview:/i.test(nextSrc)) image.crossOrigin = "anonymous";
+    if (/^pi-preview:/i.test(nextSrc) || source.crossOrigin === "anonymous") image.crossOrigin = "anonymous";
     else image.removeAttribute("crossorigin");
     image.alt = source.alt || "图片预览";
     image.src = nextSrc;
-    overlay.classList.remove("hidden");
-    closeButton.focus();
   }
 
   function close() {
     overlay.classList.add("hidden");
     image.removeAttribute("src");
+    slides = [];
     drag = null;
-    if (returnFocus?.isConnected) returnFocus.focus();
+    if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
     returnFocus = null;
   }
 
@@ -119,6 +136,8 @@
     status.textContent = "图片加载失败";
   });
   closeButton.addEventListener("click", close);
+  $("image-preview-prev").addEventListener("click", () => showSlide(index - 1));
+  $("image-preview-next").addEventListener("click", () => showSlide(index + 1));
   overlay.addEventListener("click", (event) => {
     if (event.target === overlay || event.target === stage) close();
   });
@@ -176,7 +195,7 @@
     event.stopImmediatePropagation();
     if (event.key === "Escape") { event.preventDefault(); close(); return; }
     if (event.key === "Tab") {
-      const controls = [...overlay.querySelectorAll("button:not(:disabled), input:not(:disabled)")];
+      const controls = [...overlay.querySelectorAll("button:not(:disabled), input:not(:disabled)")].filter((el) => el.getClientRects().length);
       const index = controls.indexOf(document.activeElement);
       const next = (index + (event.shiftKey ? -1 : 1) + controls.length) % controls.length;
       event.preventDefault();
@@ -185,6 +204,11 @@
     }
     if (event.target === scaleInput) {
       if (event.key === "Enter") scaleInput.blur();
+      return;
+    }
+    if (slides.length > 1 && (event.key === "ArrowRight" || event.key === "ArrowLeft")) {
+      event.preventDefault();
+      showSlide(index + (event.key === "ArrowRight" ? 1 : -1));
       return;
     }
     const shortcuts = {

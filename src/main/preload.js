@@ -499,6 +499,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   wincOpen: (payload) => ipcRenderer.invoke("winc:open", payload || {}),
   wincDiff: (payload) => ipcRenderer.invoke("winc:diff", payload || {}),
   previewFile: (p, cwd, context) => ipcRenderer.invoke("files:preview", { path: p, cwd, context }),
+  previewChatImage: (p, cwd) => ipcRenderer.invoke("files:previewChatImage", { path: p, cwd }),
   previewRead: (token) => ipcRenderer.invoke("files:previewRead", token),
   previewStat: (token) => ipcRenderer.invoke("files:previewStat", token),
   previewRelease: (token) => ipcRenderer.invoke("files:previewRelease", token),

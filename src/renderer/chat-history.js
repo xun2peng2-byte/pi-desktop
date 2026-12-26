@@ -446,7 +446,7 @@ function messageHasThinking(message) {
 
 function messageHasStructuredContent(message) {
   const parts = Array.isArray(message && message.content) ? message.content : [];
-  return parts.some((p) => p && (p.type === "widget" || p.type === "source"));
+  return parts.some((p) => p && (p.type === "widget" || p.type === "source" || (p.type === "image" && chatImagePayload(p))));
 }
 
 function assistantMessageVisible(message, { hasVisibleProse }) {

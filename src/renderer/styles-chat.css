@@ -255,7 +255,14 @@ html[data-has-background="true"] .chat-scroll-region::after { display: none; }
 .chat-turn-nav-older:disabled { opacity: 0.5; cursor: wait; }
 .chat-turn-nav-older svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
 
-.chat-inner { max-width: var(--content-w); margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
+.chat-inner {
+  --chat-font: "Segoe UI Variable Text", "Segoe UI", "MiSans", var(--sans);
+  max-width: var(--content-w);
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
 .chat-inner > * {
   animation: rise 0.3s var(--ease) both;
   content-visibility: auto;
@@ -277,8 +284,9 @@ html[data-has-background="true"] .chat-scroll-region::after { display: none; }
   padding: 11px 16px;
   border-radius: var(--r-lg);
   background: var(--dsh-bubble);
-  border: 1px solid var(--border);
-  box-shadow: inset 0 0.5px 0 var(--sheen), 0 2px 6px color-mix(in srgb, var(--shadow) 16%, transparent);
+  border: 1px solid transparent;
+  font-family: var(--chat-font);
+  font-size: calc(var(--fs-lg) + 1px);
   transition: border-color 0.16s var(--ease), box-shadow 0.16s var(--ease);
 }
 .msg-user-line.chat-turn-start { margin-top: 25px; }
@@ -327,9 +335,60 @@ html[data-has-background="true"] .chat-scroll-region::after { display: none; }
 }
 .message-image-trigger:hover { border-color: var(--accent-border); box-shadow: var(--shadow-sm); transform: translateY(-1px); }
 .message-image-trigger:focus-visible { outline: none; box-shadow: var(--ring); }
-.msg-user-line .user-text .message-image-trigger img { max-width: 320px; max-height: 280px; display: block; object-fit: contain; }
+.msg-user-line .user-text .message-image-trigger img { max-width: min(100%, 320px); max-height: 280px; display: block; object-fit: contain; }
 .tool-images { display: flex; flex-wrap: wrap; gap: 8px; }
-.tool-images .message-image-trigger img { max-width: 240px; max-height: 200px; display: block; object-fit: contain; }
+.tool-images .message-image-trigger img { max-width: min(100%, 240px); max-height: 200px; display: block; object-fit: contain; }
+/* 正文插图保留原始比例，宽图占满可读区域，小图不拉伸。 */
+pi-chat-image {
+  display: block;
+  max-width: 100%;
+  margin-block: 1.2em;
+  font-size: var(--fs-lg);
+  color: var(--text-faint);
+  overflow-wrap: anywhere;
+}
+pi-chat-image:first-child { margin-top: 0; }
+pi-chat-image:last-child { margin-bottom: 0; }
+pi-chat-image + br, br:has(+ pi-chat-image) { display: none; }
+.assistant-body > div:has(> pi-chat-image) { margin-block: 18px; }
+pi-chat-image .message-image-trigger {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0;
+  border: 0;
+  border-radius: 10px;
+  position: relative;
+}
+pi-chat-image .message-image-trigger::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px var(--border);
+  pointer-events: none;
+}
+pi-chat-image .message-image-trigger img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: min(65vh, 640px);
+  object-fit: contain;
+}
+pi-chat-image .message-image-trigger:hover { transform: none; box-shadow: var(--shadow-sm); }
+.chat-image-action {
+  font: inherit;
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  padding: 7px 12px;
+  border-radius: var(--r-sm);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.chat-image-action:hover { color: var(--accent); background: var(--bg-hover); }
 .user-db-refs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; white-space: normal; }
 .user-db-ref { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; padding: 4px 8px; border: 1px solid color-mix(in srgb, var(--green) 38%, var(--border)); border-radius: var(--r-xs); background: color-mix(in srgb, var(--green) 9%, transparent); color: var(--text-dim); font-size: var(--fs-xs); font-weight: 550; line-height: 1.35; }
 .user-db-ref svg { width: 12px; height: 12px; flex: none; color: var(--green); fill: none; stroke: currentColor; stroke-width: 1.25; }
@@ -428,10 +487,43 @@ html[data-has-background="true"] .chat-scroll-region::after { display: none; }
 }
 
 .msg-assistant { display: block; width: 100%; padding: 0 2px; }
-.assistant-body { min-width: 0; color: var(--text); line-height: 1.78; letter-spacing: 0.004em; }
+.assistant-body { min-width: 0; color: var(--text); line-height: 1.65; }
+.assistant-body > .md {
+  font-family: var(--chat-font);
+  font-size: var(--fs-xl);
+  line-height: 1.62;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.assistant-body > .md + .md { margin-top: 0.8em; }
+.assistant-body > .md strong { font-weight: 700; }
+.assistant-body > .md :is(h1, h2, h3, h4, h5, h6) {
+  margin: 1.12em 0 0.6em;
+  padding: 0;
+  border: 0;
+  line-height: 1.4;
+  font-weight: 700;
+  letter-spacing: normal;
+}
+.assistant-body > .md h1 { font-size: 1.3em; }
+.assistant-body > .md h2 { font-size: 1.15em; }
+.assistant-body > .md :is(ul, ol) { margin: 0.36em 0 0.85em; padding-inline-start: 1.8em; }
+.assistant-body > .md li > :is(ul, ol) { margin-block: 0.2em; padding-inline-start: 1.48em; }
+.assistant-body > .md p:has(+ :is(ul, ol)) { margin-bottom: 0.32em; }
+.assistant-body > .md li { margin: 0.14em 0; padding-inline-start: 0.18em; }
+.assistant-body > .md li::marker { color: currentColor; }
+.assistant-body > .md p:has(> pi-chat-image) { margin-block: 1.18em; }
+.assistant-body > .md p:has(> pi-chat-image:only-child) + p:has(> pi-chat-image:only-child) { margin-top: 2em; }
+.assistant-body > .md > :first-child { margin-top: 0; }
+.assistant-body > .md > :last-child { margin-bottom: 0; }
+.assistant-body > .md :not(pre) > code { border: 0; padding: 0.13em 0.34em; }
+.assistant-body > .md pre { box-shadow: none; }
+@container conversation (max-width: 620px) {
+  .assistant-body > .md { font-size: calc(var(--fs-xl) - 1px); }
+}
 /* 流式书写光标：在当前输出中的最后一段文本末尾呈现柔和脉动光标，结束后自然消失。 */
-.msg-assistant.is-streaming .assistant-body > .md:last-of-type > :is(p, li):last-child::after,
-.msg-assistant.is-streaming .assistant-body > .md:last-of-type > :is(ul, ol):last-child > li:last-child::after {
+.msg-assistant.is-streaming .assistant-body > .md:not(:has(~ .md)) > p:last-child:not(:has(pi-chat-image:last-child))::after,
+.msg-assistant.is-streaming .assistant-body > .md:not(:has(~ .md)) > :is(ul, ol):last-child > li:last-child::after {
   content: "";
   display: inline-block;
   width: 2.5px;
@@ -461,13 +553,16 @@ html[data-has-background="true"] .chat-scroll-region::after { display: none; }
 .turn-process { width: 100%; min-width: 0; }
 .turn-process-header {
   display: flex; align-items: center; gap: 7px; width: fit-content; max-width: 100%;
-  min-height: 28px; padding: 4px 7px; border: 0; border-radius: var(--r-xs);
-  background: transparent; color: var(--text-faint); text-align: left; font: inherit;
-  font-size: var(--fs-sm); cursor: pointer; transition: color 0.15s var(--ease), background 0.15s var(--ease), box-shadow 0.15s var(--ease);
+  min-height: 28px; padding: 3px 4px; border: 0; border-radius: var(--r-xs);
+  background: transparent; color: var(--text-faint); text-align: left;
+  font: var(--fs-lg)/1.5 var(--chat-font); cursor: pointer; transition: color 0.15s var(--ease), background 0.15s var(--ease), box-shadow 0.15s var(--ease);
 }
 .turn-process-header:hover { color: var(--text-dim); background: var(--bg-hover); }
 .turn-process-header:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--accent-border); }
-.turn-process-chevron { display: inline-flex; width: 13px; height: 13px; flex: none; transition: transform 0.18s var(--ease); }
+.turn-process-icon { display: inline-flex; flex: none; }
+.turn-process-icon svg { width: 16px; height: 16px; fill: currentColor; stroke: none; }
+.turn-process-chevron { display: inline-flex; width: 13px; height: 13px; flex: none; opacity: 0; transition: opacity 0.15s var(--ease), transform 0.18s var(--ease); }
+.turn-process-header:is(:hover, :focus-visible) .turn-process-chevron, .turn-process.expanded .turn-process-chevron { opacity: 1; }
 .turn-process-chevron svg { display: block; width: 13px; height: 13px; }
 .turn-process.expanded .turn-process-chevron { transform: rotate(90deg); }
 .turn-process-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -729,6 +824,32 @@ html[data-has-background="true"] .chat-scroll-region::after { display: none; }
 .md button.file-chip .file-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .md button.file-chip.file-chip--dir svg { color: var(--yellow); background: color-mix(in srgb, var(--yellow) 12%, transparent); }
 .md button.file-chip.file-chip--opening { cursor: wait; opacity: 0.68; }
+/* 答复中的引用与正文同字号，保留文件菜单、侧栏预览和键盘焦点。 */
+.assistant-body .md button.file-chip:not(pre *),
+.assistant-body .md a.external-link {
+  min-height: 0;
+  padding: 0;
+  gap: 0.26em;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  color: var(--accent);
+  font: inherit;
+  line-height: 1.35;
+  vertical-align: -0.28em;
+}
+.assistant-body .md button.file-chip:not(pre *) svg,
+.assistant-body .md a.external-link .external-link-icon {
+  width: 0.98em;
+  height: 0.98em;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  stroke-width: 1.3;
+}
+.assistant-body .md button.file-chip:not(pre *):hover .file-chip-name,
+.assistant-body .md a.external-link:hover .external-link-label { text-decoration: underline; text-underline-offset: 0.18em; }
+.assistant-body .md button.file-chip:not(pre *):focus-visible { box-shadow: var(--ring); }
 /* 整块只有一个路径的代码块：未确认时与普通代码一致，确认存在后路径本身成为可点击的链接 */
 .md pre.code-block-file code > code.file-ref-candidate {
   display: inline;

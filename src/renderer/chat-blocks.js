@@ -127,15 +127,36 @@ function resultText(result) {
 
 // 工具结果里的图片（Pi 1.0 codemode 的 models.generateImages() 只返回 image block、不落盘）。
 // 只接受常见位图与合法 base64，避免把任意文本拼进 src；数量有上限，防止大结果撑爆渲染。
-const TOOL_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+const CHAT_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp"];
 const TOOL_IMAGE_LIMIT = 4;
+
+function chatImagePayload(part) {
+  const mimeType = part?.source?.mediaType || part?.mimeType;
+  const data = part?.source?.data || part?.data;
+  return CHAT_IMAGE_TYPES.includes(mimeType) && typeof data === "string" && /^[A-Za-z0-9+/]+={0,2}$/.test(data)
+    ? { mimeType, data } : null;
+}
+
 function resultImages(result) {
   if (!result || !Array.isArray(result.content)) return [];
   return result.content
-    .filter((c) => c && c.type === "image" && TOOL_IMAGE_TYPES.includes(c.mimeType)
-      && typeof c.data === "string" && /^[A-Za-z0-9+/]+={0,2}$/.test(c.data))
-    .slice(0, TOOL_IMAGE_LIMIT)
-    .map((c) => ({ mimeType: c.mimeType, data: c.data }));
+    .filter((c) => c?.type === "image")
+    .map(chatImagePayload).filter(Boolean)
+    .slice(0, TOOL_IMAGE_LIMIT);
+}
+
+function replyImage(src, alt) {
+  const image = document.createElement("pi-chat-image");
+  image.dataset.src = src;
+  image.dataset.alt = alt;
+  return image;
+}
+
+function appendGeneratedImages(block) {
+  if (!block.sourcesEl) return;
+  for (const path of block.generatedImages || []) {
+    block.sourcesEl.before(replyImage(path, path.split(/[\\/]/).pop() || "生成图片"));
+  }
 }
 
 // --- todo 面板（rpiv-todo 扩展支持） --------------------------------------------
@@ -330,8 +351,9 @@ function buildBlockEl(block) {
       el.className = `msg-user-line${block.__optimistic ? " is-optimistic" : ""}`;
       el.__chatBlock = block;
       const imgs = (block.images || [])
+        .map(chatImagePayload).filter(Boolean)
         .map((img) => {
-          const src = img.source ? `data:${img.source.mediaType};base64,${img.source.data}` : `data:${img.mimeType};base64,${img.data}`;
+          const src = `data:${img.mimeType};base64,${img.data}`;
           return `<button type="button" class="message-image-trigger" data-image-preview aria-label="放大查看图片"><img src="${src}" alt="会话附件"></button>`;
         })
         .join("");
@@ -399,6 +421,7 @@ function buildBlockEl(block) {
       el.appendChild(bodyEl);
       block.bodyEl = bodyEl;
       renderAssistantBody(bodyEl, block);
+      if (block.generatedImages) appendGeneratedImages(block);
       return finalizeBlockEl(block, el);
     }
 
@@ -697,14 +720,15 @@ function renderAssistantBody(bodyEl, block) {
   const visible = content.filter((p) =>
     p && (
       p.type === "text" ||
+      (p.type === "image" && chatImagePayload(p)) ||
       p.type === "widget" ||
       (p.type === "thinking" && !p.redacted && String(p.thinking || "").trim())
     )
   );
   const visibleTexts = assistantPartTexts(visible);
   const fileContext = visibleTexts.filter((_, i) => visible[i].type === "text").join("\n");
-  const hasWidgetPart = visible.some((p) => p.type === "widget");
-  bodyEl.parentElement.classList.toggle("assistant-without-prose", !fileContext.trim() && !hasWidgetPart && !["error", "aborted"].includes(block.stopReason));
+  const hasMedia = visible.some((p) => p.type === "widget" || p.type === "image");
+  bodyEl.parentElement.classList.toggle("assistant-without-prose", !fileContext.trim() && !hasMedia && !["error", "aborted"].includes(block.stopReason));
   bodyEl.parentElement.classList.toggle("is-streaming", !!block.streaming);
   if (!block.streaming && isCompletionReview(fileContext)) {
     for (const rec of block.partEls || []) {
@@ -756,7 +780,7 @@ function renderAssistantBody(bodyEl, block) {
       // 元素不存在或挂在旧 bodyEl 上（rebuildChat 后），重新创建
       rec.el = part.type === "thinking"
         ? createReasoningRow(rec)
-        : part.type === "widget"
+        : part.type === "widget" || part.type === "image"
           ? document.createElement("div")
           : createTextEl();
       rec.rendered = undefined;
@@ -773,6 +797,16 @@ function renderAssistantBody(bodyEl, block) {
         rec.rendered = text;
         rec.running = running;
         updateReasoningRow(rec.el, rec, text, running);
+      }
+      continue;
+    }
+    if (part.type === "image") {
+      const { mimeType, data } = chatImagePayload(part);
+      rec.empty = false;
+      if (rec.rendered !== data || rec.mimeType !== mimeType) {
+        rec.el.replaceChildren(replyImage("data:" + mimeType + ";base64," + data, part.alt || "回复图片"));
+        rec.rendered = data;
+        rec.mimeType = mimeType;
       }
       continue;
     }

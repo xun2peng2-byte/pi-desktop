@@ -82,7 +82,7 @@
     }
     for (let i = 0; i < record.tail.length; i++) record.tail[i].remove();
     record.openCode = null;
-    record.tail = appendHtml(el, Markdown.render(open ? open.header : tail), decorate);
+    record.tail = appendHtml(el, Markdown.render(open ? open.header : tail, { streaming: true }), decorate);
     if (open) {
       const pre = record.tail.find((node) => node.nodeName === "PRE");
       const code = pre && pre.querySelector(":scope > code");
@@ -127,9 +127,22 @@
 
   Markdown.resetStream = (el) => streams.delete(el);
   Markdown.renderInto = (el, text, { streaming = false, decorate } = {}) => {
-    if (streaming) return renderStreaming(el, text, decorate);
-    streams.delete(el);
-    el.innerHTML = Markdown.renderCached(text);
-    decorate?.(el);
+    // 流式尾段会被频繁替换，结束时也会整段重建。复用原图，避免重复读盘、丢失
+    // 已点击加载的网络图片，或因图片高度归零导致滚动位置跳动。
+    const images = streams.has(el) && text.includes("![") ? [...el.querySelectorAll("pi-chat-image")] : [];
+    if (streaming) {
+      renderStreaming(el, text, decorate);
+    } else {
+      streams.delete(el);
+      el.innerHTML = Markdown.renderCached(text);
+      decorate?.(el);
+    }
+    if (!images.length) return;
+    el.querySelectorAll("pi-chat-image").forEach((next, i) => {
+      const prev = images[i];
+      if (prev && prev !== next && prev.dataset.src === next.dataset.src && prev.dataset.alt === next.dataset.alt) {
+        next.replaceWith(prev);
+      }
+    });
   };
 }

@@ -15,7 +15,7 @@
   const MODES = ["compact", "standard", "detailed", "verbose"];
   const COLLAPSE_TIMINGS = ["completion", "next-input"];
   const DEFAULT_MODE = "standard";
-  const DEFAULT_COLLAPSE_TIMING = "next-input";
+  const DEFAULT_COLLAPSE_TIMING = "completion";
   const MODE_STORAGE_KEY = "piDesktop.transcriptView";
   const TIMING_STORAGE_KEY = "piDesktop.collapseTiming";
 

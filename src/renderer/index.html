@@ -671,7 +671,17 @@
   <!-- 会话图片预览 -->
   <div id="image-preview-overlay" class="image-preview-overlay hidden" role="dialog" aria-modal="true" aria-label="图片预览">
     <div id="image-preview-stage" class="image-preview-stage">
-      <img id="image-preview-image" class="image-preview-image" alt="图片预览" draggable="false" />
+      <img id="image-preview-image" class="image-preview-image" alt="图片预览" draggable="false" referrerpolicy="no-referrer" />
+    </div>
+    <div id="image-preview-gallery" class="image-preview-gallery" hidden>
+      <button id="image-preview-prev" type="button" title="上一张（←）" aria-label="上一张">
+        <svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg>
+      </button>
+      <span id="image-preview-index" aria-live="polite"></span>
+      <button id="image-preview-next" type="button" title="下一张（→）" aria-label="下一张">
+        <svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg>
+      </button>
+      <span id="image-preview-caption"></span>
     </div>
     <div class="image-preview-actions" role="group" aria-label="图像操作">
       <button id="image-preview-copy" type="button" title="复制图像" aria-label="复制图像">

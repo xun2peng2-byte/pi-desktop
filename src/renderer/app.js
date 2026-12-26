@@ -6,7 +6,7 @@
 const api = window.piDesktop;
 
 // 桌面端有本机终端：Shell 代码块显示「运行」，只认当前系统终端能执行的语言标签。
-Markdown.configure({ runShell: /Windows/i.test(navigator.userAgent) ? "windows" : "posix", moduleLinks: true });
+Markdown.configure({ runShell: /Windows/i.test(navigator.userAgent) ? "windows" : "posix", moduleLinks: true, chatImages: true });
 
 // ---------------------------------------------------------------------------
 // DOM 引用

@@ -400,6 +400,12 @@ function applyFileRefInfo(ref, info) {
     unresolvedFileRefs.delete(chip);
     chip.dataset.resolved = info.resolved || "";
     chip.classList.toggle("file-chip--dir", !!info.isDir);
+    const icon = chip.querySelector("svg");
+    if (icon && info.isDir) {
+      icon.innerHTML = '<path d="M1.4 4a1.6 1.6 0 0 1 1.6-1.6h3l1.6 1.7H13A1.6 1.6 0 0 1 14.6 5.7v6A1.6 1.6 0 0 1 13 13.3H3a1.6 1.6 0 0 1-1.6-1.6zM1.4 6.4h13.2"/>';
+    } else if (icon && /\.(?:png|jpe?g|webp|gif|avif|bmp|ico|svg)$/i.test(info.resolved)) {
+      icon.innerHTML = '<rect x="1.6" y="1.6" width="12.8" height="12.8" rx="2.6"/><circle cx="10.6" cy="5.4" r="1.3"/><path d="m2 10.2 2.6-2.6a1.5 1.5 0 0 1 2.1 0l6.2 6.2"/>';
+    }
     PiTooltip.setText(chip, (info.resolved || chip.getAttribute("data-file-path")) +
       (info.isDir ? "\n点击打开，右键查看更多操作" : "\n点击在侧栏预览，Ctrl+点击用默认应用打开，右键查看更多操作"));
     chip.setAttribute("aria-label", `打开${info.isDir ? "文件夹" : "文件"}：${chip.textContent || info.resolved || ""}`);

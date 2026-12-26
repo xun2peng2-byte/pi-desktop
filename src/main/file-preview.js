@@ -12,7 +12,7 @@
 // 方便 HTML 引用同目录的样式与图片；HTML 默认带禁止脚本的 CSP，需要时才放开内联/同目录脚本。
 
 const crypto = require("crypto");
-const { pathToFileURL } = require("url");
+const { pathToFileURL, fileURLToPath } = require("url");
 const { errorText } = require("./error-text");
 
 const SCHEME = "pi-preview";
@@ -34,6 +34,7 @@ const IMAGE_MIME = {
 
 const TEXT_LIMIT = 2 * 1024 * 1024;
 const MEDIA_LIMIT = 512 * 1024 * 1024;
+const CHAT_IMAGE_LIMIT = 32 * 1024 * 1024;
 const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
 
 const KINDS = {
@@ -66,14 +67,15 @@ function createFilePreviewService({ fs, path, platform = process.platform, git =
 
   const fileKey = (file) => (platform === "win32" ? path.resolve(file).toLowerCase() : path.resolve(file));
 
-  function register(file, ownerId = null) {
+  // 正文里的图片各自持有只读令牌。关闭同名侧栏标签、重绘流式消息都不能让其他图片失效。
+  function register(file, ownerId = null, imageOnly = false) {
     const key = fileKey(file);
-    let token = byFile.get(key);
+    let token = imageOnly ? null : byFile.get(key);
     if (!token || !byToken.has(token)) {
       token = crypto.randomBytes(12).toString("hex");
       const resolved = path.resolve(file);
-      byToken.set(token, { file: resolved, dir: path.dirname(resolved), owners: new Set() });
-      byFile.set(key, token);
+      byToken.set(token, { file: resolved, dir: path.dirname(resolved), owners: new Set(), imageOnly });
+      if (!imageOnly) byFile.set(key, token);
     }
     if (Number.isInteger(ownerId)) {
       byToken.get(token).owners.add(ownerId);
@@ -136,6 +138,10 @@ function createFilePreviewService({ fs, path, platform = process.platform, git =
     if (!stat.isFile()) return { ok: false, error: "该路径不是普通文件，没有可显示的内容" };
     const ext = extensionOf(entry.file, path);
     let kind = KIND_BY_EXT.get(ext) || "text";
+    if (entry.imageOnly) {
+      if (kind !== "image") return { ok: false, error: "不支持该图片格式" };
+      if (stat.size > CHAT_IMAGE_LIMIT) return { ok: false, error: "图片超过 32 MB，请在侧栏打开" };
+    }
     const result = {
       ok: true,
       token,
@@ -200,6 +206,7 @@ function createFilePreviewService({ fs, path, platform = process.platform, git =
   async function write(token, text, expectedMtimeMs) {
     const entry = byToken.get(token);
     if (!entry) return { ok: false, error: "预览已失效，请重新打开" };
+    if (entry.imageOnly) return { ok: false, error: "对话图片为只读" };
     if (typeof text !== "string") return { ok: false, error: "没有可保存的内容" };
     if (Buffer.byteLength(text, "utf8") > TEXT_LIMIT) return { ok: false, error: "内容超过 2 MiB，无法在侧栏保存" };
     const before = await fs.promises.stat(entry.file);
@@ -271,6 +278,7 @@ function createFilePreviewService({ fs, path, platform = process.platform, git =
       };
       const target = path.resolve(entry.dir, relative);
       if (!relative || !isInsideDir(target, entry.dir)) return new Response("Forbidden", { status: 403 });
+      if (entry.imageOnly && fileKey(target) !== fileKey(entry.file)) return new Response("Forbidden", { status: 403 });
       let fetchTarget = target;
       if (fs && fs.promises && typeof fs.promises.realpath === "function") {
         let realDir;
@@ -290,6 +298,7 @@ function createFilePreviewService({ fs, path, platform = process.platform, git =
         fetchTarget = realTarget;
       }
       const ext = extensionOf(fetchTarget, path);
+      if (entry.imageOnly && KIND_BY_EXT.get(ext) !== "image") return new Response("Forbidden", { status: 403 });
       let response;
       try {
         response = await net.fetch(pathToFileURL(fetchTarget).toString(), {
@@ -324,10 +333,40 @@ function createFilePreviewService({ fs, path, platform = process.platform, git =
   return { register, release, clearOwner, describe, stat, write, base, list, createProtocolHandler };
 }
 
+// Markdown 图片会自动加载。仅接受本地路径，避免对网络共享或其他协议发起隐式访问。
+function localImagePath(input) {
+  let value = typeof input === "string" ? input.trim() : "";
+  if (/^file:\/\//i.test(value)) value = fileURLToPath(value);
+  if (/^[\\/]{2}|[\x00-\x1f]|^(?![a-z]:[\\/])[a-z][\w+.-]*:/i.test(value)) return "";
+  return KIND_BY_EXT.get(value.split(".").pop().toLowerCase()) === "image" ? value : "";
+}
+
 function registerFilePreviewIpc({ ipcMain, service, resolveTarget }) {
   const failure = (error) => ({ ok: false, error: errorText(error) });
   const ownerOf = (event) => (event && event.sender && Number.isInteger(event.sender.id) ? event.sender.id : null);
 
+  ipcMain.handle("files:previewChatImage", async (event, payload) => {
+    const owner = ownerOf(event);
+    let token;
+    try {
+      const path = localImagePath(payload?.path);
+      const cwd = payload?.cwd || "";
+      if (!path || /^[\\/]{2}/.test(cwd)) return { ok: false, error: "不支持该图片地址" };
+      let target = await resolveTarget({ path, cwd });
+      if (target.result && /%[\da-f]{2}/i.test(path)) {
+        const decoded = localImagePath(decodeURIComponent(path));
+        if (decoded) target = await resolveTarget({ path: decoded, cwd });
+      }
+      if (!target.info || target.info.isDir) return { ok: false, error: "找不到图片" };
+      token = service.register(target.info.resolved, owner, true);
+      const result = await service.describe(token);
+      if (!result.ok) service.release(token, owner);
+      return result;
+    } catch (error) {
+      if (token) service.release(token, owner);
+      return failure(error);
+    }
+  });
   ipcMain.handle("files:preview", async (event, payload) => {
     try {
       const resolved = await resolveTarget(payload);
