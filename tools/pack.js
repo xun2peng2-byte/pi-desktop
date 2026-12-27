@@ -134,6 +134,7 @@ function removeDevelopmentPublisher(appDir) {
   const packageFile = path.join(appDir, "package.json");
   const packageJson = JSON.parse(fs.readFileSync(packageFile, "utf8"));
   delete packageJson.scripts?.["publish:site"];
+  delete packageJson.scripts?.["publish:android"];
   delete packageJson.scripts?.["publish:update"];
   fs.writeFileSync(packageFile, JSON.stringify(packageJson, null, 2) + "\n");
 }

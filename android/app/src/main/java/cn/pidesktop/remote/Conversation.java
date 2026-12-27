@@ -46,6 +46,7 @@ final class Conversation {
         final boolean user, error;
         final String text;
         final List<Picture> pictures;
+        final List<String> attachments;
         final Commands commands;
         final long time;
         Row(boolean user, boolean error, String text, List<Picture> pictures, long time) {
@@ -54,11 +55,32 @@ final class Conversation {
         Row(boolean user, boolean error, String text, List<Picture> pictures, long time, Commands commands) {
             this.user = user;
             this.error = error;
-            this.text = text;
+            this.attachments = user ? uploadedFiles(text) : Collections.emptyList();
+            if (!attachments.isEmpty()) text = text.substring(0, text.lastIndexOf(FILE_LIST)).trim();
+            this.text = user && (("[附件]".equals(text) && !attachments.isEmpty())
+                    || ("[图片]".equals(text) && !pictures.isEmpty())) ? "" : text;
             this.pictures = pictures;
             this.commands = commands;
             this.time = time;
         }
+    }
+
+    // Only collapse the exact, host-generated attachment footer. These are
+    // display names, never paths to pass back to the remote file reader.
+    private static final String FILE_LIST = "\n\n我附加了以下文件（可用工具直接读取）：\n";
+    static List<String> uploadedFiles(String text) {
+        int start = text.lastIndexOf(FILE_LIST);
+        if (start < 0) return Collections.emptyList();
+        String[] lines = text.substring(start + FILE_LIST.length()).split("\n");
+        if (lines.length > Attachment.MAX_COUNT) return Collections.emptyList();
+        List<String> names = new ArrayList<>();
+        for (String line : lines) {
+            String path = line.replace('\\', '/');
+            if (!path.matches("- \"[^\"]*/remote-attachments/[0-9a-f-]{36}/[1-8]-[^/\"]+\""))
+                return Collections.emptyList();
+            names.add(path.substring(path.lastIndexOf('/') + 3, path.length() - 1));
+        }
+        return names;
     }
 
     final String file;
@@ -69,6 +91,7 @@ final class Conversation {
     JSONObject model = new JSONObject(), providers = new JSONObject();
     String cwd, title, backend, effort = "", issue = "", activity = "";
     boolean running, ready, hasMore;
+    boolean fileUploads, fastMode;
     JSONObject cursor;
     int historyVersion;
     private Row streaming;
@@ -114,6 +137,8 @@ final class Conversation {
         ready = true;
         JSONObject current = state.optJSONObject("model");
         model = current == null ? new JSONObject() : current;
+        fileUploads = payload.optBoolean("fileUploads");
+        fastMode = state.optBoolean("fastMode");
         JSONObject names = bundle.optJSONObject("providerNames");
         providers = names == null ? new JSONObject() : names;
         backend = state.optString("backend", model.optString("provider", backend));
@@ -253,7 +278,7 @@ final class Conversation {
         Row last = rows.isEmpty() ? null : rows.get(rows.size() - 1);
         if (last != null && (last == streaming && !r.user
                 || (r.time > 0 && r.time == last.time && last.user == r.user && last.text.equals(r.text)
-                && last.pictures.equals(r.pictures)))) {
+                && last.pictures.equals(r.pictures) && last.attachments.equals(r.attachments)))) {
             rows.set(rows.size() - 1, r);
         } else rows.add(r);
         if (!r.user) streaming = r;
@@ -301,6 +326,7 @@ final class Conversation {
             return;
         }
         switch (type) {
+            case "fast_mode" -> fastMode = e.optBoolean("enabled");
             case "agent_start", "prompt_sent" -> { running = true; activity = ""; }
             case "agent_end", "agent_settled", "__rpc_exit__" -> {
                 running = false;

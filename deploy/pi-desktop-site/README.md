@@ -29,6 +29,7 @@ Codex 官方连接独立使用本机 Codex CLI 的远程控制协议。官方配
 | 用途 | 地址或路径 |
 | --- | --- |
 | 安卓下载页 | `/pi-desktop/android/` |
+| 安卓自动更新清单 | `/pi-desktop/android/latest.json` |
 | 签名 APK 与校验文件 | `/pi-desktop/downloads/pi-remote-android-<版本>.apk` 和同名 `.sha256` |
 | 手机网页 | `/pi-desktop/remote/` |
 | 手机端与电脑的 WSS 连接 | `wss://140.233.175.39/pi-desktop/remote-ws` |
@@ -36,7 +37,7 @@ Codex 官方连接独立使用本机 Codex CLI 的远程控制协议。官方配
 
 个人站点通过 `nginx-personal-download.conf` 将 WebSocket 请求转给仅监听回环地址的服务。服务单元见 `pi-desktop-remote-relay.service`。独立 Node.js 24 运行时和 `remote-relay/server.js` 分别部署在 `/opt/pi-desktop-remote/node`、`/opt/pi-desktop-remote/server.js`，服务由 systemd 的动态用户运行。更新服务后以 `systemctl is-active pi-desktop-remote-relay` 和本机健康检查确认结果。更新 Nginx 片段前先保存原件，运行 `nginx -t` 成功后再重载。
 
-安卓构建、签名与备份方法见 [安卓客户端说明](../../android/README.md)。单独发布手机端时先上传带版本号的 APK 和校验文件，再更新下载页与首页。请勿替换 `api/v1/release` 或桌面自动更新清单。网页端的静态资源放在 `site/remote/`，变更离线资源时同步增加 `sw.js` 中的缓存版本。
+在 Windows 仓库根目录执行 `pnpm publish:android --notes="本次更新说明"` 发布安卓端。工具使用已保存的个人服务器密钥连接，依次校验 APK、校验文件和下载页，最后原子切换安卓更新清单。不会改动 `api/v1/release`、桌面自动更新清单或中继。桌面整站 SFTP 发布也会跳过安卓目录。签名、备份与分步发布见[安卓客户端说明](../../android/README.md)。网页端的静态资源放在 `site/remote/`，变更离线资源时同步增加 `sw.js` 中的缓存版本。
 
 ### 协议要点
 

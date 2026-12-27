@@ -20,6 +20,7 @@
     "release": "node tools/release.js --set-latest",
     "release:check": "node tools/release.js --skip-pack --dry-run",
     "publish:site": "node tools/publish-site.js",
+    "publish:android": "node tools/publish-android.js",
     "publish:update": "node tools/publish-site.js --update-only",
     "test": "pnpm run lint && pnpm run test:coverage",
     "lint": "eslint --no-error-on-unmatched-pattern \"src/**/*.js\" \"tools/**/*.js\" \"devtools/**/*.js\" \"test/*.test.js\" eslint.config.js && node tools/check-extensions.js",

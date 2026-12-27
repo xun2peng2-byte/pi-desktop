@@ -2,13 +2,20 @@
 param(
     [switch]$InitializeSigningKey,
     [string]$SigningDirectory = (Join-Path $env:LOCALAPPDATA 'PI Desktop\android-signing'),
-    [string]$OutputDirectory = (Join-Path $PSScriptRoot '..\release\official-kernels')
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot '..\release\android'),
+    [string]$Notes = ''
 )
 
 # Windows release signing is kept separate from Gradle. Only keytool and
 # apksigner receive the password, through a process environment variable.
 $ErrorActionPreference = 'Stop'
+if (-not $env:ANDROID_HOME) {
+    $candidates = @($env:ANDROID_SDK_ROOT, (Join-Path $env:LOCALAPPDATA 'Android\Sdk'))
+    if ($env:JAVA_HOME) { $candidates += (Join-Path (Split-Path (Split-Path $env:JAVA_HOME)) 'Android\Sdk') }
+    $env:ANDROID_HOME = $candidates | Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $_ 'platforms')) } | Select-Object -First 1
+}
 if (-not $env:ANDROID_HOME) { throw 'Set ANDROID_HOME to your Android SDK.' }
+if ($env:JAVA_HOME) { $env:Path = "$env:JAVA_HOME\bin;$env:Path" }
 $tools = Join-Path $env:ANDROID_HOME 'build-tools\36.0.0'
 $apksigner = Join-Path $tools 'apksigner.bat'
 $zipalign = Join-Path $tools 'zipalign.exe'
@@ -64,8 +71,22 @@ try {
     $env:PI_ANDROID_STORE_PASS = $old
     if ($secret) { $secret.Dispose() }
 }
-& $apksigner verify --verbose --print-certs $apk
+$verification = & $apksigner verify --verbose --print-certs $apk
 if ($LASTEXITCODE -ne 0) { throw 'Release signature validation failed.' }
+$verification | Write-Output
+if (($verification -join "`n") -notmatch 'Signer #1 certificate SHA-256 digest: ([0-9a-fA-F]{64})') { throw 'Missing APK signer.' }
+$certificate = $Matches[1].ToLowerInvariant()
 $hash = (Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash.ToLowerInvariant()
 "$hash  $filename" | Set-Content -LiteralPath "$apk.sha256" -Encoding ascii
+$manifest = [ordered]@{
+    packageName = $metadata.applicationId
+    versionCode = $artifact.versionCode
+    versionName = $artifact.versionName
+    minSdk = $metadata.minSdkVersionForDexing
+    size = (Get-Item -LiteralPath $apk).Length
+    sha256 = $hash
+    signerSha256 = $certificate
+    notes = $Notes.Trim()
+}
+[System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'latest.json'), ($manifest | ConvertTo-Json) + "`n", [Text.UTF8Encoding]::new($false))
 Write-Output "$apk $hash"

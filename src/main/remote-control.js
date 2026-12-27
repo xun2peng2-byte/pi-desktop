@@ -11,12 +11,14 @@ const {
 const { RemoteSessionIndex } = require("./remote-sessions");
 const { RemoteDeviceRegistry, isDeviceId } = require("./remote-devices");
 const { RemoteDisplay } = require("./remote-display");
+const { RemoteUploads } = require("./remote-uploads");
 const { CommandDetails } = require("./remote-debug");
 const { errorText } = require("./error-text");
 const { mobilePage, mobileEvent, remoteBundle, appendMobileEvent } = require("./remote-view");
 
-// 30 天设备信任：扫一次管一个月，不再 1 小时过期反复扫码。
-const PAIRING_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+// Only the fallback without secure storage has a time limit. Persisted pairings
+// survive restart until the user explicitly stops or revokes them.
+const SESSION_ONLY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const RECONNECT_BASE_MS = 1000;
 const RECONNECT_MAX_MS = 30000;
 const HEARTBEAT_MS = 25000;
@@ -36,7 +38,7 @@ const MAX_WATCHED_SESSIONS = 8;
 const MAX_PATH_CHARS = 1024;
 const REMOTE_ACTIONS = new Set(["switch_project", "switch_session", "new_session", "edit_message", "read_file", "download_file"]);
 // 手机可以在任意会话上直接执行的命令，均按会话文件定向路由。
-const SESSION_COMMANDS = new Set(["prompt", "steer", "abort", "extension_ui_response", "set_model", "set_thinking_level", "history"]);
+const SESSION_COMMANDS = new Set(["prompt", "steer", "abort", "extension_ui_response", "set_model", "set_thinking_level", "set_fast_mode", "history"]);
 
 const messageOf = (error) => errorText(error || "未知错误");
 
@@ -213,6 +215,11 @@ function sessionCommand(command, pendingUi) {
     if (typeof command.provider !== "string" || typeof command.modelId !== "string") throw new TypeError("远程模型选择无效");
     return { type: "set_model", provider: command.provider, modelId: command.modelId };
   }
+  if (command.type === "set_fast_mode") {
+    if (typeof command.enabled !== "boolean" || typeof command.modelId !== "string" || !command.modelId)
+      throw new TypeError("速度设置无效");
+    return { type: command.type, enabled: command.enabled, modelId: command.modelId };
+  }
   if (command.type === "set_thinking_level") {
     if (typeof command.level !== "string" || !command.level) throw new TypeError("远程思考级别无效");
     return { type: "set_thinking_level", level: command.level };
@@ -240,6 +247,7 @@ class RemoteControlManager {
     this.createRemoteSession = options.createRemoteSession;
     this.changeRemoteSetting = options.changeRemoteSetting;
     this.readOlderPage = options.readOlderPage;
+    this.uploads = options.attachmentRoot ? new RemoteUploads(options.attachmentRoot) : null;
     this.hostName = options.hostName;
     this.power = options.powerMonitor;
     this.blocker = options.powerSaveBlocker;
@@ -362,7 +370,7 @@ class RemoteControlManager {
   }
 
   setScreenMode(enabled) {
-    if (!this.pairing || this.pairing.expiresAt <= this.now()) throw new Error("请先完成手机配对");
+    if (!this.pairing || this.expired()) throw new Error("请先完成手机配对");
     if (!this.screenSupported) throw new Error("熄屏在线需要 Windows 桌面端");
     if (typeof enabled !== "boolean") throw new TypeError("熄屏设置无效");
     const previous = this.pairing.screenMode;
@@ -444,6 +452,7 @@ class RemoteControlManager {
       pairUrl: this.pairing ? this.pairing.pairUrl : "",
       qrDataUrl: this.pairing ? this.pairing.qrDataUrl : "",
       expiresAt: this.pairing ? this.pairing.expiresAt : null,
+      paired: this.pairing?.paired === true,
       mobileConnected: this.mobileCount > 0,
       deviceCount: this.mobileCount,
       devices: this.deviceRegistry.list(),
@@ -489,6 +498,8 @@ class RemoteControlManager {
   persist() {
     const protectedKey = this.pairing && this.encodePairingSecret(this.pairing.secret);
     this.sessionOnly = !!this.pairing && !protectedKey;
+    if (this.sessionOnly) this.pairing.expiresAt ??= this.now() + SESSION_ONLY_TTL_MS;
+    else if (this.pairing) this.pairing.expiresAt = null;
     this.configStore.update((value) => {
       const previous = value.remoteControl || {};
       value.remoteControl = {
@@ -503,7 +514,8 @@ class RemoteControlManager {
           ...protectedKey,
           screenMode: this.screenModeEnabled(),
           relayUrls: this.pairing.relayUrls,
-          expiresAt: this.pairing.expiresAt,
+          persistent: true,
+          paired: this.pairing.paired,
         } : null,
       };
     });
@@ -546,7 +558,8 @@ class RemoteControlManager {
         width: 320,
         color: { dark: "#000000ff", light: "#ffffffff" },
       }),
-      expiresAt: previous && previous.expiresAt > this.now() ? previous.expiresAt : this.now() + PAIRING_TTL_MS,
+      paired: previous?.paired ?? (!!previous && this.deviceRegistry.list().some(device => !device.revoked)),
+      expiresAt: null,
     };
   }
 
@@ -577,14 +590,15 @@ class RemoteControlManager {
     const saved = this.configStore.read().remoteControl || {};
     const savedSecret = this.decodePairingSecret(saved.pairing);
     if (this.pairing || !saved.pairing || !saved.pairing.sessionId || !savedSecret) return this.status();
-    if (saved.pairing.expiresAt <= this.now()) return this.status();
+    // Migrate still-valid legacy pairings without reviving expired credentials.
+    if (saved.pairing.persistent !== true && !(saved.pairing.expiresAt > this.now())) return this.status();
     if (!this.WebSocket) return this.status();
     const revision = this.pairingRevision;
     const pairing = await this.buildPairing(saved.pairing.relayUrls || [], { ...saved.pairing, secret: savedSecret });
     const latestSecret = this.decodePairingSecret(this.configStore.read().remoteControl?.pairing);
     if (revision !== this.pairingRevision || latestSecret !== savedSecret) return this.status();
     this.pairing = pairing;
-    if (saved.pairing.secret) this.persist();
+    if (saved.pairing.secret || !saved.pairing.persistent) this.persist();
     this.updatePower();
     this.connectAll();
     this.ensureHeartbeat();
@@ -630,6 +644,7 @@ class RemoteControlManager {
   }
 
   closeSockets() {
+    this.uploads?.cancel();
     for (const socket of this.sockets.values()) {
       try {
         if (typeof socket.close === "function") socket.close();
@@ -699,7 +714,7 @@ class RemoteControlManager {
 
   /** 指数退避重连：抖动的移动网络下不再每 2 秒硬撞，恢复时又足够快。 */
   scheduleReconnect() {
-    if (!this.pairing || this.reconnectTimer || this.now() >= this.pairing.expiresAt) return;
+    if (!this.pairing || this.reconnectTimer || this.expired()) return;
     const attempt = Math.min(this.reconnectAttempt, 5);
     const delay = Math.min(RECONNECT_BASE_MS * (2 ** attempt), RECONNECT_MAX_MS);
     this.reconnectAttempt = attempt + 1;
@@ -714,7 +729,7 @@ class RemoteControlManager {
     this.heartbeatTimer = this.setTimeout(() => {
       this.heartbeatTimer = null;
       if (!this.pairing) return;
-      if (this.now() >= this.pairing.expiresAt) return this.stopPairing();
+      if (this.expired()) return this.stopPairing();
       if (!this.sockets.size) this.connectAll();
       for (const [url, socket] of [...this.sockets.entries()]) {
         if (!socketOpen(socket)) continue;
@@ -736,7 +751,10 @@ class RemoteControlManager {
   refreshPresence() {
     const was = this.mobileCount > 0;
     this.mobileCount = [...this.socketMeta.values()].reduce((sum, meta) => sum + (meta.mobileCount || 0), 0);
-    if (!this.mobileCount) this.deviceSubs.clear();
+    if (!this.mobileCount) {
+      this.deviceSubs.clear();
+      this.uploads?.cancel();
+    }
     this.emitStatus();
     return !was && this.mobileCount > 0;
   }
@@ -844,7 +862,7 @@ class RemoteControlManager {
   async handleEnvelope(envelope) {
     const pairing = this.pairing;
     if (!pairing) return;
-    if (this.now() >= pairing.expiresAt) return this.stopPairing();
+    if (this.expired()) return this.stopPairing();
     try {
       const decrypted = await decryptPayload(pairing.key, envelope);
       if (this.pairing !== pairing) return;
@@ -920,6 +938,7 @@ class RemoteControlManager {
   }
 
   dropDevice(deviceId) {
+    this.uploads?.cancel(deviceId);
     if (this.deviceSubs.delete(deviceId)) this.scheduleIndex();
   }
 
@@ -976,6 +995,7 @@ class RemoteControlManager {
       type: "session_snapshot",
       file,
       bundle: remoteBundle(bundle, this.commandDetails.history(file, bundle?.cwd)),
+      fileUploads: !!this.uploads,
       interactions: this.sessionPending(file),
       error,
     });
@@ -998,6 +1018,7 @@ class RemoteControlManager {
   }
 
   unsubscribe(deviceId, file) {
+    this.uploads?.cancel(deviceId || "mobile", file);
     const set = this.deviceSubs.get(deviceId || "mobile");
     if (!set) return undefined;
     if (file) set.delete(file);
@@ -1014,8 +1035,10 @@ class RemoteControlManager {
       platform: payload.platform,
     });
     if (!seen.ok) return this.publish({ type: "device_rejected", error: seen.error });
-    // 手机每次问好都把配对有效期往后推：只要还在用，就不该被要求重新扫码。
-    this.renewPairing();
+    if (!seen.revoked && this.pairing && !this.pairing.paired) {
+      this.pairing.paired = true;
+      this.persist();
+    }
     this.emitStatus();
     if (seen.revoked) return this.publish({ type: "revoked", deviceId: payload.deviceId });
     return this.publish({
@@ -1028,14 +1051,8 @@ class RemoteControlManager {
     });
   }
 
-  /** 配对有效期滑动续期：剩余不足一半时续满，并落盘，重启后继续有效。 */
-  renewPairing() {
-    if (!this.pairing) return false;
-    const wanted = this.now() + PAIRING_TTL_MS;
-    if (this.pairing.expiresAt - this.now() > PAIRING_TTL_MS / 2) return false;
-    this.pairing.expiresAt = wanted;
-    this.persist();
-    return true;
+  expired() {
+    return this.pairing?.expiresAt != null && this.now() >= this.pairing.expiresAt;
   }
 
   /** 已撤销的手机拿不到任何数据，也发不出任何命令。 */
@@ -1089,6 +1106,8 @@ class RemoteControlManager {
   async handlePayload(payload) {
     if (!payload || typeof payload !== "object") return undefined;
     if (payload.type === "hello_device") return this.handleDeviceHello(payload);
+    if (payload.type === "command" && ["upload_start", "upload_chunk", "upload_cancel"].includes(payload.command?.type))
+      return this.handleUpload(payload);
     if (payload.type === "command" && payload.command?.type === "command_details") {
       const { deviceId, file, localId, command } = payload;
       const allowed = this.deviceRegistry.allowed(deviceId) && this.deviceSubs.get(deviceId)?.has(file);
@@ -1132,6 +1151,32 @@ class RemoteControlManager {
     }
   }
 
+  async handleUpload({ deviceId, file, command, localId }) {
+    const pairing = this.pairing;
+    const allowed = () => pairing && this.pairing === pairing && this.deviceRegistry.allowed(deviceId)
+      && this.deviceSubs.get(deviceId)?.has(file);
+    let response;
+    try {
+      if (!this.uploads || !allowed()) throw new Error("请先在手机上打开会话");
+      let data;
+      if (command.type === "upload_start") {
+        await this.checkSession(file);
+        if (!allowed()) throw new Error("会话已关闭");
+        data = await this.uploads.begin(deviceId, file, command.files);
+      } else if (command.type === "upload_chunk") {
+        data = await this.uploads.write(deviceId, file, command);
+      } else if (typeof command.uploadId === "string" && command.uploadId) {
+        this.uploads.cancel(deviceId, file, command.uploadId);
+      }
+      response = { success: true, data };
+    } catch (error) {
+      response = { success: false, error: error.code ? "电脑无法保存附件，请检查存储空间" : messageOf(error) };
+    }
+    if (this.pairing !== pairing) return;
+    return this.deliver({ type: "command_result", deviceId, ephemeral: true,
+      localId: String(localId || "").slice(0, 64), response });
+  }
+
   async subscribeSafely(payload) {
     try {
       return await this.subscribe(payload.deviceId, sessionFileOf(payload.file));
@@ -1149,13 +1194,25 @@ class RemoteControlManager {
   /** 会话级命令：按会话文件定向到对应频道，不影响桌面当前会话。 */
   async handleSessionCommand(payload) {
     const file = sessionFileOf(payload.file);
+    const pairing = this.pairing;
     const localId = typeof payload.localId === "string" ? payload.localId.slice(0, 64) : "";
     try {
       const session = await this.checkSession(file);
+      if (this.pairing !== pairing) return;
       const pending = new Map(this.sessionPending(file).map((request) => [request.id, request]));
       const command = sessionCommand(payload.command, pending);
+      if (payload.command.uploadId != null) {
+        if (command.type !== "prompt" || !this.uploads || !this.deviceRegistry.allowed(payload.deviceId)
+            || !this.deviceSubs.get(payload.deviceId)?.has(file)) throw new Error("请在原会话发送附件");
+        const files = await this.uploads.take(payload.deviceId, file, payload.command.uploadId);
+        if (this.pairing !== pairing || !this.deviceSubs.get(payload.deviceId)?.has(file)) return;
+        command.message += "\n\n" + files;
+      }
       let response;
-      const setting = command.type === "set_model" || command.type === "set_thinking_level";
+      const setting = ["set_model", "set_thinking_level", "set_fast_mode"].includes(command.type);
+      if (command.type === "set_fast_mode" && (!this.changeRemoteSetting
+          || !this.deviceRegistry.allowed(payload.deviceId) || !this.deviceSubs.get(payload.deviceId)?.has(file)))
+        throw new Error("请在已配对的手机上打开 Codex 会话");
       if (command.type === "history") {
         if (!this.readOlderPage) throw new Error("桌面端暂不支持加载更多历史消息");
         const page = await this.readOlderPage(file, command.cursor);

@@ -634,7 +634,7 @@ async function uploadFullSite(config, runtime, version) {
   const prefix = (files) => files.map(([local, relative]) => [local, `${config.remoteRoot}/${relative}`]);
   // 页面文件（手机远程控制页由中继单独部署）、更新说明、安装包与更新包
   const files = [
-    ...prefix(collectSiteFiles(path.join(ROOT, "deploy", "pi-desktop-site", "site"), { skip: ["remote"] })),
+    ...prefix(collectSiteFiles(path.join(ROOT, "deploy", "pi-desktop-site", "site"), { skip: ["remote", "android"] })),
     [path.join(ROOT, "release-notes.js"), `${config.remoteRoot}/release-notes.js`],
     ...prefix(collectSiteFiles(siteDir, { skip: [".release-merged.json", "release.json"] })),
     // 官网版本信息是静态文件，与合并后的 release.json 同源

@@ -13,7 +13,8 @@ const MAX_TEXT = 110000;
 function publicModel(model) {
   if (!model) return null;
   const { id, provider, name, input, reasoning } = model;
-  return { id, provider, name, input, reasoning };
+  return { id, provider, name, input, reasoning,
+    ...(provider === "codex-app-server" && { fastAvailable: !!model.fastTier }) };
 }
 
 function mobileMessage(message, cwd, withImages = true, complete = true, outcomes, describe) {
@@ -98,6 +99,7 @@ function remoteBundle(bundle, describe) {
     state: state && {
       sessionFile: state.sessionFile, sessionName: state.sessionName, backend: state.backend, model: publicModel(state.model),
       isStreaming: state.isStreaming, thinkingLevel: state.thinkingLevel, selectionError: state.selectionError,
+      fastMode: state.fastMode === true && !!state.model?.fastTier,
     },
     models: Array.isArray(bundle.models) ? bundle.models.map(publicModel).filter(Boolean) : [],
     messages: mobilePage(bundle.messages, cwd, describe),
@@ -107,6 +109,8 @@ function remoteBundle(bundle, describe) {
 function mobileEvent(event, cwd, session, command) {
   if (command) return { type: event.type, toolName: event.toolName, command, isError: event.isError };
   switch (event.type) {
+    case "fast_mode":
+      return { type: event.type, enabled: event.enabled === true };
     case "message_start":
     case "message_end":
     case "message_update": {

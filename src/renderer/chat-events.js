@@ -754,7 +754,12 @@ function handleEvent(raw) {
   switch (event.type) {
     case "__remote_settings__":
       if (__sf === state.activeFile) {
-        state.session = { ...state.session, model: event.model, thinkingLevel: event.thinkingLevel, selectionError: null };
+        if (event.speedOnly) {
+          state.session = { ...state.session, fastMode: event.fastMode };
+          updateChatGPTFastToggle();
+          return;
+        }
+        state.session = { ...state.session, model: event.model, thinkingLevel: event.thinkingLevel, fastMode: event.fastMode, selectionError: null };
         if (Array.isArray(event.levels)) state.thinkingLevels = event.levels;
         state.autoThinking = false;
         rebuildModelPicker();

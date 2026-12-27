@@ -15,12 +15,13 @@ const BUNDLE_MUTATING_COMMANDS = new Set([
   "set_model",
   "cycle_model",
   "set_thinking_level",
+  "set_fast_mode",
   "cycle_thinking_level",
   "set_session_name",
   "set_auto_compaction",
   "set_auto_retry",
 ]);
-const SESSION_SETTING_COMMANDS = new Set(["set_model", "set_thinking_level"]);
+const SESSION_SETTING_COMMANDS = new Set(["set_model", "set_thinking_level", "set_fast_mode"]);
 
 function commandSessionFile(command) {
   return command && typeof command.__sessionFile === "string" && command.__sessionFile

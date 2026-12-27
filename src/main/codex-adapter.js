@@ -203,14 +203,17 @@ class CodexAdapter extends EventEmitter {
       const identity = await this.connect();
       if (this.turn) throw new Error("远程设备正在处理此会话，请等待本轮结束。");
       if (start.cancelled) throw Object.assign(new Error("已取消发送。"), { cancelled: true });
-      const tier = identity.linked && identity.fast && this.model.fastTier ? this.model.fastTier : null;
+      // An explicit speed belongs to the native thread. CLI-only logins do not
+      // need a second Pi subscription. Inherit the linked default until set.
+      const speed = this.session.fastMode ?? (identity.linked ? !!identity.fast : this.kernel.snapshot().fastMode || undefined);
+      const tier = speed && this.model.fastTier ? this.model.fastTier : null;
       const level = this.session.thinkingLevel;
       const clientId = randomUUID();
       start.events = [];
       const { turn } = await this.server.request("turn/start", {
         threadId: this.session.threadId, input: user.input, model: this.model.id, clientUserMessageId: clientId,
         ...(this.model.reasoning ? { effort: level === "off" ? "none" : level } : {}),
-        ...(identity.linked ? { serviceTier: tier || "default" } : {}),
+        ...(speed !== undefined ? { serviceTier: tier || "default" } : {}),
       });
       if (!turn?.id) throw new Error("Codex 未能启动本轮任务。");
       this.turn = new CodexTurn({ id: turn.id, user: user.message, clientId, tier, session: this.session, emit: this.event });
@@ -262,10 +265,11 @@ class CodexAdapter extends EventEmitter {
 
   async command(cmd) {
     const s = this.session;
-    if (this.busy && ["set_model", "set_thinking_level", "compact"].includes(cmd.type)) throw new Error("请等本轮完成后再操作。");
+    if (this.busy && ["set_model", "set_thinking_level", "set_fast_mode", "compact"].includes(cmd.type)) throw new Error("请等本轮完成后再操作。");
     switch (cmd.type) {
       case "get_state":
         return { backend: "codex", sessionFile: s.file, sessionId: s.id, sessionName: s.name, model: this.model,
+          fastMode: s.fastMode ?? (this.kernel.snapshot().fastMode === true),
           thinkingLevel: s.thinkingLevel, isStreaming: !!this.turn, isCompacting: !!this.compacting,
           autoCompactionEnabled: true, messageCount: s.messageCount, agentVersion: this.kernel.snapshot().version };
       case "get_available_models": return { models: this.kernel.snapshot().models };
@@ -291,6 +295,19 @@ class CodexAdapter extends EventEmitter {
         s.thinkingLevel = effortFor(this.model, cmd.level);
         if (s.written) s.append({ type: "thinking_level_change", thinkingLevel: s.thinkingLevel });
         return { level: s.thinkingLevel };
+      case "set_fast_mode": {
+        if (typeof cmd.enabled !== "boolean" || !this.model.fastTier || this.model.id !== cmd.modelId)
+          throw new Error("当前模型不支持 Fast 或模型已切换，请刷新会话。");
+        if (s.accountKey !== this.kernel.accountKey()) throw new Error("Codex 账号已更换，请新建会话。");
+        s.fastMode = cmd.enabled;
+        if (s.written) {
+          s.append({ type: "custom", customType: "pi-desktop:codex-fast", data: { enabled: s.fastMode } });
+          await s.writes;
+          if (s.writeError) throw new Error("未能保存速度设置，请检查会话存储。");
+        }
+        this.event({ type: "fast_mode", enabled: s.fastMode });
+        return { fastMode: s.fastMode };
+      }
       case "new_session": await this.open(null, s.modelId, s.thinkingLevel); return { cancelled: false };
       case "switch_session": await this.open(cmd.sessionPath); return { cancelled: false };
       case "set_session_name":

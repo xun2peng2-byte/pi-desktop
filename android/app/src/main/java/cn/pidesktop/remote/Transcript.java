@@ -333,6 +333,16 @@ final class Transcript extends RecyclerView.Adapter<Transcript.Cell> {
             text.setTextColor(row.error ? u.danger : u.ink);
             text.setVisibility(row.text.isEmpty() ? View.GONE : View.VISIBLE);
             if (row.commands != null) { text.setText(""); commands(row.commands); return; }
+            for (String name : row.attachments) {
+                TextView file = u.add(body, u.label(name, 14, u.ink, true), W, 40);
+                file.setBackground(u.shape(u.bg, 12, u.line));
+                file.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+                file.setCompoundDrawablesRelativeWithIntrinsicBounds(u.glyph("document", u.accent, 18), null, null, null);
+                file.setCompoundDrawablePadding(u.dp(7));
+                file.setTooltipText(name);
+                u.pad(file, 10, 0);
+                if (body.getChildCount() > 2 || !row.text.isEmpty()) u.margin(file, 0, 6, 0, 0);
+            }
             for (Conversation.Picture picture : row.pictures) {
                 screen.files.attach(body, picture, row.user, () -> {
                     if (following) scheduleBottom();

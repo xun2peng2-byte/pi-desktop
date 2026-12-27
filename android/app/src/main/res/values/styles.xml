@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">PI Remote</string>
+    <string name="update_ready">新版本 %1$s 已就绪　·　查看更新 ›</string>
     <string name="pending_approval">待确认　%1$s</string>
     <string name="preview_retry">%1$s · 点击重试</string>
     <string name="preview_file">%1$s · 查看文件</string>

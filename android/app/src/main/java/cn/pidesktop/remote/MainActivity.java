@@ -26,6 +26,7 @@ import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.graphics.Insets;
+import androidx.core.content.FileProvider;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -36,9 +37,11 @@ import com.journeyapps.barcodescanner.ScanOptions;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.File;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -53,6 +56,9 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     private final Map<String, Request> waiting = new LinkedHashMap<>();
     private Consumer<Uri> saveResult;
     private final Map<String, String> drafts = new LinkedHashMap<>();
+    private final Map<String, List<Attachment>> attachments = new LinkedHashMap<>();
+    private String pickerSession;
+    private File capture;
     private HostStore store;
     private LinearLayout root;
     private Relay relay;
@@ -60,6 +66,9 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     private Inbox.Position inboxPosition;
     private Chat chat;
     final RemoteTools tools = new RemoteTools(this);
+    final AppUpdates updates = new AppUpdates(this);
+    final ActivityResultLauncher<Intent> installAccess = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(), result -> updates.permissionReturned());
     private boolean suspended, foreground, creating;
     private final Runnable suspend = this::suspendIfNeeded;
     private void suspendIfNeeded() {
@@ -80,7 +89,21 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         if (result.getContents() != null) acceptLink(result.getContents());
     });
     private final ActivityResultLauncher<String> choosePhoto = registerForActivityResult(
-            new ActivityResultContracts.GetContent(), this::imageChosen);
+            new ActivityResultContracts.GetMultipleContents(), uris -> picked(uris, true, null));
+    private final ActivityResultLauncher<String[]> chooseFiles = registerForActivityResult(
+            new ActivityResultContracts.OpenMultipleDocuments(), uris -> picked(uris, false, null));
+    private final ActivityResultLauncher<Uri> camera = registerForActivityResult(
+            new ActivityResultContracts.TakePicture(), ok -> {
+                File photo = capture;
+                capture = null;
+                if (photo != null) picked(ok ? java.util.Collections.singletonList(captureUri(photo))
+                        : java.util.Collections.emptyList(), true, photo);
+            });
+    private final ActivityResultLauncher<String> cameraAccess = registerForActivityResult(
+            new ActivityResultContracts.RequestPermission(), granted -> {
+                if (granted) takePhoto();
+                else { pickerSession = null; this.ui.toast("未开启相机权限，仍可选择已有照片"); }
+            });
     private final ActivityResultLauncher<Intent> saveDocument = registerForActivityResult(
             new ActivityResultContracts.StartActivityForResult(), result -> {
                 Intent intent = result.getData();
@@ -125,6 +148,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         super.onStart();
         foreground = true;
         main.removeCallbacks(suspend);
+        updates.start();
         if (suspended && selected != null) connect();
     }
 
@@ -151,6 +175,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
 
     @Override protected void onStop() {
         foreground = false;
+        updates.stop(!hasPendingInput() && waiting.isEmpty() && saveResult == null);
         main.postDelayed(suspend, 45000);
         super.onStop();
     }
@@ -162,6 +187,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         main.removeCallbacksAndMessages(null);
         if (relay != null) relay.close();
         if (chat != null) chat.dispose();
+        clearAttachments();
         super.onDestroy();
     }
 
@@ -200,7 +226,14 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     private void replace(View v) {
         dismissKeyboard();
         root.removeAllViews();
-        ui.add(root, v, M, M);
+        if (chat == null) updates.addBanner(root);
+        ui.add(root, v, M, 0, 1);
+    }
+
+    boolean hasPendingInput() {
+        return pickerSession != null || attachments.values().stream().anyMatch(list -> !list.isEmpty())
+                || chat != null && chat.hasPendingInput() || drafts.keySet().stream()
+                .anyMatch(file -> chat == null || !file.equals(chat.data.file));
     }
 
     private void welcome() {
@@ -240,9 +273,12 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
             ui.add(page, ui.button("扫描二维码", true, this::scan), M, W);
             ui.gap(page, 10);
             ui.add(page, ui.button("粘贴配对链接", false, this::paste), M, W);
-            TextView help = ui.add(page, ui.label("在哪里找到二维码？", 14, ui.muted, false), M, 50);
+            LinearLayout links = ui.add(page, ui.row(), W, 50);
+            TextView help = ui.add(links, ui.label("在哪里找到二维码？", 14, ui.muted, false), W, M);
             help.setGravity(Gravity.CENTER);
             help.setOnClickListener(v -> help());
+            ui.add(links, ui.label("   ·   ", 14, ui.muted, false), W, M);
+            ui.add(links, ui.label("应用更新", 14, ui.muted, false), W, M).setOnClickListener(v -> updates.show());
         }
         replace(scroll);
     }
@@ -343,6 +379,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         for (Request request : waiting.values()) main.removeCallbacks(request.timeout());
         waiting.clear();
         drafts.clear();
+        clearAttachments();
         inboxPosition = null;
         query = "";
         project = "";
@@ -373,6 +410,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         sheet.item("扫码添加电脑", false, this::scan);
         sheet.item("粘贴配对链接", false, this::paste);
         sheet.item("连接帮助", false, this::help);
+        sheet.item("应用更新   ·   " + BuildConfig.VERSION_NAME, false, updates::show);
         if (selected != null) sheet.item("移除当前电脑", false, this::forget).setTextColor(ui.danger);
         sheet.show();
     }
@@ -539,6 +577,10 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         sendCommand(file, obj("type", "command_details", "refs", refs), callback, true);
     }
 
+    void uploadCommand(String file, JSONObject command, Consumer<JSONObject> callback) {
+        sendCommand(file, command, callback, true);
+    }
+
     private void sendCommand(String file, JSONObject command, Consumer<JSONObject> callback, boolean inlineRead) {
         String id = UUID.randomUUID().toString();
         if (!online || relay == null || !relay.send(obj("type", "command", "file", file,
@@ -564,6 +606,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         String draft = chat.draft();
         if (draft.isEmpty()) drafts.remove(file);
         else drafts.put(file, draft);
+        if (attachments.get(file) != null && attachments.get(file).isEmpty()) attachments.remove(file);
         if (relay != null) relay.send(obj("type", "unsubscribe", "file", file));
         chat.dispose();
         chat = null;
@@ -624,7 +667,48 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         });
     }
 
-    void chooseImage() { choosePhoto.launch("image/*"); }
+    List<Attachment> attachmentsFor(String file) {
+        return attachments.computeIfAbsent(file, key -> new ArrayList<>());
+    }
+
+    private void clearAttachments() {
+        for (List<Attachment> list : attachments.values()) list.forEach(Attachment::discard);
+        attachments.clear();
+        pickerSession = null;
+    }
+
+    void pickAttachments(String kind) {
+        if (chat == null) return;
+        pickerSession = chat.data.file;
+        try {
+            switch (kind) {
+                case "camera" -> cameraAccess.launch(android.Manifest.permission.CAMERA);
+                case "photos" -> choosePhoto.launch("image/*");
+                default -> chooseFiles.launch(new String[]{"*/*"});
+            }
+        } catch (ActivityNotFoundException error) {
+            pickerSession = null;
+            ui.toast("系统没有可用的文件选择器");
+        }
+    }
+
+    private Uri captureUri(File photo) {
+        return FileProvider.getUriForFile(this, getPackageName() + ".captures", photo);
+    }
+
+    private void takePhoto() {
+        try {
+            File dir = new File(getCacheDir(), "captures");
+            dir.mkdirs();
+            capture = File.createTempFile("photo-", ".jpg", dir);
+            camera.launch(captureUri(capture));
+        } catch (Exception error) {
+            if (capture != null) capture.delete();
+            capture = null;
+            pickerSession = null;
+            ui.toast("无法打开相机，请从照片中选择");
+        }
+    }
 
     void saveAs(String name, String mediaType, Consumer<Uri> result) {
         saveResult = result;
@@ -645,8 +729,11 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         if (callback != null) callback.accept(uri);
     }
 
-    private void imageChosen(Uri uri) {
-        if (chat != null && uri != null) chat.attach(uri);
+    private void picked(List<Uri> uris, boolean photos, File temporary) {
+        if (chat != null && chat.data.file.equals(pickerSession) && !uris.isEmpty())
+            chat.attach(uris, photos, temporary);
+        else if (temporary != null) temporary.delete();
+        pickerSession = null;
     }
 
     static String basename(String path) {

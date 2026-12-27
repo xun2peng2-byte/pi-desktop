@@ -167,6 +167,9 @@ final class Ui {
             case "arrow" -> "M12,20 V4 M5,11 L12,4 19,11";
             case "back" -> "M20,12 H4 M11,5 L4,12 11,19";
             case "add" -> "M5,12 H19 M12,5 V19";
+            case "fast" -> "M13.5,2 L4,13 H11 L10,22 L20,10 H13 Z";
+            case "document" -> "M5,3 H14 L19,8 V21 H5 Z M14,3 V8 H19 M9,12 H15 M9,16 H13";
+            case "camera" -> "M3,7 H7 L9,4 H15 L17,7 H21 V20 H3 Z M16,13 A4,4 0,1 0,8,13 A4,4 0,1 0,16,13";
             case "more" -> "M5,12 h.1 M12,12 h.1 M19,12 h.1";
             case "menu" -> "M12,5 v.1 M12,12 v.1 M12,19 v.1";
             case "download" -> "M12,3 V15 M7,10 L12,15 17,10 M4,20 H20";

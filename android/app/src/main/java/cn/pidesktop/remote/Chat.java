@@ -16,6 +16,7 @@ import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -23,7 +24,10 @@ import android.widget.TextView;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.File;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.function.Consumer;
 
@@ -39,13 +43,16 @@ final class Chat {
     private final MainActivity a;
     private final Transcript transcript;
     private final LinearLayout header, composeLine, tools;
-    private final TextView title, project, host, placeholder, progress, action, model, effort, attachment, older;
+    private final TextView title, project, host, placeholder, progress, action, model, effort, older, transfer;
+    private final List<Attachment> attachments;
+    private final HorizontalScrollView tray;
+    private final LinearLayout cards;
+    private AttachmentUpload upload;
     private final View connection;
     private final EditText input;
-    private final ImageView send, stop, attach;
+    private final ImageView send, stop, attach, fast;
     private final Runnable repaint = this::paintEvents;
     private final Runnable loadTimeout = this::loadTimeout;
-    private String image = "";
     private boolean sending, processing, changing, scheduled, fetching, wasReady, statusChanged;
     private Ui.Sheet activePrompt;
     private String promptId = "";
@@ -121,9 +128,15 @@ final class Chat {
         u.pad(composer, 6, 5, 6, 5);
         composer.setBackground(u.shape(u.bg, 25, u.line));
         composer.setElevation(u.dp(2));
-        attachment = u.add(composer, u.label("", 13, u.accent, false), M, 38);
-        u.pad(attachment, 14, 0);
-        attachment.setOnClickListener(v -> { image = ""; render(false); });
+        attachments = a.attachmentsFor(data.file);
+        tray = u.add(composer, new HorizontalScrollView(a), M, 62);
+        tray.setHorizontalScrollBarEnabled(false);
+        cards = u.row();
+        tray.addView(cards, new FrameLayout.LayoutParams(W, M));
+        transfer = u.add(composer, u.label("", 13, u.accent, false), M, 38);
+        u.pad(transfer, 14, 0);
+        transfer.setOnClickListener(v -> cancelUpload());
+        refreshCards();
         composeLine = u.add(composer, u.col(), M, W);
         composeLine.setGravity(Gravity.CENTER_VERTICAL);
         input = u.add(composeLine, u.input("发送消息"), M, W);
@@ -143,9 +156,10 @@ final class Chat {
             return true;
         });
         tools = u.add(composeLine, u.row(), M, 44);
-        attach = u.add(tools, u.action("photo", "添加图片", a::chooseImage), 42, 42);
+        attach = u.add(tools, u.action("add", "添加附件", this::attachmentMenu), 42, 42);
         model = chip(tools, "切换模型", this::models, true);
         effort = chip(tools, "思考强度", this::levels, false);
+        fast = u.add(tools, u.action("fast", "Fast 模式", () -> setFast(!data.fastMode)), 40, 40);
         stop = u.add(tools, u.action("stop", "停止任务", this::abort), 40, 40);
         send = u.add(tools, u.action("arrow", "发送", this::submit), 39, 39);
         send.setImageDrawable(u.glyph("arrow", u.bg, 22));
@@ -175,7 +189,7 @@ final class Chat {
         composeLine.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         input.setLayoutParams(new LinearLayout.LayoutParams(wide ? 0 : M, W, wide ? 1 : 0));
         input.setMaxLines(wide ? 2 : 5);
-        tools.setLayoutParams(new LinearLayout.LayoutParams(wide ? u.dp(294) : M, u.dp(44)));
+        tools.setLayoutParams(new LinearLayout.LayoutParams(wide ? u.dp(338) : M, u.dp(44)));
     }
 
     private void inputFocus() {
@@ -198,6 +212,7 @@ final class Chat {
     }
 
     void dispose() {
+        if (upload != null) upload.cancel();
         a.main.removeCallbacks(repaint);
         a.main.removeCallbacks(loadTimeout);
         data.flushText();
@@ -214,6 +229,7 @@ final class Chat {
     }
 
     String draft() { return input.getText().toString(); }
+    boolean hasPendingInput() { return sending || processing || !attachments.isEmpty() || input.length() > 0; }
 
     void commandDetails(JSONArray refs, Consumer<JSONObject> done) {
         while (refs.length() > 128) refs.remove(0);
@@ -253,17 +269,19 @@ final class Chat {
 
     private boolean canSend() {
         return a.online && data.ready && !changing && !sending && !processing
-                && TextUtils.getTrimmedLength(input.getText()) > 0 && data.approvals.isEmpty()
-                && (!data.running || (!"antigravity-acp".equals(data.backend) && image.isEmpty()));
+                && (TextUtils.getTrimmedLength(input.getText()) > 0 || !attachments.isEmpty()) && data.approvals.isEmpty()
+                && (!data.running || (!"antigravity-acp".equals(data.backend) && attachments.isEmpty()));
     }
 
     private void controls() {
         boolean allow = a.online && data.ready && !changing;
         boolean canSteer = !"antigravity-acp".equals(data.backend);
         u.enable(send, canSend());
-        u.enable(attach, allow && !processing && !sending && !data.running);
-        u.enable(model, allow && !data.running && data.models.length() > 0);
-        u.enable(effort, allow && !data.running);
+        boolean idle = allow && !sending && !processing && !data.running;
+        u.enable(attach, idle && attachments.size() < Attachment.MAX_COUNT);
+        u.enable(model, idle && data.models.length() > 0);
+        u.enable(effort, idle);
+        u.enable(fast, idle);
         stop.setVisibility(data.running && allow ? View.VISIBLE : View.GONE);
         send.setVisibility(data.running && (!canSteer || input.length() == 0) ? View.GONE : View.VISIBLE);
         send.setContentDescription(data.running ? "补充指令" : "发送");
@@ -306,27 +324,92 @@ final class Chat {
         model.setText(data.modelLabel());
         effort.setText(levelLabel(data.effort));
         effort.setVisibility(data.levels.length() > 1 ? View.VISIBLE : View.GONE);
-        attachment.setVisibility(processing || !image.isEmpty() ? View.VISIBLE : View.GONE);
-        attachment.setText(processing ? "正在处理图片…" : "已添加 1 张图片   ×");
+        fast.setVisibility(isCodex() && !data.running ? View.VISIBLE : View.GONE);
+        boolean enabled = data.fastMode && data.model.optBoolean("fastAvailable");
+        fast.setImageDrawable(u.glyph("fast", enabled ? u.accent : u.muted, 20));
+        fast.setBackground(u.ripple(enabled ? u.tint : 0, 20, 0));
+        fast.setContentDescription(enabled ? "Fast 已开启，切换到标准速度" : "开启 Fast 模式");
+        fast.setTooltipText(enabled ? "Fast 已开启" : "Fast 模式");
+        transfer.setVisibility(processing || upload != null ? View.VISIBLE : View.GONE);
+        if (processing) transfer.setText("正在准备附件…");
         controls();
     }
 
     private void submit() {
         if (!canSend()) return;
         String text = draft().trim();
+        if (attachments.isEmpty() && isCodex() && text.matches("(?i)/fast( +(on|off|status))?")) {
+            String op = text.toLowerCase(java.util.Locale.ROOT);
+            if (op.endsWith("status")) u.toast(speedLabel());
+            else setFast(op.endsWith("on") || !op.endsWith("off") && !data.fastMode);
+            input.setText("");
+            return;
+        }
         String type = data.running ? "steer" : "prompt";
-        JSONArray images = image.isEmpty() ? null : new JSONArray().put(obj("mediaType", "image/jpeg", "data", image));
+        JSONArray images = new JSONArray();
+        List<Attachment> docs = new ArrayList<>();
+        for (Attachment item : attachments) {
+            if (item.file() != null) docs.add(item);
+            else images.put(obj("mediaType", "image/jpeg", "data", item.image()));
+        }
+        if (!docs.isEmpty() && !data.fileUploads) { u.toast("请先更新电脑端 PI Desktop"); return; }
         sending = true;
+        if (docs.isEmpty()) sendPrompt(type, text, images, null);
+        else {
+            upload = new AttachmentUpload(a, data.file, docs, transfer::setText, id -> {
+                upload = null;
+                if (id == null || !a.current(this) || data.running || !data.ready) {
+                    sending = false;
+                    if (id != null) u.toast("会话已变化，附件未发送");
+                    render(false);
+                } else sendPrompt(type, text, images, id);
+            });
+            render(false);
+            upload.start();
+        }
+    }
+
+    private void sendPrompt(String type, String text, JSONArray images, String uploadId) {
         render(false);
-        a.command(data.file, obj("type", type, "message", text, "images", images), result -> {
+        String body = text.isEmpty() ? (uploadId == null ? "[图片]" : "[附件]") : text;
+        List<Attachment> submitted = new ArrayList<>(attachments);
+        a.command(data.file, obj("type", type, "message", body, "images", images, "uploadId", uploadId), result -> {
             sending = false;
+            if (result != null) {
+                attachments.removeAll(submitted);
+                submitted.forEach(Attachment::discard);
+            }
             if (!a.current(this)) return;
             if (result != null) {
                 if (draft().trim().equals(text)) input.setText("");
-                image = "";
+                refreshCards();
             }
             render(false);
         });
+    }
+
+    private boolean isCodex() { return "codex-app-server".equals(data.model.optString("provider")) || "codex".equals(data.backend); }
+
+    private String speedLabel() {
+        if (!data.model.has("fastAvailable")) return "请更新 PI Desktop 后切换速度";
+        if (!data.model.optBoolean("fastAvailable")) return "当前模型不支持 Fast";
+        return data.fastMode ? "速度   ·   Fast" : "速度   ·   标准";
+    }
+
+    private void setFast(boolean enabled) {
+        if (!data.model.optBoolean("fastAvailable")) { u.toast(speedLabel()); return; }
+        if (data.running) { u.toast("请等本轮完成后再切换速度"); return; }
+        if (data.fastMode == enabled) { u.toast(speedLabel()); return; }
+        change(obj("type", "set_fast_mode", "enabled", enabled, "modelId", data.model.optString("id")));
+    }
+
+    private void speeds() {
+        if (!data.model.optBoolean("fastAvailable")) { u.toast(speedLabel()); return; }
+        Ui.Sheet sheet = u.new Sheet("速度");
+        sheet.detail("只影响当前 Codex 会话的后续消息。Fast 可能更快消耗订阅额度。");
+        sheet.item("标准", !data.fastMode, () -> setFast(false));
+        sheet.item("Fast", data.fastMode, () -> setFast(true));
+        sheet.show();
     }
 
     private void options() {
@@ -347,7 +430,7 @@ final class Chat {
     }
 
     private void change(JSONObject cmd) {
-        if (changing || data.running) return;
+        if (changing || data.running || sending || processing) return;
         changing = true;
         render(false);
         a.command(data.file, cmd, result -> {
@@ -359,13 +442,22 @@ final class Chat {
                 a.open(applied);
                 return;
             }
-            if (result != null) a.refresh();
+            if (applied != null && applied.has("fastMode")) {
+                data.fastMode = applied.optBoolean("fastMode");
+                u.toast(data.fastMode ? "已开启 Fast，可能更快消耗额度" : "已切换到标准速度");
+            } else if (result != null) a.refresh();
             render(false);
         });
     }
 
     private void models() {
         Ui.Sheet sheet = u.new Sheet("模型与内核");
+        if (isCodex()) {
+            TextView speed = sheet.item(speedLabel(), false, this::speeds);
+            speed.setCompoundDrawablesRelativeWithIntrinsicBounds(u.glyph("fast", data.fastMode ? u.accent : u.muted, 18),
+                    null, u.glyph("right", u.muted, 16), null);
+            speed.setCompoundDrawablePadding(u.dp(10));
+        }
         sheet.detail("订阅模型会使用已登录的官方内核。切换内核会在同一项目新建会话，原会话保留。");
         String current = data.model.optString("provider");
         Set<String> keys = new HashSet<>();
@@ -466,21 +558,92 @@ final class Chat {
         u.add(sheet.body, u.button(label, primary, tap), M, W);
     }
 
-    void attach(Uri uri) {
+    private void attachmentMenu() {
+        Ui.Sheet sheet = u.new Sheet("添加附件");
+        pickOption(sheet, "camera", "拍照", "camera");
+        pickOption(sheet, "photo", "选择照片", "photos");
+        pickOption(sheet, "document", "选择文件", "files");
+        sheet.detail(data.fileUploads ? "最多 8 个附件。文件按原样上传，合计最多 64 MB。照片会压缩后发送。"
+                : "请更新电脑端 PI Desktop 以支持文件上传。");
+        sheet.show();
+    }
+
+    private void pickOption(Ui.Sheet sheet, String icon, String title, String kind) {
+        TextView row = sheet.item(title, false, () -> {
+            if ("files".equals(kind) && !data.fileUploads) u.toast("请先更新电脑端 PI Desktop");
+            else a.pickAttachments(kind);
+        });
+        row.setCompoundDrawablesRelativeWithIntrinsicBounds(u.glyph(icon, u.ink, 21), null, null, null);
+        row.setCompoundDrawablePadding(u.dp(14));
+    }
+
+    private void refreshCards() {
+        tray.setVisibility(attachments.isEmpty() ? View.GONE : View.VISIBLE);
+        cards.removeAllViews();
+        for (Attachment item : attachments) {
+            LinearLayout card = u.add(cards, u.row(), W, 54);
+            card.setBackground(u.shape(u.soft, 16, 0));
+            u.pad(card, 10, 0, 0, 0);
+            ImageView icon = u.add(card, u.icon("document", u.accent, 23), 34, 36);
+            if (item.thumbnail() != null) {
+                icon.setImageBitmap(item.thumbnail());
+                icon.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                icon.setBackground(u.shape(u.tint, 8, 0));
+                icon.setClipToOutline(true);
+            }
+            u.gap(card, 7);
+            LinearLayout meta = u.add(card, u.col(), W, W);
+            TextView label = u.add(meta, u.label(item.name(), 13, u.ink, true), W, W);
+            label.setMaxWidth(u.dp(148));
+            label.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+            u.add(meta, u.label(RemoteFile.sizeLabel(item.size()), 12, u.muted, false), W, W);
+            ImageView remove = u.add(card, u.action("close", "移除 " + item.name(), () -> {
+                if (sending || processing) return;
+                attachments.remove(item);
+                item.discard();
+                refreshCards();
+                controls();
+            }), 40, 44);
+            remove.setImageDrawable(u.glyph("close", u.muted, 16));
+            u.gap(cards, 7);
+        }
+    }
+
+    private void cancelUpload() {
+        if (upload == null) return;
+        upload.cancel();
+        upload = null;
+        sending = false;
+        render(false);
+        u.toast("上传已取消，附件已保留");
+    }
+
+    void attach(List<Uri> uris, boolean photos, File temporary) {
         processing = true;
         render(false);
+        List<Attachment> existing = new ArrayList<>(attachments);
         Photos.IO.execute(() -> {
-            String encoded = "";
-            try { encoded = Photos.prepare(a.getApplicationContext(), uri); }
-            catch (Exception ignored) { /* Bad image or provider permission expired. */ }
-            String result = encoded;
-            a.main.post(() -> {
-                if (!a.current(this) || a.isDestroyed()) return;
-                processing = false;
-                image = result;
-                if (image.isEmpty()) u.toast("无法添加图片，请换一张较小的图片重试");
-                render(false);
-            });
+            try {
+                List<Attachment> added = Attachment.prepare(a.getApplicationContext(), uris, photos, existing);
+                a.main.post(() -> {
+                    if (!a.current(this) || a.isDestroyed()) { added.forEach(Attachment::discard); return; }
+                    processing = false;
+                    attachments.addAll(added);
+                    refreshCards();
+                    tray.post(() -> tray.fullScroll(View.FOCUS_RIGHT));
+                    render(false);
+                });
+            } catch (Exception error) {
+                a.main.post(() -> {
+                    if (!a.current(this) || a.isDestroyed()) return;
+                    processing = false;
+                    u.toast(error instanceof IllegalArgumentException && error.getMessage() != null
+                            ? error.getMessage() : "无法读取附件，请检查文件或选择其他文件");
+                    render(false);
+                });
+            } finally {
+                if (temporary != null) temporary.delete();
+            }
         });
     }
 

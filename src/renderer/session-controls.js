@@ -1079,10 +1079,10 @@ function updateChatGPTFastToggle() {
   if (!toggle) return;
 
   const connected = state.chatGPTAccountConnected === true;
-  const fastMode = state.chatGPTFastMode === true;
   const model = state.session?.model;
-  const linkedCodex = model?.provider === "codex-app-server" && state.kernels?.codex?.sameAccount && !!model.fastTier;
-  const available = connected && (model?.provider === "pi-chatgpt" || linkedCodex) &&
+  const native = model?.provider === "codex-app-server";
+  const fastMode = native ? state.session.fastMode === true : state.chatGPTFastMode === true;
+  const available = native ? !!model.fastTier && !!state.activeFile : connected && model?.provider === "pi-chatgpt" &&
     chatGPTAccountStatus.models?.some(m => m.id === model.id && m.fastTier);
 
   toggle.classList.toggle("hidden", !available);
@@ -1095,10 +1095,20 @@ function updateChatGPTFastToggle() {
 els.chatGPTFastToggle.addEventListener("click", async (e) => {
   e.stopPropagation();
   const toggle = els.chatGPTFastToggle;
-  const enabled = state.chatGPTFastMode !== true;
+  const native = state.session?.model?.provider === "codex-app-server";
+  const enabled = native ? !state.session.fastMode : !state.chatGPTFastMode;
   toggle.disabled = true;
 
   try {
+    if (native) {
+      const file = state.activeFile;
+      const result = await api.command({ type: "set_fast_mode", enabled, modelId: state.session.model.id, __sessionFile: file });
+      if (file !== state.activeFile) return;
+      if (!result?.success) throw new Error(result?.error || "设置 Fast 模式失败");
+      state.session = { ...state.session, fastMode: result.data.fastMode };
+      toast(result.data.fastMode ? "此会话已开启 Fast 请求" : "此会话已切换到标准速度", "info", 2000);
+      return;
+    }
     const result = await api.setChatGPTFastMode(enabled);
     if (result && result.ok) {
       chatGPTAccountStatus.fastMode = result.fastMode === true;

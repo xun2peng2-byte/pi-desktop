@@ -71,6 +71,7 @@ function createCodexKernel({
     const catalog = sameAccount ? new Map(pi.models.map(model => [model.id, model])) : null;
     return {
       installed: cache?.installed, connected: !!cache?.connected, sameAccount,
+      fastMode: sameAccount ? pi.fast === true : cache?.fastMode === true,
       version: cache?.version, error: cache?.error,
       models: (cache?.models || []).map(model => {
         const row = catalog?.get(model.id);
@@ -82,9 +83,14 @@ function createCodexKernel({
   async function inspect(server) {
     const { account } = await server.request("account/read", { refreshToken: false }, 10000);
     const key = accountKey(account);
-    const models = key ? await readModels(server) : [];
+    const [models, fastMode] = key ? await Promise.all([
+      readModels(server),
+      server.request("config/read", { includeLayers: false }, 5000)
+        .then(({ config }) => ["priority", "fast"].includes(config?.service_tier ?? config?.serviceTier))
+        .catch(() => false),
+    ]) : [[], false];
     cache = {
-      installed: true, connected: !!key, version: server.agentVersion, models,
+      installed: true, connected: !!key, version: server.agentVersion, models, fastMode,
       key, email: emailOf(account), at: Date.now(),
       error: key ? null : account?.type === "apiKey"
         ? "Codex 当前使用 API Key，请在 Codex 中使用 ChatGPT 登录。"

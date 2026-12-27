@@ -42,7 +42,8 @@ function createRemoteChannels({
     const bundle = await channelBundle(channel, { stateResponse: synced.stateResponse });
     if (state.activeKey === file) {
       sendToRenderer("pi:event", { type: "__remote_settings__", __sf: file,
-        model: bundle.state.model, thinkingLevel: bundle.state.thinkingLevel, levels: bundle.thinkingLevels });
+        model: bundle.state.model, thinkingLevel: bundle.state.thinkingLevel, fastMode: bundle.state.fastMode,
+        speedOnly: cmd.type === "set_fast_mode", levels: bundle.thinkingLevels });
     }
     return bundle;
   }
@@ -73,7 +74,13 @@ function createRemoteChannels({
     const bundle = await mountSessionHeadless(file);
     const channel = pool.get(file);
     idleTarget(channel, file);
-    if (command.type === "set_thinking_level") {
+    if (command.type === "set_fast_mode") {
+      const model = bundle.state?.model;
+      if (channel.backend !== "codex" || !model?.fastTier || model.id !== command.modelId || typeof command.enabled !== "boolean")
+        throw new Error("当前会话无法切换 Fast，请检查 Codex 模型");
+      const updated = await apply(channel, { type: command.type, modelId: model.id, enabled: command.enabled });
+      return { success: true, data: { ...summary(channel), fastMode: updated.state.fastMode } };
+    } else if (command.type === "set_thinking_level") {
       if (!bundle.thinkingLevels?.includes(command.level)) throw new Error("当前模型不支持这个思考强度");
       await apply(channel, { type: command.type, level: command.level });
     } else if (command.type === "set_model") {

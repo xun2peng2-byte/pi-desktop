@@ -1,6 +1,7 @@
 "use strict";
 
 let remoteControlStatus = null;
+let revealPairingCode = false;
 let remotePage = "web";
 let nativeRemote = null;
 let nativePair = null;
@@ -43,7 +44,7 @@ function remoteStatusRow(status) {
   dot.className = `remote-control-dot ${status.mobileConnected ? "connected" : status.active ? "waiting" : ""}`;
   const text = document.createElement("strong");
   const devices = status.deviceCount > 1 ? `（${status.deviceCount} 台）` : "";
-  text.textContent = status.mobileConnected ? `手机已连接${devices}` : status.active ? "等待手机连接" : "远程控制未开启";
+  text.textContent = status.mobileConnected ? `手机已连接${devices}` : status.paired ? "已配对，等待手机上线" : status.active ? "等待手机连接" : "远程控制未开启";
   row.append(dot, text);
   return row;
 }
@@ -51,6 +52,18 @@ function remoteStatusRow(status) {
 function remotePairingView(status) {
   const view = document.createElement("div");
   view.className = "remote-pairing-view";
+  const trust = status.sessionOnly ? "系统加密存储不可用，本次配对仅在应用退出前有效。"
+    : "长期配对 · 关闭此页面后仍可连接，重启 PI Desktop 自动重连。";
+  if (status.paired && !revealPairingCode) {
+    view.classList.add("paired");
+    const summary = remoteText("div", "remote-pairing-details", "");
+    summary.append(remoteStatusRow(status), remoteText("p", "", trust));
+    view.append(summary, remoteButton("添加手机", "btn", () => {
+      revealPairingCode = true;
+      renderRemoteControl();
+    }));
+    return view;
+  }
   const qr = document.createElement("div");
   qr.className = "remote-pairing-qr";
   const image = document.createElement("img");
@@ -63,12 +76,15 @@ function remotePairingView(status) {
   details.className = "remote-pairing-details";
   details.appendChild(remoteStatusRow(status));
   const expiry = document.createElement("p");
-  expiry.textContent = `信任设备 30 天有效，至 ${new Date(status.expiresAt).toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" })} 失效，重启自动重连`;
-  if (status.sessionOnly) expiry.textContent = "系统加密存储不可用。本次配对仅在应用退出前有效。";
+  expiry.textContent = trust;
   const copy = remoteButton("复制配对链接", "btn", async () => {
     await copyText(status.pairUrl, "配对链接已复制", 2500);
   });
   details.append(expiry, remoteText("p", "", "在 PI Remote 中扫码。链接内含配对密钥，请勿转发。"), copy);
+  if (status.paired) details.append(remoteButton("收起二维码", "btn", () => {
+    revealPairingCode = false;
+    renderRemoteControl();
+  }));
   view.append(qr, details);
   return view;
 }
@@ -112,6 +128,7 @@ async function stopRemotePairing() {
 }
 
 function closeRemoteControl() {
+  revealPairingCode = false;
   dismissNativePair();
   remoteThreads = null;
   remoteRevision++;
@@ -528,6 +545,7 @@ els.remoteControlOverlay.addEventListener("click", (event) => {
   if (event.target === els.remoteControlOverlay) closeRemoteControl();
 });
 api.onRemoteControlStatus((status) => {
+  if (!status.active || status.deviceCount > remoteControlStatus?.deviceCount) revealPairingCode = false;
   remoteControlStatus = status;
   syncRemoteBadge();
   if (remotePage === "web" && !els.remoteControlOverlay.classList.contains("hidden")) renderRemoteControl();

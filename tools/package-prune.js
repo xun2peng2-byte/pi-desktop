@@ -339,6 +339,7 @@ const BUILD_ONLY_TOOLS = [
   "pi-offline-asset.js",
   "pi-performance-probe.js",
   "prepare-electron.js",
+  "publish-android.js",
   "release.config.example.json",
   "release.config.json",
   "release.js",

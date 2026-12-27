@@ -51,6 +51,9 @@ class CodexSession {
       if (entry.type === "session_info") session.name = entry.name;
       if (entry.type === "model_change") session.modelId = entry.modelId;
       if (entry.type === "thinking_level_change") session.thinkingLevel = entry.thinkingLevel;
+      if (entry.type === "custom" && entry.customType === "pi-desktop:codex-fast" && typeof entry.data?.enabled === "boolean") {
+        session.fastMode = entry.data.enabled;
+      }
       if (entry.type === "custom" && entry.customType === "pi-desktop:codex-turn") session.lastTurnId = entry.data?.turnId;
       if (entry.type === "custom" && entry.customType === "pi-desktop:codex-tokens" && entry.data?.total >= 0) session.tokens = entry.data;
       if (entry.type === "message") session.count(entry.message);
@@ -84,6 +87,7 @@ class CodexSession {
         codex: { threadId: this.threadId, accountKey: this.accountKey, linked: this.linked } });
       push({ type: "model_change", provider: CODEX, modelId: this.modelId });
       push({ type: "thinking_level_change", thinkingLevel: this.thinkingLevel });
+      if (typeof this.fastMode === "boolean") push({ type: "custom", customType: "pi-desktop:codex-fast", data: { enabled: this.fastMode } });
       if (this.name) push({ type: "session_info", name: this.name });
       this.written = true;
     }

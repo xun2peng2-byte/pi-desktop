@@ -1,0 +1,230 @@
+package cn.pidesktop.remote;
+
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.net.Uri;
+import android.os.Build;
+import android.provider.Settings;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.TextView;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.lang.ref.WeakReference;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+import static cn.pidesktop.remote.Ui.*;
+
+final class AppUpdates {
+    static final ExecutorService IO = Executors.newSingleThreadExecutor();
+    private static WeakReference<MainActivity> active = new WeakReference<>(null);
+    private static volatile boolean idle = true;
+    private final MainActivity a;
+    private TextView banner, status, primary, permission;
+    private boolean busy, continueInstall;
+    private String message = "";
+
+    AppUpdates(MainActivity a) { this.a = a; }
+
+    static MainActivity visible() { return active.get(); }
+
+    static SharedPreferences prefs(Context context) {
+        return context.getSharedPreferences("app_updates", Context.MODE_PRIVATE);
+    }
+
+    static File apk(Context context) { return new File(context.getCacheDir(), "pi-update.apk"); }
+
+    static UpdateFeed ready(Context context) {
+        String json = prefs(context).getString("ready", "");
+        if (!json.isEmpty()) {
+            try {
+                UpdateFeed release = UpdateFeed.parse(json);
+                if (release.newer(BuildConfig.VERSION_CODE, Build.VERSION.SDK_INT)
+                        && apk(context).length() == release.size()) return release;
+            } catch (Exception ignored) { /* check again */ }
+        }
+        return null;
+    }
+
+    static boolean automatic(Context context) { return prefs(context).getBoolean("automatic", true); }
+
+    static boolean canInstallInBackground(Context context, UpdateFeed release) {
+        return Build.VERSION.SDK_INT >= 31 && idle && automatic(context)
+                && prefs(context).getInt("confirm", 0) != release.code()
+                && context.getPackageManager().canRequestPackageInstalls();
+    }
+
+    // Serialized with installs and JobScheduler checks. Never trust cached metadata alone.
+    static UpdateFeed check(Context context, boolean force) throws Exception {
+        SharedPreferences prefs = prefs(context);
+        File file = apk(context);
+        UpdateFeed cached = ready(context);
+        long age = System.currentTimeMillis() - prefs.getLong("last", 0);
+        if (!force && prefs.getInt("installed", 0) == BuildConfig.VERSION_CODE
+                && age >= 0 && age < TimeUnit.MINUTES.toMillis(30)
+                && (cached != null || !prefs.contains("ready"))) return cached;
+        if (cached == null) file.delete();
+        String json = UpdateFeed.latest();
+        UpdateFeed release = UpdateFeed.parse(json);
+        SharedPreferences.Editor next = prefs.edit().putInt("installed", BuildConfig.VERSION_CODE)
+                .putLong("last", System.currentTimeMillis());
+        if (!release.newer(BuildConfig.VERSION_CODE, Build.VERSION.SDK_INT)) {
+            next.remove("ready").apply();
+            file.delete();
+            return null;
+        }
+        if (release.equals(cached)) {
+            try (FileInputStream in = new FileInputStream(file)) {
+                release.verify(in, null);
+                UpdateInstaller.validate(context, file, release);
+                next.apply();
+                return release;
+            } catch (Exception damaged) { file.delete(); }
+        }
+        File temp = new File(context.getCacheDir(), "pi-update-tmp.apk");
+        try {
+            release.download(temp);
+            UpdateInstaller.validate(context, temp, release);
+            java.nio.file.Files.move(temp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            next.putString("ready", json).apply();
+            return release;
+        } finally { temp.delete(); }
+    }
+
+    void start() {
+        idle = false;
+        active = new WeakReference<>(a);
+        UpdateJob.schedule(a, false);
+        refresh();
+        if (automatic(a) && !busy && !continueInstall) run(false, false);
+    }
+
+    void stop(boolean safe) {
+        if (visible() != a) return;
+        active.clear();
+        idle = safe && !MessageService.active() && !continueInstall;
+        UpdateFeed release = ready(a);
+        if (release != null && canInstallInBackground(a, release)) UpdateJob.schedule(a, true);
+    }
+
+    void addBanner(android.widget.LinearLayout root) {
+        banner = a.ui.add(root, a.ui.label("", 14, a.ui.accent, true), M, 44);
+        banner.setGravity(Gravity.CENTER);
+        banner.setBackground(a.ui.ripple(a.ui.tint, 14, 0));
+        a.ui.margin(banner, 14, 4, 14, 2);
+        banner.setOnClickListener(v -> show());
+        refresh();
+    }
+
+    void show() {
+        Ui ui = a.ui;
+        Ui.Sheet sheet = ui.new Sheet("应用更新");
+        sheet.detail("PI Remote   ·   当前版本 " + BuildConfig.VERSION_NAME);
+        status = sheet.detail("");
+        primary = ui.add(sheet.body, ui.button("", true, () -> {
+            if (ready(a) == null) run(true, false);
+            else if (a.hasPendingInput()) ui.toast("请先发送或清空草稿和附件，更新会重启应用");
+            else if (!a.getPackageManager().canRequestPackageInstalls()) settings(true);
+            else run(false, true);
+        }), M, W);
+        ui.gap(sheet.body, 12);
+        android.widget.Switch toggle = ui.add(sheet.body, new android.widget.Switch(a), M, 52);
+        toggle.setText("自动更新");
+        toggle.setTextColor(ui.ink);
+        toggle.setTextSize(16);
+        ui.pad(toggle, 14, 0);
+        toggle.setChecked(automatic(a));
+        toggle.setOnCheckedChangeListener((v, enabled) -> {
+            prefs(a).edit().putBoolean("automatic", enabled).apply();
+            UpdateJob.schedule(a, false);
+            if (enabled) run(true, false);
+            refresh();
+        });
+        permission = sheet.item("允许 PI Remote 安装更新", false, () -> settings(false));
+        sheet.detail(Build.VERSION.SDK_INT >= 31
+                ? "自动检查并下载新版本。允许安装后，应用会在退到后台、没有草稿和同步任务时尝试更新。部分系统仍需确认。"
+                : "自动检查并下载新版本。安装时请按系统提示确认，原有配对会保留。");
+        sheet.dialog.setOnDismissListener(d -> status = primary = permission = null);
+        refresh();
+        sheet.show();
+    }
+
+    private void settings(boolean install) {
+        continueInstall = install;
+        try {
+            a.installAccess.launch(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + a.getPackageName())));
+        } catch (RuntimeException missing) {
+            continueInstall = false;
+            a.ui.toast("请在设置中允许 PI Remote 安装未知应用");
+        }
+    }
+
+    void permissionReturned() {
+        boolean install = continueInstall;
+        continueInstall = false;
+        if (install && a.getPackageManager().canRequestPackageInstalls()) run(false, true);
+        else refresh();
+    }
+
+    private void run(boolean manual, boolean install) {
+        if (busy) return;
+        busy = true;
+        message = install ? "正在验证并安装，完成后应用会关闭…" : "正在检查更新…";
+        refresh();
+        Context context = a.getApplicationContext();
+        IO.execute(() -> {
+            String result;
+            try {
+                if (install) {
+                    UpdateFeed release = ready(context);
+                    if (release == null) throw new java.io.IOException();
+                    UpdateInstaller.install(context, apk(context), release, true);
+                    result = "已提交安装，请按系统提示继续。";
+                } else {
+                    result = check(context, manual) == null ? "已是最新版本" : "";
+                }
+            } catch (Exception error) {
+                if (install) prefs(context).edit().remove("ready").apply();
+                result = install ? "无法安装，请重新检查更新。" : manual ? "检查或验证失败，请检查网络后重试。" : "";
+            }
+            String text = result;
+            a.main.post(() -> {
+                if (a.isDestroyed()) return;
+                busy = false;
+                message = text;
+                refresh();
+                UpdateFeed release = ready(a);
+                if (!install && release != null && canInstallInBackground(a, release)) UpdateJob.schedule(a, true);
+            });
+        });
+    }
+
+    void installStopped(String reason) {
+        message = reason;
+        a.ui.toast(reason);
+        refresh();
+    }
+
+    void refresh() {
+        UpdateFeed release = ready(a);
+        if (banner != null) {
+            banner.setVisibility(release == null ? View.GONE : View.VISIBLE);
+            if (release != null) banner.setText(a.getString(R.string.update_ready, release.version()));
+        }
+        if (status == null) return;
+        boolean allowed = a.getPackageManager().canRequestPackageInstalls();
+        boolean auto = automatic(a);
+        String detail = release == null ? (message.isEmpty() ? "可随时检查新版本" : message)
+                : "新版本 " + release.version() + "  ·  " + (release.size() + 1023) / 1024 + " KB  ·  已验证\n"
+                + release.notes() + "\n安装会关闭应用，已有配对会保留。";
+        status.setText(busy ? message : detail);
+        primary.setText(release == null ? "检查更新" : allowed ? "立即更新" : "允许安装并更新");
+        a.ui.enable(primary, !busy);
+        permission.setVisibility(auto && !allowed && Build.VERSION.SDK_INT >= 31 ? View.VISIBLE : View.GONE);
+    }
+}

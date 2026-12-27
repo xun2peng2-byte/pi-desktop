@@ -880,6 +880,7 @@ function initDeferredServices() {
   const remoteFileReader = createRemoteFileReader({ fs, path, nativeImage });
   remoteControl = new RemoteControlManager({
     configStore,
+    attachmentRoot: path.join(app.getPath("userData"), "remote-attachments"),
     powerMonitor, powerSaveBlocker,
     codec: credentialCodec,
     sendToRenderer,

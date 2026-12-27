@@ -109,6 +109,12 @@
   border-bottom: 1px solid var(--border);
 }
 
+.remote-pairing-view.paired {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+}
+.remote-pairing-view.paired p { margin-bottom: 0; }
+
 .remote-pairing-qr {
   width: 220px;
   aspect-ratio: 1;
