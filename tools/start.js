@@ -149,6 +149,8 @@ async function main() {
   }
 
   // 启动应用（通过 PI_CLI_PATH 告诉主进程用哪个 pi）
+  try { require("./build-windows-ui").buildWindowsUi(); }
+  catch (error) { log("Windows 熄屏和窗口调试组件准备失败：" + error.message); }
   const env = { ...process.env, PI_CLI_PATH: pi.cli };
   delete env.ELECTRON_RUN_AS_NODE;
   const child = spawn(electron.exe, [...electron.args, ...process.argv.slice(2)], {

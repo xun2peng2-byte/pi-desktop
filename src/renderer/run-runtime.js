@@ -311,7 +311,7 @@ const SendMode = (() => {
 })();
 
 function steerAvailable() {
-  return !!state.isStreaming;
+  return !!state.isStreaming && state.session?.backend !== "antigravity-acp";
 }
 
 /** 本次发送的实际方式：Enter/按钮用偏好，Ctrl+Enter 用另一种；不支持插话时一律排队。 */

@@ -120,12 +120,19 @@ function removeBundledSources(appDir, rendererDir, files) {
   return { kept, removed, removedBytes };
 }
 
-function bundleRenderer({ appDir }) {
+function bundleRenderer({ appDir, minify = false }) {
   const rendererDir = path.join(appDir, "src", "renderer");
   const htmlFile = path.join(rendererDir, "index.html");
   const html = fs.readFileSync(htmlFile, "utf8");
   const script = buildScriptBundle(rendererDir);
   const style = buildStyleBundle(rendererDir, html);
+  if (minify) {
+    // 经典脚本共享顶层绑定，按原格式压缩，保留供懒加载脚本使用的全局名称。
+    const { transformSync } = require("esbuild");
+    const options = { minify: true, target: "chrome120", charset: "utf8", legalComments: "inline" };
+    script.source = transformSync(script.source, { ...options, loader: "js" }).code;
+    style.source = transformSync(style.source, { ...options, loader: "css" }).code;
+  }
   fs.writeFileSync(path.join(rendererDir, SCRIPT_BUNDLE), script.source);
   fs.writeFileSync(path.join(rendererDir, STYLE_BUNDLE), style.source);
   fs.writeFileSync(htmlFile, rewriteIndexHtml(html, script.files.length, style.hrefs.length));

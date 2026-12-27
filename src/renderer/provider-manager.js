@@ -43,6 +43,7 @@ const DEFAULT_IMAGE_LABEL = "自动（OpenAI / GPT Image）";
 const IMAGE_MODEL_PATTERN = /(?:gpt-image|dall-e|imagen|stable-diffusion|flux)/i;
 const ACCOUNT_LABELS = {
   chatgpt: "ChatGPT",
+  codex: "Codex",
   [GOOGLE_PLAN_PROVIDER_ID]: "Google AI Ultra",
   [ANTIGRAVITY_ACP_PROVIDER_ID]: "Google Antigravity (ACP)",
 };
@@ -310,13 +311,14 @@ function defaultProviderPage() {
 }
 
 async function loadProviderData() {
-  const [res, chatgpt, catalog, antigravityAcp] = await Promise.all([
+  const [res, chatgpt, catalog, antigravityAcp, codex] = await Promise.all([
     api.readModelsConfig(),
     api.getChatGPTStatus().catch(() => null),
     typeof api.piModelCatalog === "function" ? api.piModelCatalog().catch(() => null) : null,
     typeof api.getAntigravityAcpStatus === "function"
       ? api.getAntigravityAcpStatus({ allowStale: true }).catch(() => null)
       : null,
+    typeof refreshKernelCatalog === "function" ? refreshKernelCatalog() : null,
   ]);
   if (!res || !res.ok) {
     pvState.data = { error: (res && res.error) || "未知错误" };
@@ -381,7 +383,7 @@ async function loadProviderData() {
     pvAgyUsageCache = null;
     state.lastAntigravityUsage = null;
   }
-  pvState.data = { res, providers, families, chatgpt, catalog, antigravityAcp, goConnected, visionModels, imageModels };
+  pvState.data = { res, providers, families, chatgpt, codex, catalog, antigravityAcp, goConnected, visionModels, imageModels };
   updateProviderNavCounts();
   if (antigravityAcp && antigravityAcp.ok && antigravityAcp.stale) {
     void revalidateAntigravityAcpStatus(antigravityAcp);
@@ -431,7 +433,7 @@ function connectedAccountCount() {
   const data = pvState.data;
   if (!data || data.error) return 0;
   return [
-    data.chatgpt?.ok && data.chatgpt.connected,
+    (data.chatgpt?.ok && data.chatgpt.connected) || data.codex?.connected,
     credentialConnected(GOOGLE_PLAN_PROVIDER_ID),
     data.antigravityAcp?.ok && data.antigravityAcp.connected,
     data.goConnected,
@@ -490,7 +492,7 @@ async function afterModelsChange(res, message, { hotRestart = true } = {}) {
   if (res.catalogWarning) {
     showErrorToast(message, res.catalogWarning);
   } else if (res.bundle) {
-    toast(hotRestart ? `${message}，Pi 已热重启` : `${message}，模型列表已更新`, "info", 3500);
+    toast(hotRestart && res.restarted ? `${message}，Pi 已热重启` : `${message}，模型列表已更新`, "info", 3500);
   } else {
     toast(hotRestart ? `${message}；运行中的会话结束后生效，新会话立即生效` : message, "info", 4500);
   }
@@ -531,18 +533,34 @@ function waitingActions(kind) {
 
 function chatgptAccountCard() {
   const account = pvState.data.chatgpt;
+  const codex = pvState.data.codex;
   const connected = account?.ok && account.connected;
   const waiting = pvState.login === "chatgpt";
   const disabled = pvState.login ? " disabled" : "";
   const saved = account?.accounts || [];
-  const actions = waiting ? waitingActions("chatgpt")
-    : connected ? '<button class="btn prov-small" type="button" data-act="chatgpt-logout"' + disabled + '>退出</button>'
+  const piActions = waiting ? waitingActions("chatgpt")
+    : connected ? '<button class="btn prov-small" type="button" data-act="chatgpt-logout"' + disabled + '>退出 Pi 账号</button>'
       : '<button class="btn btn-send" type="button" data-act="chatgpt-login"' + disabled + '>' +
-        (saved.length ? "添加其他账号" : "使用 ChatGPT 继续") + '</button>';
+        (saved.length ? "添加其他账号" : "授权 Pi") + '</button>';
+  const preferCodex = codex?.installed && !codex.connected && state.kernels?.mode !== "pi";
+  const codexLogin = pvState.login === "codex" ? waitingActions("codex")
+    : '<button class="btn btn-send" type="button" data-act="codex-login"' + disabled + '>使用 ChatGPT 登录 Codex</button>';
+  const actions = preferCodex ? codexLogin : piActions;
   let body = "";
+  if (codex) {
+    const version = codex.version ? " · v" + esc(codex.version) : "";
+    const detail = codex.connected
+      ? (connected && !codex.sameAccount ? "与 Pi 登录的账号不同。自动模式会分开列出两个账号的模型。"
+        : "已用 ChatGPT 登录，自动模式优先使用 Codex。") + "可用 " + codex.models.length + " 个模型。"
+      : esc(codex.error || "连接官方 CLI 后，可用 Codex 执行订阅模型。");
+    const action = !codex.installed ? '<button class="btn prov-small" type="button" data-act="codex-install">安装指引 ↗</button>'
+      : codex.connected || preferCodex ? '<button class="btn prov-small" type="button" data-act="codex-refresh"' + disabled + '>重新检测</button>' : codexLogin;
+    body += accountOption("Codex 内核" + version, detail, action);
+    if (preferCodex) body += accountOption("Pi 内核", "需要内置扩展时，可使用独立的 Pi 订阅授权。", piActions);
+  }
   if (connected) {
     const count = account.models.length;
-    body += accountOption("订阅模型", count ? "可用 " + count + " 个模型，在模型选择器中搜索 ChatGPT。"
+    body += accountOption("Pi 订阅模型", count ? "可用 " + count + " 个模型，在模型选择器中搜索 ChatGPT。"
       : "目录尚未加载，请刷新模型或重新授权。",
     '<button class="btn prov-small" type="button" data-act="chatgpt-models">刷新模型</button>');
     if (account.models.some(m => m.fastTier)) {
@@ -561,11 +579,12 @@ function chatgptAccountCard() {
   if (connected) body += accountOption("添加账号", "完成授权后切换，原账号保留在本机。",
     '<button class="btn prov-small" type="button" data-act="chatgpt-login"' + disabled + '>添加账号</button>');
   const desc = !account?.ok ? esc(account?.error || "账号状态读取失败") : connected
-    ? "使用 ChatGPT 套餐，授权自动续期。"
+    ? "Pi 的订阅授权和 Codex CLI 的登录独立管理。退出 Pi 不会退出 Codex。"
     : saved.length ? "选择之前的账号继续使用，也可以添加其他账号。"
-      : "在浏览器中授权 PI Desktop 使用你的套餐。旧版 Codex 用户需要重新授权。";
-  return accountCard({ id: "chatgpt", state: connected ? "connected" : "idle", logo: logoTile("chatgpt", ICONS.chat),
-    title: "ChatGPT", pill: connected ? pill("ok", "已登录") : "", desc, actions, body });
+      : codex?.connected ? "已连接官方 Codex。需要 Pi 扩展时，可另外授权 Pi 使用套餐。"
+        : "用 ChatGPT 登录 Codex，或单独授权 Pi 使用你的订阅。";
+  return accountCard({ id: "chatgpt", state: connected || codex?.connected ? "connected" : "idle", logo: logoTile("chatgpt", ICONS.chat),
+    title: "ChatGPT", pill: connected || codex?.connected ? pill("ok", codex?.connected ? "Codex 已连接" : "Pi 已登录") : "", desc, actions, body });
 }
 
 function normalizeAntigravityUiMode(mode) {
@@ -647,7 +666,7 @@ function googleUltraAccountCard() {
     id: GOOGLE_PLAN_PROVIDER_ID,
     state: !available ? "unavailable" : connected ? "connected" : "idle",
     logo: logoTile("google", ICONS.spark),
-    title: "Google AI Ultra",
+    title: "Google AI Ultra · Pi",
     pill: cardPill,
     desc,
     actions,
@@ -750,8 +769,8 @@ function goAccountCard() {
 }
 
 function renderAccountsPage() {
-  const body = pageHead("订阅账号", "在浏览器中授权后使用订阅模型。凭据保存在本机，用量受对应套餐限制。") +
-    `<div class="prov-accounts">${chatgptAccountCard()}${googleUltraAccountCard()}${googleAccountCard()}${goAccountCard()}</div>`;
+  const body = pageHead("订阅账号", "自动模式优先用 Codex 和 Google Antigravity。登录分别由各自的官方客户端管理，可以在聊天框的模型菜单中固定内核。") +
+    `<div class="prov-accounts">${chatgptAccountCard()}${googleAccountCard()}${googleUltraAccountCard()}${goAccountCard()}</div>`;
   const panel = setPanel(body);
   panel.onclick = onAccountsClick;
   const goKey = panel.querySelector("#go-key");
@@ -777,6 +796,9 @@ function onAccountsClick(event) {
   const provider = target.dataset.provider;
   switch (target.dataset.act) {
     case "chatgpt-login": return runAccountLogin("chatgpt", () => api.loginChatGPT(target.dataset.accountId));
+    case "codex-login": return runAccountLogin("codex", () => api.loginCodexKernel(), { hotRestart: false });
+    case "codex-install": return api.openExternal("https://developers.openai.com/codex/cli/");
+    case "codex-refresh": return refreshKernelCatalog(true).then(reloadProviderManager);
     case "oauth-login": return runAccountLogin(provider, () => api.piLoginOAuth(provider));
     case "google-ultra-terms": return api.openExternal(GOOGLE_PLAN_TERMS_URL);
     case "agy-login": return runAccountLogin(ANTIGRAVITY_ACP_PROVIDER_ID, () => api.loginAntigravityAcp(), { hotRestart: false });
@@ -807,6 +829,8 @@ function onAccountsClick(event) {
 /** 浏览器登录：按钮变成「等待浏览器授权 · 取消」，完成后热重启并刷新；取消不提示错误。 */
 async function runAccountLogin(kind, call, options = {}) {
   if (pvState.login) return;
+  const originalFile = state.activeFile;
+  const originalCwd = state.cwd;
   const label = ACCOUNT_LABELS[kind] || kind;
   pvState.login = kind;
   rerenderAccountsIfVisible();
@@ -819,10 +843,18 @@ async function runAccountLogin(kind, call, options = {}) {
     rerenderAccountsIfVisible();
     return;
   }
-  await afterModelsChange(res, `已登录 ${label}`, options);
+  const sameTarget = originalFile === state.activeFile && originalCwd === state.cwd;
+  await afterModelsChange(sameTarget ? res : { ...res, bundle: null }, `已登录 ${label}`, options);
+  if (!sameTarget || state.kernels?.mode !== "auto" || state.isStreaming || state.sendPreparing ||
+      originalCwd !== state.cwd || state.activeFile !== (res.bundle?.state?.sessionFile || originalFile)) return;
+  const provider = { chatgpt: "pi-chatgpt", codex: "codex-app-server" }[kind] || kind;
+  const available = state.models.filter(m => m.provider === provider);
+  const selected = available.find(m => m.id === state.session?.model?.id) || available.find(m => m.isDefault) || available[0];
+  if (selected) await chooseModel(provider, selected.id);
 }
 
 async function cancelAccountLogin(kind) {
+  if (kind === "codex") return api.cancelCodexKernelLogin();
   const res = kind === "chatgpt"
     ? await api.cancelChatGPTLogin()
     : kind === ANTIGRAVITY_ACP_PROVIDER_ID

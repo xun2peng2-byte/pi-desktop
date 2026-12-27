@@ -11,6 +11,7 @@ const PROBE_TIMEOUT_MS = 2500;
 const INDEX_RETRY_MS = 4000;
 // 一屏最多铺 40 轮对话，更早的留给「显示更早」按钮按需展开。
 const TURN_LIMIT = 40;
+const LIST_PAGE = 40;
 // 流式渲染节流：桌面每 30ms 发一批，这里最多每 90ms 重绘一次。
 // 眼睛看不出 11fps 与 30fps 的差别，但 Markdown 解析量少了三分之二。
 const RENDER_MIN_MS = 90;
@@ -36,6 +37,7 @@ const state = {
   desktopOnline: false,
   revoked: false,
   sessions: new Map(),
+  drafts: new Map(),
   seen: new Set(),
   reconnectTimer: null,
   reconnectAttempt: 0,
@@ -44,15 +46,16 @@ const state = {
   turnNodes: [],
   turnSignatures: [],
   turnStart: 0,
+  jumpOnOpen: false,
   turnUi: new Map(),
   moreNode: null,
   expandedHistory: false,
   projectFilter: "",
+  query: "",
+  pageLimits: new Map(),
   picker: null,
   filePreview: null,
   awaitingNewSession: false,
-  pendingEditor: null,
-  navigationBusy: false,
   vapidKey: "",
   lastRenderAt: 0,
   renderTimer: null,
@@ -68,6 +71,7 @@ const elements = {
   pairRequired: $("pair-required"),
   list: $("session-list"),
   listBody: $("list-body"),
+  search: $("session-search"),
   listEmpty: $("list-empty"),
   listFoot: $("list-foot"),
   workspace: $("remote-workspace"),
@@ -75,12 +79,17 @@ const elements = {
   title: $("session-title"),
   notice: $("remote-notice"),
   conversation: $("conversation"),
+  latest: $("jump-latest"),
   interaction: $("interaction"),
   interactionScrim: $("interaction-scrim"),
   form: $("prompt-form"),
   prompt: $("prompt"),
   abort: $("abort"),
-  refresh: $("refresh-session"),
+  submit: $("send-message"),
+  host: $("host-label"),
+  sessionBack: $("session-back"),
+  sessionCreate: $("session-create"),
+  sessionMenu: $("session-menu"),
   newSession: $("new-session"),
   themeToggle: $("theme-toggle"),
   projectFilter: $("project-filter"),
@@ -123,6 +132,9 @@ function assertRelayUrl(relayUrl) {
 function pairingFromHash() {
   const token = new URLSearchParams(location.hash.slice(1)).get("pair");
   if (!token) return null;
+  // Consume the fragment once. Copying this page's address must not grant
+  // another device control of the computer, even for a malformed link.
+  history.replaceState(null, "", location.pathname + location.search);
   const pairing = JSON.parse(new TextDecoder().decode(bytesFromBase64Url(token)));
   if (!pairing || typeof pairing.sessionId !== "string" || typeof pairing.secret !== "string") {
     throw new Error("配对信息不完整");
@@ -130,7 +142,7 @@ function pairingFromHash() {
   if (!SESSION_ID_PATTERN.test(pairing.sessionId)) throw new Error("配对会话无效");
   const relayUrls = Array.isArray(pairing.relayUrls) && pairing.relayUrls.length ? pairing.relayUrls : [pairing.relayUrl];
   for (const relayUrl of relayUrls) assertRelayUrl(relayUrl);
-  return { sessionId: pairing.sessionId, secret: pairing.secret, relayUrls };
+  return { sessionId: pairing.sessionId, secret: pairing.secret, relayUrls, hostName: pairing.hostName };
 }
 
 function pairingStorageKey() {
@@ -165,6 +177,9 @@ function forgetPairing() {
   } catch {
     // 忽略
   }
+  for (const timer of state.saveTimers.values()) clearTimeout(timer);
+  state.saveTimers.clear();
+  return RemoteStore.clear().catch(() => false);
 }
 
 async function importKey(secret) {
@@ -204,6 +219,9 @@ function remember(id) {
 function setConnection(text, kind = "") {
   elements.state.textContent = text;
   elements.state.className = `connection-state ${kind}`;
+  elements.sessionPicker.classList.toggle("online", kind === "connected");
+  elements.sessionPicker.title = text;
+  if (state.view === "session") renderComposer();
 }
 
 function showNotice(text, kind = "") {
@@ -215,7 +233,7 @@ function showNotice(text, kind = "") {
 function sessionState(file) {
   let entry = state.sessions.get(file);
   if (!entry) {
-    entry = { file, bundle: null, messages: [], activity: [], interaction: null, pendingEcho: [], loaded: false, error: "" };
+    entry = { file, bundle: null, messages: [], streaming: null, interaction: null, pendingEcho: [], loaded: false, error: "" };
     state.sessions.set(file, entry);
   }
   return entry;
@@ -366,6 +384,7 @@ function closeSocket(socket) {
   clearProbe();
   clearIndexRetry();
   state.desktopOnline = false;
+  clearHostTools();
   // 被撤销时保留原因，不要被普通断线文案盖掉。
   if (state.revoked) setConnection("已被撤销", "error");
   else setConnection("连接已断开", "waiting");
@@ -434,6 +453,7 @@ function onDesktopPresence(connected) {
     setConnection("已加密连接", "connected");
     hello();
   } else {
+    clearHostTools();
     setConnection("等待桌面端", "waiting");
     showNotice("桌面端离线。PI Desktop 打开后会自动接上，这里显示的是本机缓存。");
   }
@@ -467,13 +487,23 @@ async function receiveEnvelope(envelope) {
 
 // --- 载荷处理 -------------------------------------------------------------
 
-function textOf(message) {
-  if (!message) return "";
-  if (message.role === "assistant" && window.PiRemoteThinkingFilter) return window.PiRemoteThinkingFilter.visibleMessageText(message);
-  if (typeof message.content === "string") return message.content;
-  if (!Array.isArray(message.content)) return "";
-  return message.content.map((part) => (part && part.type === "text" ? part.text || "" : "")).filter(Boolean).join("\n");
+const messageCache = new WeakMap();
+let messageId = 0;
+
+function messageView(message) {
+  const filter = message.role === "assistant" && window.PiRemoteThinkingFilter;
+  const cached = messageCache.get(message);
+  if (cached && cached.source === message.content && cached.filter === filter) return cached;
+  const source = message.content;
+  const text = filter ? filter.visibleMessageText(message)
+    : typeof source === "string" ? source
+    : Array.isArray(source) ? source.filter(part => part?.type === "text").map(part => part.text).filter(Boolean).join("\n") : "";
+  const view = { id: ++messageId, source, filter, text };
+  messageCache.set(message, view);
+  return view;
 }
+
+function textOf(message) { return message ? messageView(message).text : ""; }
 
 // 全量载荷（清单/快照）任何时候都能直接应用；增量必须严格连续，
 // 否则说明断线期间有遗漏——此时请桌面从最后一个连续序号补发，并丢弃这条越序的。
@@ -524,7 +554,9 @@ function adoptDesktopGeneration(epoch, seq) {
 }
 
 function applyPayload(payload) {
+  if (payload.ephemeral && payload.deviceId !== state.device?.id) return;
   if (!acceptSeq(payload)) return undefined;
+  if (payload.type === "screen_state") return updateScreen(payload.screen);
   if (payload.type === "session_index") return applyIndex(payload.index);
   if (payload.type === "session_snapshot") return applySessionSnapshot(payload);
   if (payload.type === "snapshot") return applyDesktopSnapshot(payload);
@@ -538,6 +570,8 @@ function applyPayload(payload) {
 function applyDeviceReady(payload) {
   if (payload.deviceId !== state.device.id) return undefined;
   state.revoked = false;
+  updateScreen(payload.screen);
+  if (payload.hostName) elements.host.textContent = payload.hostName;
   showNotice("");
   return undefined;
 }
@@ -545,6 +579,7 @@ function applyDeviceReady(payload) {
 function applyRevoked(payload) {
   if (payload.deviceId && payload.deviceId !== state.device.id) return undefined;
   state.revoked = true;
+  void forgetPairing();
   setConnection("已被撤销", "error");
   showNotice("这台设备已在桌面端被撤销。请重新扫码配对。", "error");
   if (state.socket) {
@@ -566,10 +601,12 @@ function applyIndex(index) {
     sessions: Array.isArray(index.sessions) ? index.sessions : [],
   };
   state.greeted = true;
+  const current = currentSession();
+  if (current) current.running = indexEntry(current.file)?.running;
   clearIndexRetry();
   showNotice("");
   renderList();
-  if (state.view === "session") renderWorkspace();
+  if (state.view === "session") renderSessionHeader();
   return undefined;
 }
 
@@ -594,9 +631,12 @@ function reconcileEchoes(entry, messages) {
 }
 
 function adoptBundle(entry, bundle) {
-  entry.bundle = bundle || null;
+  entry.bundle = bundle ? { ...bundle, messages: undefined } : null;
   const messages = bundle && Array.isArray(bundle.messages) ? bundle.messages : [];
   entry.messages = messages;
+  entry.running = bundle?.state?.isStreaming;
+  const last = messages.at(-1);
+  entry.streaming = bundle?.state?.isStreaming && last?.role === "assistant" && !last.stopReason ? last : null;
   entry.loaded = !!bundle;
   if (bundle) reconcileEchoes(entry, messages);
   // 快照回来后把还没被桌面回显的乐观消息接回队尾，避免闪烁掉字。
@@ -628,7 +668,7 @@ function armEchoTimeout(entry, echo) {
 
 /** 写 IndexedDB 是主线程可感知的开销：合并到空闲后一次写入。 */
 function queueSave(entry) {
-  if (state.saveTimers.has(entry.file)) return;
+  if (state.revoked || state.saveTimers.has(entry.file)) return;
   const timer = setTimeout(() => {
     state.saveTimers.delete(entry.file);
     const bundle = entry.bundle;
@@ -682,13 +722,16 @@ function sameUserMessage(a, b) {
   return textOf(a).trim() === textOf(b).trim();
 }
 
-function updateMessage(entry, message) {
+function updateMessage(entry, message, start) {
   if (!message || !message.role) return;
   const last = entry.messages.at(-1);
-  if (last && last.role === message.role && message.role === "assistant") {
-    entry.messages[entry.messages.length - 1] = message;
+  if (message.role === "assistant") {
+    if (!start && last && last === entry.streaming) entry.messages[entry.messages.length - 1] = message;
+    else entry.messages.push(message);
+    entry.streaming = message;
     return;
   }
+  entry.streaming = null;
   if (last === message || sameUserMessage(last, message)) {
     entry.messages[entry.messages.length - 1] = message;
     return;
@@ -699,7 +742,8 @@ function updateMessage(entry, message) {
 function applyAssistantEvent(entry, event) {
   if (!event || !["text_start", "text_delta", "text_end"].includes(event.type)) return false;
   const last = entry.messages.at(-1);
-  const message = last && last.role === "assistant" ? last : { role: "assistant", content: [] };
+  const message = last && last === entry.streaming ? last : { role: "assistant", content: [] };
+  entry.streaming = message;
   if (entry.messages.at(-1) !== message) entry.messages.push(message);
   const content = Array.isArray(message.content) ? [...message.content] : [];
   const index = Number.isInteger(event.contentIndex) ? event.contentIndex : 0;
@@ -724,9 +768,12 @@ function dropEcho(entry, message) {
 /** 返回 true 表示这条事件要立刻上屏，不能等流式节流的下一帧。 */
 function applyEvent(entry, event) {
   if (!event || !event.type) return false;
+  if (event.type === "agent_start" || event.type === "prompt_sent") entry.running = true;
+  if (event.type === "agent_settled" || event.type === "agent_end" || event.type === "__rpc_exit__") entry.running = false;
   if (event.type === "message_start" || event.type === "message_end") {
     dropEcho(entry, event.message);
-    updateMessage(entry, event.message);
+    updateMessage(entry, event.message, event.type === "message_start");
+    if (event.type === "message_end") entry.streaming = null;
   }
   if (event.type === "message_update") {
     if (event.message) {
@@ -736,8 +783,24 @@ function applyEvent(entry, event) {
       applyAssistantEvent(entry, event.assistantMessageEvent);
     }
   }
-  if (event.type === "tool_execution_start") entry.activity.push(`正在执行：${event.toolName || "工具"}`);
-  if (event.type === "tool_execution_end") entry.activity.push(`${event.toolName || "工具"}：${event.isError ? "失败" : "完成"}`);
+  if (event.type === "agent_settled" || event.type === "agent_end") entry.streaming = null;
+  if (event.type.startsWith("tool_execution_") && event.command) {
+    const command = event.command;
+    const old = command.ref && entry.messages.findLast(m => m.commands?.some(c => c.ref === command.ref));
+    if (old) {
+      old.commands = old.commands.map(c => c.ref === command.ref && c.revision < command.revision ? command : c);
+    } else {
+      entry.messages.push({ role: "assistant", content: "", commands: [command] });
+      entry.streaming = null;
+    }
+  }
+  if (["agent_end", "agent_settled", "__rpc_exit__"].includes(event.type)) {
+    for (const message of entry.messages) {
+      for (const command of message.commands || []) {
+        if (command.running) Object.assign(command, { running: false, stopped: true, revision: command.revision + 1 });
+      }
+    }
+  }
   if (event.type === "extension_ui_request" && ["select", "confirm", "input", "editor"].includes(event.method)) {
     entry.interaction = event;
     // 待确认的抽屉是在等人回答，晚 90ms 出现会让人以为没反应。
@@ -765,41 +828,47 @@ function applyEvents(payload) {
   return undefined;
 }
 
+// Resolve each result by localId. Another device's file, approval or session
+// request must not complete this phone's pending action.
+const requests = new Map();
+
+function requestDesktop(command, file = "") {
+  const localId = "request-" + base64Url(randomBytes(12));
+  const request = {};
+  const timeout = ["screen_status", "set_screen_mode", "command_details"].includes(command.type) ? 12000
+    : ["read_file", "download_file"].includes(command.type) ? 25000 : 45000;
+  request.promise = new Promise((resolve, reject) => {
+    request.resolve = resolve;
+    request.reject = reject;
+    request.timer = setTimeout(() => reject(new Error("电脑未响应，请重新同步后检查结果")), timeout);
+  }).finally(() => {
+    requests.delete(localId);
+    clearTimeout(request.timer);
+  });
+  requests.set(localId, request);
+  send({ type: "command", localId, file, command }).then(sent => {
+    if (!sent) request.reject(new Error("电脑未连接，请稍后重试"));
+  });
+  return request;
+}
+
 function applyCommandResult(payload) {
-  if (applyFilePreviewResult(payload)) return undefined;
   const response = payload.response;
-  const file = payload.file || state.current;
-  const entry = file ? sessionState(file) : null;
-  state.navigationBusy = false;
+  if (payload.localId?.startsWith("request-")) {
+    const request = requests.get(payload.localId);
+    if (!request) return;
+    if (response?.success) request.resolve(response.data);
+    else request.reject(new Error(response?.error || "电脑未完成操作"));
+    return;
+  }
+  const entry = state.sessions.get(payload.file || state.current);
+  if (payload.localId && !entry?.pendingEcho.some(echo => echo.__echoId === payload.localId)) return;
   if (!response || response.success === false) {
-    if (state.awaitingNewSession) {
-      state.awaitingNewSession = false;
-      if (elements.newSession) elements.newSession.disabled = false;
-    }
-    if (state.pendingEditor) {
-      state.pendingEditor.querySelectorAll("button, textarea").forEach((control) => { control.disabled = false; });
-      state.pendingEditor = null;
-    }
-    if (entry && payload.localId) {
-      const failed = entry.pendingEcho.find((echo) => echo.__echoId === payload.localId);
-      if (failed) {
-        failed.__failed = true;
-        scheduleRender();
-      }
-    }
-    showNotice((response && response.error) || "桌面端拒绝了该操作", "error");
-    return undefined;
-  }
-  showNotice("");
-  if (state.awaitingNewSession) {
-    state.awaitingNewSession = false;
-    if (elements.newSession) elements.newSession.disabled = false;
-    const created = response.data && response.data.file;
-    // 桌面回执里带着新会话的文件名，直接推进会话页，不必等清单刷新。
-    if (created) openSession(created);
-  }
+    const failed = entry?.pendingEcho.find(echo => echo.__echoId === payload.localId);
+    if (failed) failed.__failed = true;
+    if (entry === currentSession()) showNotice(response?.error || "桌面端拒绝了该操作", "error");
+  } else if (entry === currentSession()) showNotice("");
   scheduleRender();
-  return undefined;
 }
 
 function notifyUser(text) {
@@ -878,6 +947,7 @@ function watchSystemTheme() {
 const CHECK_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
 
 function closePicker() {
+  powerPanel = null;
   state.picker = null;
   if (elements.picker) {
     elements.picker.hidden = true;
@@ -917,6 +987,7 @@ function pickerRow(option, value, onPick) {
 
 function openPicker({ title, options, value, empty, onPick }) {
   if (!elements.picker) return;
+  if (powerPanel) closePicker();
   state.picker = title;
   elements.picker.replaceChildren();
   const heading = document.createElement("h2");
@@ -925,14 +996,37 @@ function openPicker({ title, options, value, empty, onPick }) {
   const list = document.createElement("div");
   list.className = "picker-list";
   if (list.setAttribute) list.setAttribute("role", "listbox");
-  if (!options.length) {
-    const none = document.createElement("p");
-    none.className = "picker-empty";
-    none.textContent = empty || "暂时没有可选项";
-    list.appendChild(none);
+  elements.picker.appendChild(heading);
+  function draw(items, start = 0) {
+    if (!start) { list.replaceChildren(); list.scrollTop = 0; }
+    if (!items.length) {
+      const none = document.createElement("p");
+      none.className = "picker-empty";
+      none.textContent = options.length ? "没有匹配项" : empty || "暂时没有可选项";
+      list.appendChild(none);
+    }
+    const end = Math.min(start + LIST_PAGE, items.length);
+    for (let i = start; i < end; i++) list.appendChild(pickerRow(items[i], value, onPick));
+    if (end < items.length) {
+      const more = buttonFor("显示更多 · 还有 " + (items.length - end) + " 项", () => {
+        more.remove();
+        draw(items, end);
+      }, "quiet");
+      list.appendChild(more);
+    }
   }
-  for (const option of options) list.appendChild(pickerRow(option, value, onPick));
-  elements.picker.append(heading, list);
+  if (options.length > LIST_PAGE) {
+    const search = document.createElement("input");
+    search.type = "search";
+    search.className = "list-search";
+    search.placeholder = "搜索";
+    search.setAttribute("aria-label", "搜索" + title);
+    bindSearch(search, query => draw(query ? options.filter(item => matchesQuery(query, item.label, item.note)) : options),
+      () => list.querySelector(".picker-row")?.click());
+    elements.picker.appendChild(search);
+  }
+  draw(options);
+  elements.picker.appendChild(list);
   elements.picker.hidden = false;
   if (elements.pickerScrim) elements.pickerScrim.hidden = false;
   tap(4);
@@ -952,8 +1046,34 @@ function projectEntries() {
 }
 
 function filteredSessions() {
-  if (!state.projectFilter) return state.index.sessions;
-  return state.index.sessions.filter((session) => (session.cwd || "") === state.projectFilter);
+  const { projectFilter, query } = state;
+  if (!projectFilter && !query) return state.index.sessions;
+  return state.index.sessions.filter(session => (!projectFilter || session.cwd === projectFilter)
+    && (!query || matchesQuery(query, session.title, session.project, session.preview)));
+}
+
+function matchesQuery(query, ...values) {
+  return values.some(value => value && value.toLowerCase().includes(query));
+}
+
+function bindSearch(input, update, confirm) {
+  let last = "";
+  const change = event => {
+    if (event.isComposing) return;
+    const value = input.value.trim().toLowerCase();
+    if (value === last) return;
+    last = value;
+    update(value);
+  };
+  input.addEventListener("input", change);
+  input.addEventListener("compositionend", change);
+  input.addEventListener("keydown", event => {
+    if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) {
+      event.preventDefault();
+      input.blur();
+      confirm();
+    }
+  });
 }
 
 function renderProjectFilter() {
@@ -963,7 +1083,6 @@ function renderProjectFilter() {
   // 只有一个项目时筛选没有意义，整条工具栏收起来。
   const useless = entries.length < 2;
   button.hidden = useless;
-  if (button.parentElement) button.parentElement.hidden = useless;
   if (useless && state.projectFilter) state.projectFilter = "";
   button.className = `picker-button${state.projectFilter ? " filtered" : ""}`;
   if (!elements.projectFilterLabel) return;
@@ -985,7 +1104,8 @@ function openProjectFilter() {
     empty: "桌面端还没有打开任何项目",
     onPick: (cwd) => {
       state.projectFilter = cwd;
-      renderProjectFilter();
+      state.pageLimits.clear();
+      elements.listBody.scrollTop = 0;
       renderList();
     },
   });
@@ -1024,14 +1144,19 @@ function openSessionPicker() {
 // --- 新建会话 -------------------------------------------------------------
 
 async function sendNewSession(cwd) {
+  const origin = state.current;
   state.awaitingNewSession = true;
-  if (elements.newSession) elements.newSession.disabled = true;
+  elements.newSession.disabled = elements.sessionCreate.disabled = true;
   showNotice("正在桌面端新建会话…");
-  const sent = await send({ type: "command", command: { type: "new_session", cwd: cwd || "" } });
-  if (sent) return;
-  state.awaitingNewSession = false;
-  if (elements.newSession) elements.newSession.disabled = false;
-  showNotice("桌面端离线，暂时无法新建会话", "error");
+  try {
+    const created = await requestDesktop({ type: "new_session", cwd: cwd || "" }).promise;
+    if (created?.file && state.current === origin) openSession(created.file);
+  } catch (error) {
+    showNotice(error.message, "error");
+  } finally {
+    state.awaitingNewSession = false;
+    elements.newSession.disabled = elements.sessionCreate.disabled = false;
+  }
 }
 
 /** 多个项目时先问在哪个项目里建；只有一个项目就直接建。 */
@@ -1144,7 +1269,9 @@ function renderList() {
   const wanted = [];
   for (const [label, items] of groups) {
     wanted.push({ key: `g:${label}`, label, count: items.length });
-    for (const session of items) wanted.push({ key: `s:${session.file}`, session });
+    const limit = state.pageLimits.get(label) || LIST_PAGE;
+    for (const session of items.slice(0, limit)) wanted.push({ key: `s:${session.file}`, session });
+    if (items.length > limit) wanted.push({ key: "more:" + label, more: items.length - limit, label });
   }
   const body = elements.listBody;
   const previous = state.rows;
@@ -1152,7 +1279,15 @@ function renderList() {
   let cursor = body.firstChild;
   for (const item of wanted) {
     let node = previous.get(item.key);
-    if (node && item.session) paintRow(node, item.session);
+    if (item.more) {
+      if (!node) node = buttonFor("", () => {
+        const limit = state.pageLimits.get(item.label) || LIST_PAGE;
+        state.pageLimits.set(item.label, limit + LIST_PAGE);
+        renderList();
+      }, "list-more");
+      node.textContent = "显示更多 · 还有 " + item.more + " 个会话";
+    }
+    else if (node && item.session) paintRow(node, item.session);
     else if (node) node.textContent = `${item.label} · ${item.count}`;
     else node = item.session ? sessionRow(item.session) : groupTitle(item.label, item.count);
     if (cursor === node) cursor = cursor.nextSibling;
@@ -1166,7 +1301,7 @@ function renderList() {
   }
   state.rows = next;
   elements.listEmpty.hidden = sessions.length > 0 || !state.greeted;
-  elements.listEmpty.textContent = state.projectFilter
+  elements.listEmpty.textContent = state.query ? "没有匹配的会话" : state.projectFilter
     ? "这个项目下还没有会话。点顶栏的「+」可以直接新建一个。"
     : "桌面端还没有会话。点顶栏的「+」可以直接新建一个。";
   renderListFoot();
@@ -1174,9 +1309,13 @@ function renderList() {
 
 function renderListFoot() {
   elements.listFoot.replaceChildren();
-  const status = document.createElement("span");
+  const status = document.createElement("button");
+  status.type = "button";
+  status.setAttribute("aria-label", "电脑电源");
+  status.addEventListener("click", openPower);
+  status.disabled = !state.desktopOnline;
   status.className = `foot-status ${state.desktopOnline ? "online" : "offline"}`;
-  status.textContent = state.desktopOnline ? "桌面在线" : "桌面离线";
+  status.textContent = !state.desktopOnline ? "桌面离线" : screenState?.enabled ? "熄屏在线 ›" : "电脑电源 ›";
   const settings = RemoteStore.settings();
   const toggle = document.createElement("button");
   toggle.type = "button";
@@ -1195,10 +1334,18 @@ function renderListFoot() {
     if (next) subscribePush();
     renderListFoot();
   });
-  const device = document.createElement("span");
-  device.className = "foot-device";
-  device.textContent = state.device ? state.device.name : "";
-  elements.listFoot.append(status, toggle, device);
+  const forget = document.createElement("button");
+  forget.type = "button";
+  forget.className = "foot-toggle";
+  forget.textContent = "移除配对";
+  forget.addEventListener("click", async () => {
+    if (!window.confirm("清除这个浏览器中的配对和会话缓存？电脑上的会话会保留。")) return;
+    state.revoked = true;
+    state.socket?.close();
+    await forgetPairing();
+    location.reload();
+  });
+  elements.listFoot.append(status, toggle, forget);
 }
 
 /** 顶栏在会话页要给标题让位：用 body 类而不是逐个元素改 hidden。 */
@@ -1219,7 +1366,11 @@ function tap(pattern) {
 /** 会话页从右侧推入、清单向左退让，返回时反向；与原生栈式导航一致。 */
 function showList() {
   const leaving = state.view === "session";
+  if (state.current) unsubscribeSession(state.current);
+  rememberDraft();
+  state.current = "";
   state.view = "list";
+  resetPictures();
   closePicker();
   closeFilePreview();
   setViewClass("list");
@@ -1230,28 +1381,43 @@ function showList() {
     elements.workspace.classList.remove("settled");
     elements.workspace.classList.add("enter-right");
     setTimeout(() => {
-      if (state.view === "list") elements.workspace.hidden = true;
+      if (state.view !== "list") return;
+      elements.workspace.hidden = true;
+      elements.conversation.replaceChildren();
+      state.turnNodes = [];
+      state.turnSignatures = [];
     }, 300);
   } else {
     elements.workspace.hidden = true;
   }
   showNotice("");
   renderList();
-  requestIndex();
+}
+
+function rememberDraft() {
+  if (!state.current) return;
+  if (elements.prompt.value) state.drafts.set(state.current, elements.prompt.value);
+  else state.drafts.delete(state.current);
 }
 
 async function openSession(file) {
   if (!file || state.current === file && state.view === "session") return;
   tap(8);
   const previous = state.current;
+  rememberDraft();
+  resetPictures();
+  closeFilePreview(false);
+  elements.prompt.value = state.drafts.get(file) || "";
   state.current = file;
   state.view = "session";
+  state.jumpOnOpen = true;
   state.fullRebuild = true;
   state.expandedHistory = false;
   // 折叠状态按轮次记在 key 上，换会话时不能让上一会话的 key 串过来。
-  if (previous !== file) state.turnUi.clear();
+  if (previous !== file) { state.turnUi.clear(); expandedCommands.clear(); }
   setViewClass("session");
   elements.workspace.hidden = false;
+  growComposer();
   elements.workspace.classList.add("enter-right");
   elements.back.hidden = false;
   // 强制一帧后再落位，动画才会真正播出来。
@@ -1261,16 +1427,25 @@ async function openSession(file) {
   elements.list.classList.add("pushed");
   elements.conversation.scrollTop = 0;
   try {
-    history.pushState({ session: file }, "");
+    if (previous) history.replaceState({ session: file }, "");
+    else history.pushState({ session: file }, "");
   } catch {
     // 某些内置浏览器禁用 pushState，退化为只用返回按钮
   }
   const entry = sessionState(file);
+  state.sessions.delete(file);
+  state.sessions.set(file, entry);
+  // Keep recent sessions hot. Pending sends and approvals must survive a switch.
+  for (const [key, cached] of state.sessions) {
+    if (state.sessions.size <= 5) break;
+    if (key !== file && !cached.interaction && !cached.pendingEcho.length) state.sessions.delete(key);
+  }
+  renderNow();
   // 订阅、渲染模块、本机缓存三件事并行，谁也不等谁。
   const subscribing = subscribeSession(file);
   // 渲染模块到位前先用纯文本显示，到位后再整块升级为 Markdown，绝不卡住打开动作。
   ensureRenderers().then(() => {
-    if (state.view !== "session") return;
+    if (state.view !== "session" || state.current !== file) return;
     state.fullRebuild = true;
     renderNow();
   });
@@ -1282,6 +1457,7 @@ async function openSession(file) {
       elements.title.textContent = meta.title || "会话";
     }
     const cached = await RemoteStore.loadSession(file);
+    if (state.current !== file) return;
     if (cached && cached.bundle && state.current === file && !entry.loaded) {
       entry.bundle = cached.bundle;
       entry.messages = Array.isArray(cached.messages) ? cached.messages : [];
@@ -1325,6 +1501,7 @@ function nearBottom() {
 }
 
 function userEditable(message) {
+  if (state.index.activeFile !== state.current) return false;
   if (!message || message.role !== "user" || message.__pending || !textOf(message).trim()) return false;
   return !Array.isArray(message.content) || message.content.every((part) => part && part.type === "text");
 }
@@ -1342,13 +1519,16 @@ function editUserMessage(message, block) {
     const value = input.value.trim();
     if (!value) return;
     editor.querySelectorAll("button, textarea").forEach((control) => { control.disabled = true; });
-    state.pendingEditor = editor;
+    const file = state.current;
     showNotice("正在从这条消息创建新分支并重新发送…");
     const selector = message.remoteSelector || { entryId: message.__historyEntryId || "", rawText: text };
-    const sent = await send({ type: "command", command: { type: "edit_message", ...selector, message: value } });
-    if (!sent) {
-      state.pendingEditor = null;
-      editor.querySelectorAll("button, textarea").forEach((control) => { control.disabled = false; });
+    try {
+      await requestDesktop({ type: "edit_message", file, ...selector, message: value }).promise;
+      editor.remove();
+      if (state.current === file) showNotice("");
+    } catch (error) {
+      if (state.current === file) showNotice(error.message, "error");
+      editor.querySelectorAll("button, textarea").forEach(control => { control.disabled = false; });
     }
   });
   block.appendChild(editor);
@@ -1356,6 +1536,7 @@ function editUserMessage(message, block) {
 }
 
 function buildMessageNode(message) {
+  if (message.commandGroup) return commandGroupNode(message.commandGroup);
   const text = textOf(message).trim();
   const failed = !!message.__failed;
   const block = document.createElement("article");
@@ -1366,8 +1547,19 @@ function buildMessageNode(message) {
     : failed ? "你 · 发送失败" : message.__pending ? "你 · 发送中" : "你";
   const content = document.createElement("div");
   content.className = "message-content";
-  if (message.role === "assistant" && window.Markdown) content.innerHTML = window.Markdown.renderCached(text);
+  if (message.role === "assistant" && window.Markdown) {
+    content.innerHTML = window.Markdown.renderCached(text);
+    for (const ref of content.querySelectorAll("[data-file-path]")) {
+      ref.setAttribute("role", "button");
+      ref.tabIndex = 0;
+    }
+  }
   else content.textContent = text;
+  if (Array.isArray(message.content)) {
+    for (const part of message.content) {
+      if (isPicture(part)) content.appendChild(new RemotePicture(part, state.current));
+    }
+  }
   block.append(label, content);
   if (failed) {
     // 发送失败的消息要能救回来：点一下原地重发，不必重新打字。
@@ -1399,6 +1591,100 @@ function buildMessageNode(message) {
     });
   }
   return block;
+}
+
+// A detail belongs to the command instance on screen. It is never serialized
+// with a message, including when IndexedDB saves a streaming conversation.
+const expandedCommands = new Set();
+const commandDetails = new WeakMap();
+const isOperation = step => /^(窗口|浏览器)/.test(step.label);
+
+function commandHeading(steps) {
+  const count = steps.length;
+  const operations = steps.some(isOperation);
+  if (steps.some(step => step.running)) return operations ? "正在执行操作" : "正在运行命令";
+  const failed = steps.filter(step => step.failed).length;
+  const stopped = steps.some(step => step.stopped);
+  let text = count === 1 ? "已运行命令" : "已运行 " + count + " 条命令";
+  if (operations) text = count === 1 ? steps[0].label : (failed || stopped ? "共 " : "已完成 ") + count + " 项操作";
+  if (failed) text += " · " + (count === 1 ? "" : failed + (operations ? " 项" : " 条")) + "失败";
+  return text + (stopped ? " · 已停止" : "");
+}
+
+function commandGroupNode(steps) {
+  const file = state.current;
+  const key = steps[0].ref;
+  const group = hostText("section", "", "command-group");
+  const toggle = hostText("button", commandHeading(steps), "command-summary");
+  toggle.type = "button";
+  if (steps.some(step => step.failed)) {
+    const [heading, failure] = toggle.textContent.split(" · ");
+    if (failure) toggle.replaceChildren(hostText("span", heading), hostText("span", failure, "failure-count"));
+  }
+  const body = hostText("div", "", "command-body");
+  group.append(toggle, body);
+  function paint(loading) {
+    body.replaceChildren();
+    if (!steps.some(step => step.ref)) {
+      const counts = new Map();
+      for (const step of steps) counts.set(step.label, (counts.get(step.label) || 0) + 1);
+      for (const [label, n] of counts) body.append(hostText("div", label + "　" + n + " 条"));
+      return;
+    }
+    for (const step of steps) {
+      const item = commandDetails.get(step);
+      const detail = hostText("div", "", "command-step");
+      const header = hostText("div", "", "command-heading");
+      const status = step.stopped ? "已停止" : step.failed ? "失败" : step.running ? "运行中" : "完成";
+      const duration = item?.elapsed >= 1000 ? (item.elapsed / 1000).toFixed(1) + " 秒" : item?.elapsed + " ms";
+      header.append(hostText("span", step.label), hostText("span", status + (item?.elapsed == null ? "" : " · " + duration)));
+      if (step.failed) header.classList.add("has-failure");
+      detail.append(header);
+      if (!item) detail.append(hostText("span", loading ? "正在读取…" : "暂无详情"));
+      if (item?.command && !item.image) detail.append(hostText("pre", (isOperation(step) ? "" : "$ ") + item.command));
+      if (item?.image) {
+        const image = hostText("button", "查看截图", "command-image");
+        image.type = "button";
+        image.addEventListener("click", () => openFilePreview(item.image));
+        detail.append(image);
+      } else if (item?.output) {
+        detail.append(hostText("pre", item.output, step.failed ? "has-failure" : "command-output"));
+      }
+      body.append(detail);
+    }
+  }
+  let requestId = 0;
+  async function show(open) {
+    const id = ++requestId;
+    toggle.setAttribute("aria-expanded", String(open));
+    body.hidden = !open;
+    if (!open) {
+      expandedCommands.delete(key);
+      body.replaceChildren();
+      return;
+    }
+    if (key) expandedCommands.add(key);
+    const missing = steps.filter(step => step.ref && !commandDetails.has(step)).slice(-128);
+    paint(missing.length > 0);
+    if (!missing.length) return;
+    try {
+      const data = await requestDesktop({ type: "command_details", refs: missing.map(step => step.ref) }, file).promise;
+      if (requestId !== id || !group.isConnected || file !== state.current) return;
+      const byRef = new Map(data.entries.map(item => [item.ref, item]));
+      for (const step of missing) {
+        const item = byRef.get(step.ref);
+        if (item && item.revision >= step.revision) commandDetails.set(step, item);
+      }
+      paint(false);
+    } catch {
+      if (requestId !== id || !group.isConnected || file !== state.current) return;
+      paint(false);
+      body.append(buttonFor("详情暂不可用，点此重试", () => show(true), "quiet"));
+    }
+  }
+  toggle.addEventListener("click", () => show(body.hidden));
+  show(!!key && expandedCommands.has(key));
+  return group;
 }
 
 // --- 分析与执行过程：与桌面端同一套分组与折叠方式 -------------------------
@@ -1521,7 +1807,8 @@ function buildTurns(messages) {
   messages.forEach((message, index) => {
     if (!message || !message.role) return;
     if (message.role === "user") {
-      if (!textOf(message).trim() || /\[\[pi-desktop:(?:auto-retry|restart-recovery)\]\]/.test(textOf(message))) return;
+      const text = textOf(message).trim();
+      if ((!text && !hasPicture(message)) || /\[\[pi-desktop:(?:auto-retry|restart-recovery)\]\]/.test(text)) return;
       openTurn(message.__historyEntryId || (message.remoteSelector && message.remoteSelector.entryId) || `u${index}`);
       turn.user = message;
       return;
@@ -1533,8 +1820,20 @@ function buildTurns(messages) {
         group = null;
       }
       const text = textOf(message).trim();
-      if (text) {
+      if (text || hasPicture(message)) {
         turn.items.push({ kind: "note", message, text });
+        group = null;
+      }
+      if (message.commands?.length) {
+        let item = turn.items.at(-1);
+        if (!item?.message?.commandGroup) {
+          item = { kind: "note", message: { commandGroup: [] }, text: "" };
+          turn.items.push(item);
+        }
+        for (const command of message.commands) {
+          item.message.commandGroup.push(command);
+          item.text += [command.label, command.ref, command.revision, command.failed, command.stopped].join("/") + ";";
+        }
         group = null;
       }
       for (const part of Array.isArray(message.content) ? message.content : []) {
@@ -1584,9 +1883,10 @@ function buildTurns(messages) {
 
 function turnSignature(turn) {
   const parts = [turn.key, turn.answer.length, turn.files.length, turn.running ? "r" : ""];
+  if (turn.user) parts.push(messageView(turn.user).id, !!turn.user.__pending, !!turn.user.__failed);
   for (const item of turn.items) {
     if (item.kind === "activity") parts.push(`a${item.tools.map((tool) => `${tool.name}${tool.status[0]}`).join(",")}`);
-    else parts.push(`${item.kind[0]}${item.text.length}`);
+    else parts.push(item.kind, item.kind === "note" && !item.message.commandGroup ? messageView(item.message).id : item.text);
   }
   return parts.join("|");
 }
@@ -1745,6 +2045,7 @@ function buildProcessNode(turn, ui) {
     const key = `${index}`;
     if (item.kind === "think") return body.appendChild(buildThinkNode(item, ui, key));
     if (item.kind === "activity") return body.appendChild(buildActivityNode(item, ui, key));
+    if (item.message?.commandGroup) return body.appendChild(commandGroupNode(item.message.commandGroup));
     const note = document.createElement("div");
     note.className = "process-note";
     if (window.Markdown) note.innerHTML = window.Markdown.renderCached(item.text);
@@ -1776,29 +2077,66 @@ function buildTurnNode(turn) {
   return node;
 }
 
+async function showEarlierMessages() {
+  const entry = currentSession();
+  const bundle = entry.bundle;
+  if (entry.loadingHistory) return;
+  if (state.turnStart === 0) {
+    entry.loadingHistory = true;
+    state.moreNode.disabled = true;
+    state.moreNode.textContent = "正在加载…";
+    try {
+      const page = await requestDesktop({ type: "history", cursor: bundle.history.cursor }, entry.file).promise;
+      if (entry !== currentSession() || entry.bundle !== bundle) return;
+      entry.messages = page.messages.concat(entry.messages);
+      bundle.history = { cursor: page.cursor, hasMore: page.hasMore };
+    } catch (error) {
+      if (entry === currentSession()) showNotice(error.message, "error");
+      return;
+    } finally {
+      entry.loadingHistory = false;
+      if (entry === currentSession() && state.moreNode) {
+        state.moreNode.disabled = false;
+        state.moreNode.textContent = "加载更早的消息";
+      }
+    }
+  }
+  const list = elements.conversation;
+  const distance = list.scrollHeight - list.scrollTop;
+  state.expandedHistory = true;
+  state.fullRebuild = true;
+  renderMessages();
+  list.scrollTop = list.scrollHeight - distance;
+  refreshJump();
+}
+
 function updateMoreButton(start) {
-  if (start > 0 && !state.expandedHistory) {
+  const entry = currentSession();
+  const history = entry?.bundle?.history;
+  if (start || (entry?.loaded && history?.hasMore && history.cursor)) {
     if (!state.moreNode) {
-      state.moreNode = document.createElement("button");
-      state.moreNode.type = "button";
-      state.moreNode.className = "show-more";
-      state.moreNode.addEventListener("click", () => {
-        state.expandedHistory = true;
-        state.fullRebuild = true;
-        scheduleRender();
-      });
+      state.moreNode = buttonFor("", showEarlierMessages, "show-more");
       elements.conversation.prepend(state.moreNode);
     }
-    state.moreNode.textContent = `显示更早的 ${start} 轮对话`;
+    if (!entry.loadingHistory) state.moreNode.textContent = start ? "显示更早的 " + start + " 轮对话" : "加载更早的消息";
   } else if (state.moreNode) {
     state.moreNode.remove();
     state.moreNode = null;
   }
 }
 
+function refreshJump() { elements.latest.hidden = nearBottom(); }
+
+elements.conversation.addEventListener("scroll", refreshJump, { passive: true });
+elements.latest.addEventListener("click", () => {
+  elements.conversation.scrollTop = elements.conversation.scrollHeight;
+  refreshJump();
+});
+
 /** 只重画签名变了的轮次：流式追加时通常只有最后一轮在动。 */
 function renderMessages() {
-  const stick = nearBottom();
+  const stick = state.jumpOnOpen || nearBottom();
+  state.jumpOnOpen = false;
   const entry = currentSession();
   const meta = indexEntry(state.current);
   const turns = buildTurns(entry ? entry.messages : []);
@@ -1830,24 +2168,41 @@ function renderMessages() {
     state.turnSignatures.push(signatures[index]);
   }
   if (stick) elements.conversation.scrollTop = elements.conversation.scrollHeight;
+  refreshJump();
   state.fullRebuild = false;
 }
 
-function respondInteraction(response) {
+async function respondInteraction(response) {
   const entry = currentSession();
-  if (!entry || !entry.interaction) return;
+  if (!entry?.interaction || entry.responding) return;
   const id = entry.interaction.id;
-  sendSessionCommand({ type: "extension_ui_response", id, ...response }).then((sent) => {
-    if (!sent) return;
-    entry.interaction = null;
-    renderInteraction();
-  });
+  entry.responding = id;
+  renderInteraction();
+  try {
+    await requestDesktop({ type: "extension_ui_response", id, ...response }, entry.file).promise;
+    if (entry.interaction?.id === id) entry.interaction = null;
+  } catch (error) {
+    if (entry === currentSession()) showNotice(error.message, "error");
+  } finally {
+    entry.responding = null;
+    if (entry === currentSession()) { renderInteraction(); renderComposer(entry); }
+  }
 }
 
 /** 底部抽屉：选择项做成一张分组选项卡，确认类操作并排成一个动作行。 */
 function renderInteraction() {
   const entry = currentSession();
   const request = entry ? entry.interaction : null;
+  const key = request ? entry.file + "\0" + request.id : "";
+  const panel = elements.interaction;
+  // Index updates and streaming text must not reset an in-progress reply.
+  if (panel.requestKey === key) {
+    if (request) panel.querySelectorAll("button, input, textarea").forEach(control => {
+      control.disabled = !!entry.responding;
+    });
+    return;
+  }
+  panel.requestKey = key;
   elements.interaction.hidden = !request;
   if (elements.interactionScrim) elements.interactionScrim.hidden = !request;
   elements.interaction.replaceChildren();
@@ -1916,11 +2271,258 @@ function buttonFor(label, action, style = "") {
   return button;
 }
 
+// Power settings are read from the current desktop.
+let powerPanel = null;
+let screenState = null;
+let powerRequest = null;
+
+function clearHostTools() {
+  if (powerPanel) closePicker();
+  screenState = powerRequest = null;
+}
+
+function updateScreen(value) {
+  screenState = value || null;
+  if (powerPanel) renderPower();
+  if (state.view === "list") renderListFoot();
+}
+
+function hostText(tag, text, className) {
+  const node = document.createElement(tag);
+  node.className = className || "";
+  node.textContent = text;
+  return node;
+}
+
+function openPower() {
+  const title = "电脑电源";
+  closePicker();
+  const heading = hostText("div", "", "host-heading");
+  const close = buttonFor("关闭", closePicker, "quiet");
+  heading.append(hostText("h2", title, "picker-title"), close);
+  const body = hostText("div", "", "host-body");
+  elements.picker.setAttribute("aria-label", title);
+  elements.picker.append(heading, body);
+  elements.picker.hidden = elements.pickerScrim.hidden = false;
+  state.picker = title;
+  powerPanel = body;
+  close.focus({ preventScroll: true });
+  renderPower();
+}
+
+function renderPower(error) {
+  const box = powerPanel;
+  const info = screenState;
+  box.replaceChildren();
+  if (!state.desktopOnline || !info?.supported) {
+    box.append(hostText("p", !state.desktopOnline ? "请先连接电脑。" :
+      info ? "熄屏在线需要 Windows 电脑。" : "请更新并重启电脑上的 PI Desktop，然后重新连接。"));
+    return;
+  }
+  const labels = { off: "已熄屏", rearming: "正在重新熄屏", unconfirmed: "Windows 未确认熄屏", error: "熄屏服务异常" };
+  const title = info.enabled ? labels[info.display] || "正在请求熄屏" : "跟随系统设置";
+  const failed = ["error", "unconfirmed"].includes(info.display);
+  const status = hostText("div", "", "host-card");
+  status.setAttribute("role", "status");
+  status.append(hostText("strong", title, failed ? "host-error" : info.enabled ? "host-ok" : ""),
+    hostText("div", [elements.host.textContent, info.onBattery ? "电池供电" : "已接电源",
+      info.awake && "防休眠已开启"].filter(Boolean).join(" · ")));
+  box.append(status,
+    hostText("p", "熄屏后电脑持续运行，手机断开也生效。键鼠可能短暂唤亮屏幕，随后自动熄屏。回到这里可关闭并亮屏。"),
+    hostText("p", info.sessionOnly ? "电脑无法保存配对，本次设置仅在退出 PI Desktop 前有效。" :
+      "重启 PI Desktop 后自动恢复，停止配对后失效。电池供电时也会防止自动睡眠，建议接通电源。"));
+  if (info.locked) box.append(hostText("p", "Windows 已锁定，部分桌面操作需在电脑上解锁。后台测试仍可继续。"));
+  if (failed) box.append(hostText("p", "电脑会自动重试。熄屏不会锁定电脑，也不能保证屏幕内容始终不可见。"));
+  if (error) box.append(hostText("p", error, "host-error"));
+  const toggle = buttonFor(powerRequest ? "正在应用…" : info.enabled ? "关闭熄屏并亮屏" : "开启熄屏在线",
+    () => setPower(!info.enabled, info.version), "primary");
+  toggle.disabled = !!powerRequest;
+  box.append(toggle);
+  if (failed && !powerRequest) box.append(buttonFor("立即重试熄屏", () => setPower(true, info.version), "quiet"));
+}
+
+async function setPower(enabled, version) {
+  if (powerRequest || !state.desktopOnline) return;
+  const request = powerRequest = requestDesktop({ type: "set_screen_mode", enabled, version });
+  renderPower();
+  let error;
+  try {
+    const result = await request.promise;
+    if (powerRequest === request) updateScreen(result);
+  } catch (failure) {
+    error = failure.message;
+    if (powerRequest !== request || !state.desktopOnline) return;
+    try {
+      const fresh = await requestDesktop({ type: "screen_status" }).promise;
+      if (powerRequest === request) updateScreen(fresh);
+    } catch { /* Never resend a write that may have succeeded. */ }
+  } finally {
+    if (powerRequest === request) {
+      powerRequest = null;
+      if (powerPanel) renderPower(error);
+    }
+  }
+}
+
 // --- 文件预览与下载 -------------------------------------------------------
 // 桌面只放行「该会话项目目录内」的文件，手机这边负责展示：
 // 文本直接看，图片直接显示；超限文件按需分块下载，不进单条加密消息。
 
-const DOWNLOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>';
+// Remote pictures are loaded only near the viewport. The cache holds original
+// compressed bytes for the current session, never data URLs in IndexedDB.
+const pictureObserver = new IntersectionObserver(entries => {
+  for (const entry of entries) {
+    const picture = entry.target;
+    if (entry.isIntersecting) picture.load();
+    else picture.unload();
+  }
+}, { root: elements.conversation, rootMargin: "320px 0px" });
+const fileReads = new Map();
+const pictures = new Map();
+const pictureQueue = new Set();
+let pictureBytes = 0;
+
+function isPicture(part) {
+  return (part?.type === "remoteImage" && !!part.path)
+    || (part?.type === "image" && !!part.data && /^image\/(jpeg|png|gif|webp)$/i.test(part.mimeType));
+}
+
+function hasPicture(message) {
+  return Array.isArray(message?.content) && message.content.some(isPicture);
+}
+
+function remotePath(path) {
+  const cwd = currentSession()?.bundle?.cwd || indexEntry(state.current)?.cwd;
+  if (!path || !cwd || /^(?:[a-z]:|[\\/])/i.test(path)) return path;
+  const separator = cwd.includes("\\") ? "\\" : "/";
+  return cwd.replace(/[\\/]$/, "") + separator + path;
+}
+
+function inlinePicture(part) {
+  const { data, mimeType, path = "" } = part;
+  const extension = mimeType === "image/jpeg" ? "jpg" : mimeType.slice(6);
+  const name = path.split(/[\\/]/).pop() || "图片." + extension;
+  const size = Math.floor(data.length * 3 / 4) - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
+  return { kind: "image", mediaType: mimeType, name, data, size, path };
+}
+
+function resetPictures() {
+  pictureQueue.clear();
+  pictures.clear();
+  pictureBytes = 0;
+  for (const request of fileReads.values()) request.reject(new Error("已切换会话"));
+  fileReads.clear();
+}
+
+function readRemoteFile(file, path) {
+  if (fileReads.has(path)) return fileReads.get(path).promise;
+  const request = requestDesktop({ type: "read_file", file, path });
+  request.promise = request.promise.then(info => {
+    if (!info) throw new Error("电脑未返回文件内容");
+    return info;
+  }).finally(() => {
+    if (fileReads.get(path) === request) fileReads.delete(path);
+    pumpPictures();
+  });
+  fileReads.set(path, request);
+  return request.promise;
+}
+
+function pumpPictures() {
+  while (fileReads.size < 2 && pictureQueue.size) {
+    const picture = pictureQueue.values().next().value;
+    pictureQueue.delete(picture);
+    if (picture.isConnected && picture.visible) picture.read();
+  }
+}
+
+class RemotePicture extends HTMLElement {
+  constructor(part, file) {
+    super();
+    this.attachment = part;
+    this.file = file;
+    this.button = document.createElement("button");
+    this.button.type = "button";
+    this.button.className = "remote-picture";
+    this.button.textContent = "正在读取图片…";
+    this.button.addEventListener("click", () => openFilePreview(this.attachment.path || "", this.info));
+    this.appendChild(this.button);
+  }
+
+  connectedCallback() { pictureObserver.observe(this); }
+
+  disconnectedCallback() {
+    pictureObserver.unobserve(this);
+    this.unload();
+  }
+
+  unload() {
+    this.visible = false;
+    pictureQueue.delete(this);
+    if (!this.info) return;
+    this.button.textContent = this.info.name;
+    this.info = null;
+  }
+
+  load() {
+    if (!this.isConnected || state.current !== this.file || this.visible) return;
+    this.visible = true;
+    if (this.attachment.data) this.display(inlinePicture(this.attachment));
+    else if (pictures.has(this.attachment.path)) this.display(pictures.get(this.attachment.path));
+    else {
+      pictureQueue.add(this);
+      pumpPictures();
+    }
+  }
+
+  async read() {
+    const path = this.attachment.path;
+    try {
+      const info = await readRemoteFile(this.file, path);
+      if (!this.isConnected || !this.visible || state.current !== this.file) return;
+      if (info.kind !== "image" && !info.thumbnail) {
+        this.button.textContent = info.name + " · 查看文件";
+        return;
+      }
+      if (!pictures.has(path)) {
+        pictures.set(path, info);
+        pictureBytes += (info.thumbnail || info.data).length;
+        while (pictureBytes > 3 * 1024 * 1024 || pictures.size > 12) {
+          const key = pictures.keys().next().value;
+          const old = pictures.get(key);
+          pictureBytes -= (old.thumbnail || old.data).length;
+          pictures.delete(key);
+        }
+      }
+      this.display(info);
+    } catch {
+      if (this.isConnected) this.button.textContent = path.split(/[\\/]/).pop() + " · 点击重试";
+    }
+  }
+
+  display(info) {
+    this.info = info;
+    const image = new Image();
+    image.alt = info.name;
+    image.decoding = "async";
+    image.onload = () => {
+      if (this.info !== info || !this.visible) return;
+      const stick = nearBottom();
+      this.button.style.aspectRatio = image.naturalWidth + " / " + image.naturalHeight;
+      this.button.replaceChildren(image);
+      if (stick) elements.conversation.scrollTop = elements.conversation.scrollHeight;
+    };
+    image.onerror = () => { this.button.textContent = info.name + " · 查看文件"; };
+    image.src = pictureURL(info);
+  }
+}
+customElements.define("pi-remote-picture", RemotePicture);
+
+function pictureURL(info) {
+  return info.thumbnail ? "data:image/jpeg;base64," + info.thumbnail : "data:" + info.mediaType + ";base64," + info.data;
+}
+
+const DOWNLOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m5-5-5 5-5-5M4 20h16"/></svg>';
 
 function formatSize(bytes) {
   const size = Number(bytes) || 0;
@@ -1929,14 +2531,25 @@ function formatSize(bytes) {
   return `${(size / 1024 / 1024).toFixed(1)} MB`;
 }
 
-function closeFilePreview() {
-  state.filePreview?.pendingChunk?.reject(new Error("下载已取消"));
+function closeFilePreview(pop = true) {
+  const current = state.filePreview;
+  if (!current) return;
+  current.pendingChunk?.reject(new Error("下载已取消"));
   state.filePreview = null;
-  if (elements.filePreview) {
-    elements.filePreview.hidden = true;
-    elements.filePreview.replaceChildren();
-  }
-  if (elements.filePreviewScrim) elements.filePreviewScrim.hidden = true;
+  elements.filePreview.hidden = true;
+  elements.filePreview.replaceChildren();
+  elements.filePreviewScrim.hidden = true;
+  elements.workspace.inert = false;
+  current.trigger?.focus({ preventScroll: true });
+  if (pop && history.state?.filePreview) history.back();
+}
+
+function binaryBytes(data) {
+  if (Uint8Array.fromBase64) return Uint8Array.fromBase64(data);
+  const raw = atob(data);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return bytes;
 }
 
 /** 手机浏览器差异大：能触发下载就下载，不能就退回到复制文本 / 长按存图。 */
@@ -1963,25 +2576,17 @@ function saveFile(info) {
   try {
     const bytes = info.kind === "text"
       ? new TextEncoder().encode(info.text)
-      : Uint8Array.from(atob(info.data || ""), (character) => character.charCodeAt(0));
+      : binaryBytes(info.data);
     return saveFileBlob([bytes], info);
   } catch { return false; }
 }
 
 function requestFileChunk(current, offset) {
-  const localId = base64Url(randomBytes(8));
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => current.pendingChunk?.localId === localId && current.pendingChunk.reject(new Error("下载超时，请重试")), 25000);
-    current.pendingChunk = {
-      localId,
-      resolve: (value) => { clearTimeout(timer); current.pendingChunk = null; resolve(value); },
-      reject: (error) => { clearTimeout(timer); current.pendingChunk = null; reject(error); },
-    };
-    send({ type: "command", localId, command: {
-      type: "download_file", file: current.file, path: current.path, offset,
-      expectedSize: current.info.size, expectedMtime: current.info.mtimeMs,
-    } }).then((sent) => { if (!sent && current.pendingChunk?.localId === localId) current.pendingChunk.reject(new Error("电脑已离线，请重试")); });
+  current.pendingChunk = requestDesktop({
+    type: "download_file", file: current.file, path: current.path, offset,
+    expectedSize: current.info.size, expectedMtime: current.info.mtimeMs,
   });
+  return current.pendingChunk.promise.finally(() => { current.pendingChunk = null; });
 }
 
 async function downloadLargeFile(current) {
@@ -1995,7 +2600,7 @@ async function downloadLargeFile(current) {
     while (offset < current.info.size) {
       if (state.filePreview !== current) throw new Error("下载已取消");
       const part = await requestFileChunk(current, offset);
-      const bytes = Uint8Array.from(atob(part.data || ""), (character) => character.charCodeAt(0));
+      const bytes = binaryBytes(part.data);
       if (part.path !== current.info.path || part.size !== current.info.size || part.mtimeMs !== current.info.mtimeMs ||
           part.offset !== offset || !bytes.length || bytes.length > 128 * 1024 || offset + bytes.length > part.size) {
         throw new Error("收到的文件分块无效，请重新下载");
@@ -2007,7 +2612,7 @@ async function downloadLargeFile(current) {
     }
     if (state.filePreview === current && !saveFileBlob(chunks, current.info)) throw new Error("浏览器不允许直接下载，请在电脑上打开");
   } catch (error) {
-    if (state.filePreview === current) showNotice(error.message || String(error), "error");
+    if (state.filePreview === current) current.error = error.message;
   } finally {
     current.downloading = false;
     if (state.filePreview === current) renderFilePreview();
@@ -2026,11 +2631,29 @@ async function copyFileText(info, button) {
 }
 
 function filePreviewBody(info) {
-  if (info.kind === "image") {
+  if (info.kind === "image" || info.thumbnail) {
     const image = document.createElement("img");
     image.className = "file-preview-image";
     image.alt = info.name;
-    image.src = `data:${info.mediaType};base64,${info.data}`;
+    image.tabIndex = 0;
+    image.setAttribute("role", "button");
+    image.setAttribute("aria-label", "放大图片");
+    const toggle = event => {
+      const area = image.parentElement;
+      const bounds = image.getBoundingClientRect();
+      const x = event.clientX ? (event.clientX - bounds.x) / bounds.width : .5;
+      const y = event.clientY ? (event.clientY - bounds.y) / bounds.height : .5;
+      const zoom = area.classList.toggle("zoomed");
+      image.setAttribute("aria-label", zoom ? "还原图片" : "放大图片");
+      image.style.width = zoom ? Math.max(image.naturalWidth, bounds.width * 2) + "px" : "";
+      area.scrollLeft = zoom ? image.clientWidth * x - area.clientWidth / 2 : 0;
+      area.scrollTop = zoom ? image.clientHeight * y - area.clientHeight / 2 : 0;
+    };
+    image.addEventListener("click", toggle);
+    image.addEventListener("keydown", event => {
+      if (event.key === "Enter" || event.key === " ") { event.preventDefault(); toggle(event); }
+    });
+    image.src = pictureURL(info);
     return image;
   }
   if (info.kind === "text") {
@@ -2050,122 +2673,165 @@ function filePreviewBody(info) {
 }
 
 function renderFilePreview() {
-  const sheet = elements.filePreview;
-  if (!sheet) return;
   const current = state.filePreview;
-  sheet.hidden = !current;
-  if (elements.filePreviewScrim) elements.filePreviewScrim.hidden = !current;
-  sheet.replaceChildren();
-  if (!current) return;
-
+  const sheet = elements.filePreview;
+  const info = current.info;
+  const opening = sheet.hidden;
+  sheet.hidden = false;
+  elements.filePreviewScrim.hidden = false;
+  elements.workspace.inert = true;
   const head = document.createElement("div");
   head.className = "file-preview-head";
   const title = document.createElement("strong");
-  title.className = "file-preview-name";
-  title.textContent = current.info ? current.info.name : current.path.split(/[\\/]/).pop();
-  const meta = document.createElement("span");
-  meta.className = "file-preview-meta";
-  meta.textContent = current.error
-    ? current.error
-    : current.info ? `${formatSize(current.info.size)} · ${current.info.path}` : "正在读取…";
-  head.append(title, meta);
-  sheet.appendChild(head);
-
+  title.textContent = "远程文件";
+  head.appendChild(title);
+  if (info && (info.kind !== "too-large" || info.size <= info.downloadLimit)) {
+    const download = document.createElement("button");
+    download.type = "button";
+    download.className = "file-download";
+    download.title = "下载文件";
+    download.setAttribute("aria-label", download.title);
+    download.innerHTML = DOWNLOAD_ICON;
+    download.disabled = !!current.downloading;
+    download.addEventListener("click", () => {
+      if (info.kind === "too-large") downloadLargeFile(current);
+      else if (!saveFile(info)) {
+        current.error = "浏览器不允许直接下载，请长按内容另存。";
+        renderFilePreview();
+      }
+    });
+    head.appendChild(download);
+  }
+  const close = buttonFor("关闭预览", () => closeFilePreview(), "preview-close");
+  head.appendChild(close);
   const body = document.createElement("div");
   body.className = "file-preview-body";
-  if (current.error) {
-    const note = document.createElement("p");
-    note.className = "file-preview-note";
-    note.textContent = current.error;
-    body.appendChild(note);
-  } else if (!current.info) {
-    const note = document.createElement("p");
-    note.className = "file-preview-note";
-    note.textContent = "正在从电脑上读取…";
-    body.appendChild(note);
-  } else {
-    body.appendChild(filePreviewBody(current.info));
+  if (info) {
+    body.classList.toggle("with-image", info.kind === "image" || !!info.thumbnail);
+    body.appendChild(filePreviewBody(info));
   }
-  sheet.appendChild(body);
-
-  const actions = document.createElement("div");
-  actions.className = "sheet-actions";
-  actions.appendChild(buttonFor("关闭", () => closeFilePreview(), "quiet"));
-  const info = current.info;
-  if (info && info.kind === "text") {
+  if (current.error || !info) {
+    const note = document.createElement("p");
+    note.className = "file-preview-note";
+    note.textContent = current.error || "正在从电脑读取…";
+    body.appendChild(note);
+    if (current.error && !info) body.appendChild(buttonFor("重试", () => openFilePreview(current.path), "quiet"));
+  }
+  const details = document.createElement("div");
+  details.className = "file-preview-details";
+  const meta = document.createElement("span");
+  meta.className = "file-preview-meta";
+  meta.textContent = info ? info.name + " (" + formatSize(info.size) + ")" : "";
+  details.appendChild(meta);
+  const path = info?.fullPath || remotePath(info?.path || current.path);
+  if (path) {
+    const location = document.createElement("span");
+    location.className = "file-preview-path";
+    location.textContent = path;
+    details.appendChild(location);
+  }
+  if (info?.kind === "text") {
     const copy = buttonFor("复制全文", () => copyFileText(info, copy), "quiet");
-    actions.appendChild(copy);
+    details.appendChild(copy);
   }
-  if (info && (info.kind !== "too-large" || info.size <= info.downloadLimit)) {
-    const download = buttonFor("下载", () => {
-      if (info.kind === "too-large") downloadLargeFile(current);
-      else if (!saveFile(info)) showNotice("这个浏览器不允许直接下载，长按内容另存即可。", "error");
-    }, "primary");
-    download.disabled = !!current.downloading;
-    download.classList.add("with-icon");
-    const icon = document.createElement("span");
-    icon.className = "button-icon";
-    icon.setAttribute("aria-hidden", "true");
-    icon.innerHTML = DOWNLOAD_ICON;
-    download.prepend(icon);
-    actions.appendChild(download);
-  }
-  sheet.appendChild(actions);
+  body.appendChild(details);
+  sheet.replaceChildren(head, body);
+  if (opening) sheet.focus({ preventScroll: true });
 }
 
-/** 打开预览：先把抽屉亮出来占位，内容等桌面回执再补。 */
-async function openFilePreview(path) {
-  if (!path || !state.current) return;
-  const localId = base64Url(randomBytes(8));
-  state.filePreview = { localId, file: state.current, path, info: null, error: "" };
+async function openFilePreview(path, info = null) {
+  if ((!path && !info) || !state.current) return;
+  if (!state.filePreview) {
+    try { history.pushState({ session: state.current, filePreview: true }, ""); }
+    catch { /* Some embedded browsers have no history. */ }
+  }
+  const current = {
+    file: state.current, path, info, error: "",
+    trigger: state.filePreview?.trigger || document.activeElement,
+  };
+  state.filePreview = current;
   renderFilePreview();
   tap(6);
-  const sent = await send({
-    type: "command",
-    localId,
-    command: { type: "read_file", file: state.current, path },
-  });
-  if (sent || !state.filePreview || state.filePreview.localId !== localId) return;
-  state.filePreview.error = "桌面端离线，暂时读不到这个文件。";
-  renderFilePreview();
+  if (info) return;
+  try {
+    current.info = await readRemoteFile(current.file, path);
+  } catch (error) {
+    current.error = error.message;
+  }
+  if (state.filePreview === current) renderFilePreview();
 }
 
-function applyFilePreviewResult(payload) {
-  const current = state.filePreview;
-  if (current?.pendingChunk && current.pendingChunk.localId === payload.localId) {
-    const response = payload.response;
-    if (response?.success) current.pendingChunk.resolve(response.data);
-    else current.pendingChunk.reject(new Error(response?.error || "读取文件分块失败"));
-    return true;
-  }
-  if (!current || !payload.localId || payload.localId !== current.localId) return false;
-  const response = payload.response;
-  if (!response || response.success === false) {
-    current.error = (response && response.error) || "读取失败";
-  } else {
-    current.info = response.data || null;
-    current.error = current.info ? "" : "文件内容为空";
-  }
-  renderFilePreview();
-  return true;
+function openMessageFile(element) {
+  let path = element.dataset.filePath.replace(/(?:#L\d+(?:-L\d+)?|:\d+(?::\d+)?)$/i, "");
+  if (/^file:\/\//i.test(path)) path = path.slice(7).replace(/^\/([a-z]:\/)/i, "$1");
+  if (/^[a-z][\w+.-]*:/i.test(path) && !/^[a-z]:[\\/]/i.test(path)) return;
+  try { path = decodeURIComponent(path); } catch { /* Literal percent in filename. */ }
+  openFilePreview(path);
 }
+
+let dragStart = null;
+elements.filePreview.addEventListener("pointerdown", event => {
+  if (!event.target.closest(".file-preview-head") || event.target.closest("button")) return;
+  dragStart = event.clientY;
+  elements.filePreview.setPointerCapture(event.pointerId);
+});
+elements.filePreview.addEventListener("pointermove", event => {
+  if (dragStart === null) return;
+  elements.filePreview.style.translate = "0 " + Math.max(0, event.clientY - dragStart) + "px";
+});
+function finishDrag(event) {
+  if (dragStart === null) return;
+  if (event.type === "pointerup" && event.clientY - dragStart > 64) closeFilePreview();
+  elements.filePreview.style.translate = "";
+  dragStart = null;
+}
+elements.filePreview.addEventListener("pointerup", finishDrag);
+elements.filePreview.addEventListener("pointercancel", finishDrag);
+
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape") {
+    if (elements.filePreview.querySelector(".zoomed")) elements.filePreview.querySelector("img").click();
+    else if (state.filePreview) closeFilePreview();
+    else if (state.picker) closePicker();
+  } else if ((event.key === "Enter" || event.key === " ") && event.target.matches("[data-file-path]")) {
+    event.preventDefault();
+    openMessageFile(event.target);
+  }
+});
 
 function renderWorkspace() {
   if (state.view !== "session") return;
+  renderSessionHeader();
+  renderMessages();
+  renderInteraction();
+}
+
+function renderSessionHeader() {
   const entry = currentSession();
   const bundle = entry ? entry.bundle : null;
   const meta = indexEntry(state.current);
   elements.workspace.hidden = false;
-  for (const control of elements.form.elements) control.disabled = !entry;
+  renderComposer(entry);
   const session = (bundle && bundle.state) || {};
   elements.project.textContent = (meta && meta.project) || projectName(bundle && bundle.cwd) || "PI Desktop";
   elements.title.textContent = session.sessionName || (meta && meta.title) || "会话";
   elements.title.dataset.state = meta ? meta.state : "idle";
   // 流式光标只在会话真的在跑时出现，跟着索引里的状态走。
-  if (meta && meta.state === "running") elements.workspace.classList.add("running");
-  else elements.workspace.classList.remove("running");
-  renderMessages();
-  renderInteraction();
+  elements.workspace.classList.toggle("running", !!entry?.running);
+}
+
+function renderComposer(entry = currentSession()) {
+  const online = state.desktopOnline && entry?.loaded;
+  const running = !!entry?.running;
+  const canSteer = entry?.bundle?.state?.backend !== "antigravity-acp";
+  const hasText = !!elements.prompt.value.trim();
+  elements.abort.hidden = !running;
+  elements.abort.disabled = !online;
+  elements.submit.hidden = running && (!canSteer || !hasText);
+  elements.submit.disabled = !online || !!entry?.interaction || !hasText || (running && !canSteer);
+  elements.submit.setAttribute("aria-label", running ? "补充指令" : "发送");
+  elements.prompt.placeholder = !online ? "等待电脑连接…" : entry.interaction ? "请先处理待确认请求"
+    : running ? (canSteer ? "补充指令" : "等待本轮完成") : "发送消息";
 }
 
 // --- 发送与启动 -----------------------------------------------------------
@@ -2270,9 +2936,31 @@ async function renderCachedList() {
 if (elements.pickerScrim) elements.pickerScrim.addEventListener("click", () => closePicker());
 if (elements.filePreviewScrim) elements.filePreviewScrim.addEventListener("click", () => closeFilePreview());
 if (elements.projectFilter) elements.projectFilter.addEventListener("click", () => openProjectFilter());
+bindSearch(elements.search, query => {
+  state.query = query;
+  state.pageLimits.clear();
+  elements.listBody.scrollTop = 0;
+  renderList();
+}, () => elements.listBody.querySelector(".session-row")?.click());
 if (elements.sessionPicker) elements.sessionPicker.addEventListener("click", () => openSessionPicker());
 if (elements.newSession) elements.newSession.addEventListener("click", () => requestNewSession());
 if (elements.themeToggle) elements.themeToggle.addEventListener("click", () => cycleTheme());
+elements.sessionBack.addEventListener("click", () => elements.back.click());
+elements.sessionCreate.addEventListener("click", requestNewSession);
+elements.sessionMenu.addEventListener("click", () => openPicker({
+  title: elements.host.textContent + " · " + elements.state.textContent,
+  options: [
+    { value: "refresh", label: "重新同步会话" },
+    { value: "power", label: "电脑电源", note: screenState?.enabled ? "熄屏在线已开启" : "熄屏在线" },
+    { value: "theme", label: "切换主题", note: THEME_LABEL[RemoteStore.settings().theme] },
+  ],
+  onPick: value => {
+    if (value === "power") return openPower();
+    if (value === "theme") return cycleTheme();
+    showNotice("正在同步会话…");
+    subscribeSession(state.current);
+  },
+}));
 
 elements.back.addEventListener("click", () => {
   tap(6);
@@ -2282,18 +2970,15 @@ elements.back.addEventListener("click", () => {
     history.back();
     return;
   }
-  if (state.current) unsubscribeSession(state.current);
-  state.current = "";
   showList();
 });
 
 // 安卓返回键与手势返回：先退回清单，而不是直接离开页面。
-window.addEventListener("popstate", () => {
+window.addEventListener("popstate", event => {
   closePicker();
-  closeFilePreview();
+  closeFilePreview(false);
+  if (event.state?.session === state.current) return;
   if (state.view !== "session") return;
-  if (state.current) unsubscribeSession(state.current);
-  state.current = "";
   showList();
 });
 
@@ -2306,7 +2991,7 @@ function growComposer() {
 
 function submitPrompt() {
   const message = elements.prompt.value.trim();
-  if (!message) return;
+  if (!message || elements.submit.disabled) return;
   const echo = {
     role: "user",
     content: [{ type: "text", text: message }],
@@ -2316,7 +3001,7 @@ function submitPrompt() {
   elements.prompt.value = "";
   growComposer();
   tap(10);
-  sendSessionCommand({ type: "prompt", message }, { echo });
+  sendSessionCommand({ type: currentSession().running ? "steer" : "prompt", message }, { echo });
 }
 
 elements.form.addEventListener("submit", (event) => {
@@ -2324,31 +3009,35 @@ elements.form.addEventListener("submit", (event) => {
   submitPrompt();
 });
 
-elements.prompt.addEventListener("input", growComposer);
+elements.prompt.addEventListener("input", () => { growComposer(); renderComposer(); });
 
 // 手机软键盘的回车即发送；需要换行用 Shift+Enter（外接键盘）。
 elements.prompt.addEventListener("keydown", (event) => {
-  if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+  if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
   event.preventDefault();
   submitPrompt();
 });
 
 // Markdown 渲染出的代码块自带复制按钮，这里补上手机端的实际复制动作。
 elements.conversation.addEventListener("click", async (event) => {
-  const button = event.target && event.target.closest ? event.target.closest("[data-copy]") : null;
+  const ref = event.target.closest("[data-file-path]");
+  if (ref) return openMessageFile(ref);
+  const button = event.target.closest("[data-copy]");
   if (!button) return;
-  const block = button.closest("pre");
-  const code = block && block.querySelector("code");
-  if (!code) return;
+  const label = button.querySelector(".code-copy-label");
+  const code = button.closest("pre").querySelector("code");
   try {
-    await navigator.clipboard.writeText(code.textContent || "");
-    button.textContent = "已复制";
+    await navigator.clipboard.writeText(code.textContent);
+    label.textContent = "已复制";
     tap(6);
-    setTimeout(() => { button.textContent = "复制"; }, 1400);
   } catch {
-    button.textContent = "复制失败";
-    setTimeout(() => { button.textContent = "复制"; }, 1400);
+    label.textContent = "复制失败";
   }
+  button.setAttribute("aria-label", label.textContent);
+  setTimeout(() => {
+    label.textContent = "复制";
+    button.setAttribute("aria-label", "复制内容");
+  }, 1400);
 });
 
 elements.abort.addEventListener("click", () => {
@@ -2392,12 +3081,6 @@ elements.listBody.addEventListener("touchmove", (event) => {
   requestIndex();
 }, { passive: true });
 
-elements.refresh.addEventListener("click", async () => {
-  if (!state.current) return;
-  showNotice("正在同步会话…");
-  await subscribeSession(state.current);
-});
-
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible") return;
   // 回到前台立刻重连并补齐，不等退避计时器。
@@ -2425,16 +3108,17 @@ async function boot() {
   prefetchRenderers();
   state.device = RemoteStore.device();
   const fresh = pairingFromHash();
-  if (fresh) rememberPairing(fresh);
+  if (fresh) {
+    const saved = recallPairing();
+    if (!saved || saved.sessionId !== fresh.sessionId || saved.secret !== fresh.secret) await forgetPairing();
+    rememberPairing(fresh);
+  }
   state.pairing = fresh || recallPairing();
+  if (state.pairing?.hostName) elements.host.textContent = state.pairing.hostName;
   if (!state.pairing) {
-    const cached = await renderCachedList();
-    elements.pairRequired.hidden = cached;
-    elements.list.hidden = !cached;
-    if (cached) {
-      setConnection("未配对", "waiting");
-      showNotice("");
-    }
+    elements.pairRequired.hidden = false;
+    elements.list.hidden = true;
+    setConnection("未配对", "waiting");
     return;
   }
   state.view = "list";

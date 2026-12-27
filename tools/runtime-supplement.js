@@ -20,7 +20,7 @@ function runtimeSupplement(appRoot) {
   if (fs.statSync(archive).size !== size || crypto.createHash("sha256").update(fs.readFileSync(archive)).digest("hex") !== sha256) {
     throw new Error("运行时兼容归档校验失败");
   }
-  return { archive, sha256 };
+  return { archive, sha256, nodeDirectories: bundle.supplement.nodeDirectories };
 }
 
 function applyRuntimeSupplement(appRoot, name, destination) {

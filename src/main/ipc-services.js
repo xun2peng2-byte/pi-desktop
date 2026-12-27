@@ -80,6 +80,7 @@ function registerRuntime(deps) {
     sendToRenderer: deps.sendToRenderer,
     channelManager: deps.channelManager,
     chatGPTAccount: deps.chatGPTAccount,
+    codexKernel: deps.codexKernel,
     antigravityAcp: deps.antigravityAcp,
     piServices: deps.piServices,
   });

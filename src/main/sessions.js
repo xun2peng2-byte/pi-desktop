@@ -10,7 +10,7 @@ const path = require("path");
 const readline = require("readline");
 const ChatReference = require("../renderer/chat-reference");
 const DatabaseReference = require("../renderer/database-reference");
-const { findSessionFiles, mapConcurrent } = require("./session-files");
+const { findSessionFiles, isListedSessionFile, mapConcurrent } = require("./session-files");
 const { scanLines } = require("./session-history");
 
 const META_CACHE_VERSION = 2;
@@ -72,6 +72,11 @@ function sessionTitleFromMessage(message) {
   return labels.length ? labels.map((label) => `@${label}`).join(" ").slice(0, 120) : "";
 }
 
+function sessionBackend(header) {
+  if (header?.codex?.threadId) return "codex";
+  return header?.acp?.backend === "antigravity-acp" ? "antigravity-acp" : "pi";
+}
+
 function applySessionMetaLine(line, complete, metaRef) {
   if (!line.length) return;
   let entry;
@@ -79,7 +84,8 @@ function applySessionMetaLine(line, complete, metaRef) {
   catch (error) { if (!complete) return; throw error; }
   if (!metaRef.value && entry.type === "session") {
     metaRef.value = { id: entry.id || null, cwd: entry.cwd || null, timestamp: entry.timestamp || null,
-      backend: entry.acp && typeof entry.acp.backend === "string" ? entry.acp.backend : "pi",
+      backend: sessionBackend(entry),
+      ...(entry.codex?.threadId ? { codexThreadId: entry.codex.threadId } : {}),
       name: null, firstTitle: null, hasMessages: false };
   }
   const meta = metaRef.value;
@@ -249,11 +255,18 @@ async function sessionListEntry(file) {
     cwd: sessionPathMapper(meta.cwd),
     timestamp: meta.timestamp,
     backend: meta.backend || "pi",
+    ...(meta.codexThreadId ? { codexThreadId: meta.codexThreadId } : {}),
     name: meta.name,
     title: meta.title,
     mtime: stat.mtimeMs,
     size: stat.size,
   };
+}
+
+async function listedSession(file) {
+  if (!await isListedSessionFile(getSessionsRoot(), file)) return null;
+  await loadMetadataCache();
+  return sessionListEntry(file);
 }
 
 /** Returns sessions sorted by recency (mtime desc). */
@@ -314,7 +327,7 @@ async function readSessionHeader(file) {
   }
   try {
     const header = JSON.parse(first.split("\n")[0]);
-    const backend = header && header.acp && typeof header.acp.backend === "string" ? header.acp.backend : "pi";
+    const backend = sessionBackend(header);
     const acpSessionId = header && header.acp && typeof header.acp.sessionId === "string" ? header.acp.sessionId : null;
     return {
       cwd: header && header.cwd ? sessionPathMapper(header.cwd) : null,
@@ -489,6 +502,7 @@ module.exports = {
   sessionStorageEnvironment,
   configureSessionMetadataCache,
   listSessions,
+  listedSession,
   searchSessionContents,
   sessionToMarkdown,
   readSessionHeader,

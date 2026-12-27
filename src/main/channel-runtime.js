@@ -2,6 +2,7 @@
 
 const { errorText } = require("./error-text");
 const { extractSourcesFromTool } = require("./chat-sources");
+const { providerBackend, normalizeKernelMode } = require("./chat-kernels");
 
 const PROMPT_START_GRACE_MS = 10000;
 const ABORT_SETTLE_TIMEOUT_MS = 1800;
@@ -72,6 +73,8 @@ function createChannelRuntime(ctx) {
   const {
     pool,
     state,
+    kernels,
+    readSessionHeader,
     usageStore,
     isChannelBusy,
     isChannelIdle,
@@ -94,7 +97,6 @@ function createChannelRuntime(ctx) {
     clearPendingUi,
     getReapPool,
     getEnsureSpare,
-    getEnsurePersistentSpare = null,
     getReleaseSpareIfRedundant,
     getChannelBundle,
     getSpawnChannel,
@@ -238,6 +240,7 @@ function createChannelRuntime(ctx) {
     const isAbort = !!(wireCommand && wireCommand.type === "abort");
     const isRecoveryPrompt = isPrompt && recoveryPrompt(wireCommand.message);
     const isUserMessage = (isPrompt || isSteer) && !isSystemRecoveryMessage(wireCommand.message);
+    if ((isPrompt || isSteer) && channel.selectionError) return { type: "response", success: false, error: channel.selectionError };
     if (state.maintenanceActive) return { type: "response", success: false, error: "Pi 正在更新，请稍后重试" };
 
     // 用户主动停止：立即冻结服务端运行态、阻止自动续跑/重启复活，并建立落盘等待栅栏。
@@ -290,19 +293,25 @@ function createChannelRuntime(ctx) {
     if (wireCommand?.type === "compact" && (wasStreaming || channel.promptPending || channel.runPhase === "compacting")) {
       return { type: "response", success: false, error: "请等当前会话运行结束后再压缩" };
     }
-    if (wireCommand && wireCommand.type === "set_model" && typeof wireCommand.provider === "string" && wireCommand.provider) {
-      const desiredBackend = wireCommand.provider === "antigravity-acp" ? "antigravity-acp" : "pi";
-      const currentBackend = channel.backend || "pi";
-      const switchBackend = typeof getSwitchChannelBackend === "function" ? getSwitchChannelBackend() : null;
-      if (desiredBackend !== currentBackend && typeof switchBackend === "function") {
-        return switchBackend(channel, {
-          backend: desiredBackend,
-          provider: wireCommand.provider,
-          modelId: wireCommand.modelId,
-        });
-      }
-    }
+    let selection, mode;
     try {
+      if (wireCommand?.type === "set_model" && wireCommand.provider) {
+        selection = { provider: wireCommand.provider, modelId: wireCommand.modelId };
+        mode = normalizeKernelMode(wireCommand.kernelMode ?? kernels?.mode());
+        if (isChannelBusy(channel) || channel.pendingUi?.size) throw new Error("请等本轮完成后再切换模型或内核。");
+        const seq = state.navigationSeq;
+        await kernels?.prepare(selection, mode);
+        if (seq !== state.navigationSeq || channel.dead || (targetFile && targetFile !== channel.sessionFile)) {
+          return { type: "response", success: false, stale: true, error: "会话已切换" };
+        }
+        const resolved = kernels?.resolve(selection, mode) || selection;
+        const desiredBackend = providerBackend(resolved.provider);
+        if (mode !== "auto" && desiredBackend !== mode) throw new Error("此模型与固定内核不兼容，请先切回自动。");
+        if (desiredBackend !== (channel.backend || "pi") && getSwitchChannelBackend) {
+          return await getSwitchChannelBackend()(channel, { backend: desiredBackend, ...resolved, selection, mode });
+        }
+        wireCommand = { type: "set_model", ...resolved };
+      }
       if (["prompt", "steer", "bash"].includes(wireCommand && wireCommand.type)) {
         channel.freshEmpty = false;
         channel.initialStateResponse = null;
@@ -361,18 +370,20 @@ function createChannelRuntime(ctx) {
         }
       }
       if (response && response.success && wireCommand && wireCommand.type === "set_model") {
+        channel.selectionError = null;
         const applied = response.data || { provider: wireCommand.provider, id: wireCommand.modelId };
         // 用户主动切换模型 → 记入磁盘，空会话频道重启后据此恢复
         if (applied && applied.provider && applied.id) {
-          rememberLastSelectedModel(applied.provider, applied.id);
-          if (typeof getEnsurePersistentSpare === "function") getEnsurePersistentSpare()();
+          rememberLastSelectedModel(selection?.provider || applied.provider, selection?.modelId || applied.id, mode);
+          if (kernels) response.kernels = kernels.describe();
         }
         rememberChannelSettings(channel, { model: applied });
       } else if (response && response.success && wireCommand && wireCommand.type === "set_thinking_level") {
+        const level = response.data?.level || wireCommand.level;
         if (typeof rememberLastSelectedThinkingLevel === "function") {
-          try { rememberLastSelectedThinkingLevel(wireCommand.level); } catch { /* 持久化失败不阻断 */ }
+          try { rememberLastSelectedThinkingLevel(level); } catch { /* 持久化失败不阻断 */ }
         }
-        rememberChannelSettings(channel, { thinkingLevel: wireCommand.level });
+        rememberChannelSettings(channel, { thinkingLevel: level });
       }
       if (response && response.success && wireCommand && wireCommand.type === "extension_ui_response") {
         clearPendingUi(channel, wireCommand.id);
@@ -556,10 +567,13 @@ function createChannelRuntime(ctx) {
 
   function forwardChannelEvent(channel, msg) {
     if (!channel || channel.dead) return;
+    if (msg?.type === "extension_ui_resolved") channel.pendingUi.delete(msg.id);
     if (msg?.type === "extension_ui_request" && msg.method === "setStatus" && handleExtensionStatusMessage(channel, msg)) {
       return;
     }
     if (msg && msg.type === "agent_start") {
+      channel.freshEmpty = false;
+      channel.initialStateResponse = null;
       channel.activeRunId = channel.pendingRunId || nextRunId();
       channel.pendingRunId = null;
       channel.activeClientMessageId = channel.pendingClientMessageId || null;
@@ -588,7 +602,7 @@ function createChannelRuntime(ctx) {
     observeUsageEvent(channel, msg);
     let phaseChanged = isAbortedRunEvent ? false : updatePhaseForEvent(channel, msg);
     if (msg && msg.type === "agent_end") {
-      if (isAbortedRunEvent) {
+      if (isAbortedRunEvent || channel.backend === "codex") {
         channel.pendingContinue = null;
       } else {
         phaseChanged = setChannelPhase(channel, msg.willRetry ? "retrying" : "finishing") || phaseChanged;
@@ -643,7 +657,10 @@ function createChannelRuntime(ctx) {
     }
     if (isAbortedRunEvent) {
       // 用户主动停止后，迟到的增量/工具/结束事件不再改写前端已冻结的回答。
-      if (msg && msg.type === "agent_settled") pushPoolStatus();
+      if (msg && msg.type === "agent_settled") {
+        pushPoolStatus();
+        forwardRemoteEvent(channel, { type: "agent_settled", aborted: true });
+      }
       return;
     }
     if (channel.pendingUi.size && phaseChanged) setChannelPhase(channel, "waiting");
@@ -690,8 +707,11 @@ function createChannelRuntime(ctx) {
   async function resumeInterruptedSession(record) {
     let channel = null;
     try {
-      channel = await getSpawnChannel()(record.cwd);
-      const switched = await getSwitchChannelSession()(
+      const backend = (await readSessionHeader?.(record.file))?.backend || "pi";
+      channel = await getSpawnChannel()(record.cwd, { backend, ...(backend !== "pi" ? { resumeSessionFile: record.file } : {}) });
+      const switched = channel.sessionFile === record.file
+        ? { response: { success: true }, syncedSettings: { ok: true } }
+        : await getSwitchChannelSession()(
         channel,
         record.file,
         { type: "switch_session", sessionPath: record.file },

@@ -155,6 +155,12 @@ function createChatGPTAccountService({ getAgentDir, openExternal }) {
   let pending;
   return {
     status: () => store().status(),
+    // Main process only. Codex authenticates itself and never receives Pi's tokens.
+    subscription() {
+      const account = store().current();
+      return account ? { email: account.email, models: account.models || [], fast: !!account.fast, id: account.id } : null;
+    },
+    cachedModels: () => (store().current()?.models || []).map(row => toModel(row)),
     refreshModels: () => store().refreshModels(AbortSignal.timeout(15000)),
     async login(id) {
       if (pending) throw new Error("已有 ChatGPT 登录正在进行。");

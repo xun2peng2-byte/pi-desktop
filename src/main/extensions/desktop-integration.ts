@@ -23,11 +23,12 @@ export default function desktopIntegration(pi: ExtensionAPI) {
   const types: Record<string, number> = {};
   let responseId: string | undefined;
   const report = (_event: any, ctx: any) => {
-    const branch = ctx.sessionManager.getBranch();
-    const latest = [...branch].reverse().find((entry: any) => entry.type === "message" && entry.message.role === "assistant" && !["error", "aborted"].includes(entry.message.stopReason));
+    const virtual = ctx.model?.api === "pi-virtual";
+    const latest = virtual && ctx.sessionManager.getBranch().findLast((entry: any) =>
+      entry.type === "message" && entry.message.role === "assistant" && !["error", "aborted"].includes(entry.message.stopReason));
     ctx.ui.setStatus(STATUS, JSON.stringify({ leafId: ctx.sessionManager.getLeafId(),
-      routedModel: ctx.model?.api === "pi-virtual" && latest ? { provider: latest.message.provider, id: latest.message.model, thinkingLevel: latest.message.thinkingLevel } : null,
-      virtual: ctx.model?.api === "pi-virtual", toolCount: pi.getActiveTools().length }));
+      routedModel: latest ? { provider: latest.message.provider, id: latest.message.model, thinkingLevel: latest.message.thinkingLevel } : null,
+      virtual, toolCount: pi.getActiveTools().length }));
   };
   pi.on("session_start", report);
   pi.on("model_select", report);

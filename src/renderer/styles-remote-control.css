@@ -1,5 +1,64 @@
 .remote-control-modal {
   width: min(620px, 92vw);
+  max-height: min(760px, 90vh);
+  overflow-y: auto;
+}
+
+.remote-tabs { display: flex; width: 100%; margin-block: 12px 18px; }
+.remote-tabs button { padding-inline: 4px; }
+.remote-advanced { padding: 14px 0; border-bottom: 1px solid var(--border); }
+.remote-advanced summary { cursor: pointer; color: var(--text-dim); font-size: var(--fs-md); }
+.remote-advanced[open] summary { margin-bottom: 12px; }
+.remote-advanced .btn-save { margin-top: 10px; }
+.remote-control-modal .remote-native-state {
+  margin: 0 0 6px;
+  padding: 10px 13px;
+  background: var(--bg-panel);
+  border-radius: var(--r-md);
+}
+.remote-native-state strong { max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote-native-state span { color: var(--text-faint); font-size: var(--fs-sm); }
+.remote-native-state button { margin-left: auto; }
+.remote-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 22px;
+  padding-block: 15px;
+  border-bottom: 1px solid var(--border);
+}
+.remote-option:last-child { border-bottom: 0; }
+.remote-option > div { overflow-wrap: anywhere; }
+.remote-option strong { font-size: var(--fs-md); font-weight: 550; }
+.remote-option p, .remote-web-description, .remote-confirm p, .remote-native-pair span {
+  margin: 4px 0 0;
+  color: var(--text-dim);
+  font-size: var(--fs-sm);
+  line-height: 1.55;
+}
+.remote-option > button, .remote-confirm button, .remote-native-pair button { flex: none; }
+.remote-confirm, .remote-native-pair {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 12px;
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-panel));
+}
+.remote-confirm p, .remote-native-pair span { margin: 0 auto 0 0; }
+.remote-native-pair { flex-wrap: wrap; }
+.remote-pair-code { font: 600 23px var(--mono); letter-spacing: .08em; user-select: text; }
+.remote-devices { border-bottom: 1px solid var(--border); }
+.remote-thread-list { max-height: 235px; overflow: auto; padding: 10px; border-radius: var(--r-md); background: var(--bg-panel); }
+.remote-thread-label { display: block; padding: 0 6px 6px; font-size: var(--fs-sm); color: var(--text-dim); }
+.remote-thread { display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 12px; padding: 9px 7px; border: 0; background: transparent; font: inherit; font-size: var(--fs-md); color: var(--text); border-radius: var(--r-sm); text-align: left; cursor: pointer; }
+.remote-thread:hover, .remote-thread:focus-visible { background: var(--bg-hover); }
+.remote-thread span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.remote-thread time { flex: none; font-size: var(--fs-xs); color: var(--text-faint); }
+@media (max-width: 530px) {
+  .remote-option { gap: 10px; }
+  .remote-native-state, .remote-confirm { flex-wrap: wrap; }
+  .remote-confirm p { width: 100%; }
 }
 
 .remote-control-modal > .remote-control-status-row {

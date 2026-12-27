@@ -151,6 +151,31 @@ button { font: inherit; color: inherit; }
   color: var(--text);
 }
 
+.android-download {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 16px;
+  padding: 16px;
+  color: var(--text);
+  background: var(--surface-subtle);
+  border-radius: 14px;
+}
+.android-download:hover { background: var(--accent-soft); }
+.android-download strong { font-size: 15px; font-weight: 600; }
+.android-download small { display: block; color: var(--text-dim); line-height: 1.65; font-size: 13px; }
+.android-download b { margin-left: auto; color: var(--accent); white-space: nowrap; font-weight: 600; font-size: 14px; }
+@media (max-width: 530px) {
+  .brand .version-pill, .nav a[href="#download"] { display: none; }
+  .topbar-inner { gap: 6px; }
+  .nav a { padding-inline: 5px; white-space: nowrap; }
+  .android-download { gap: 10px; padding: 14px 10px; }
+  .android-download small { display: none; }
+  .android-download strong { font-size: 13px; }
+  .android-download img { width: 25px; height: 25px; }
+  .android-download b { font-size: 12px; }
+}
+
 /* Main */
 main {
   flex: 1 0 auto;

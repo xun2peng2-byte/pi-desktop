@@ -12,7 +12,10 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
-const { spawnSync } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
+const { once } = require("node:events");
+const { pipeline } = require("node:stream/promises");
+const zlib = require("node:zlib");
 const { download } = require("./node-runtime");
 
 const ROOT = path.join(__dirname, "..");
@@ -81,6 +84,54 @@ function pathEntries() {
 
 function sha256(file) {
   return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+}
+
+// PortableGit 的 bin、libexec 和 Perl 目录含相同的程序及 DLL。大文件只存
+// 一份，首次展开时恢复全部文件名，不触碰开发目录或已安装的 Git。
+async function archiveBash(source, archive) {
+  const directories = [];
+  const files = [];
+  function collect(prefix) {
+    for (const entry of fs.readdirSync(path.join(source, prefix), { withFileTypes: true })) {
+      const file = prefix + entry.name;
+      if (entry.isDirectory()) {
+        directories.push(file);
+        collect(file + "/");
+      } else {
+        files.push({ file, size: fs.statSync(path.join(source, file)).size });
+      }
+    }
+  }
+  collect("");
+  files.sort((a, b) => b.size - a.size);
+  const links = [];
+  const byHash = new Map();
+  const unique = files.filter(({ file, size }, index) => {
+    if (size < 65536 || (files[index - 1]?.size !== size && files[index + 1]?.size !== size)) return true;
+    const key = sha256(path.join(source, file));
+    const original = byHash.get(key);
+    if (original) {
+      links.push([original, file]);
+      return false;
+    }
+    byHash.set(key, file);
+    return true;
+  });
+  const tar = spawn(path.join(process.env.SystemRoot, "System32", "tar.exe"),
+    ["-cf", "-", "-C", source, "--no-recursion", "-T", "-"],
+    { windowsHide: true, stdio: ["pipe", "pipe", "inherit"] });
+  const compressor = zlib.createZstdCompress({ chunkSize: 256 * 1024, params: {
+    [zlib.constants.ZSTD_c_compressionLevel]: 9,
+    [zlib.constants.ZSTD_c_windowLog]: 23,
+  } });
+  const hash = crypto.createHash("sha256");
+  compressor.on("data", chunk => hash.update(chunk));
+  const done = once(tar, "close");
+  const manifest = [...directories, ...unique.map(entry => entry.file), ""].join("\n");
+  const [[code]] = await Promise.all([done, pipeline([manifest], tar.stdin),
+    pipeline(tar.stdout, compressor, fs.createWriteStream(archive))]);
+  if (code !== 0) throw new Error(`Git Bash 归档失败（退出码 ${code}）`);
+  return { sha256: hash.digest("hex"), files: files.length, version: GIT_VERSION, links };
 }
 
 function isReady() {
@@ -174,6 +225,7 @@ async function ensureBashRuntime() {
 
 module.exports = {
   GIT_VERSION,
+  archiveBash,
   ensureBashRuntime,
   bashPath,
   gitPath,

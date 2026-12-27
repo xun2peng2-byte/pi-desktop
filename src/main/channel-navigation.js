@@ -32,6 +32,8 @@ function createChannelNavigation(ctx) {
     rememberCwd,
     rememberLastSelectedModel,
     getPreferredBackend,
+    preparePreferredKernel,
+    selectionError,
     smokeLog,
     now,
     activeChannel,
@@ -74,9 +76,9 @@ function createChannelNavigation(ctx) {
       || (candidate.backend || "pi") === preferredBackend;
     const lastFile = lastByProject.get(cwd);
     let channel = lastFile ? pool.get(lastFile) : null;
-    if (channel && (channel.dead || channel.proxyStale || !matchesBackend(channel))) channel = null;
+    if (channel && (channel.dead || channel.remoteOnly || channel.proxyStale || !matchesBackend(channel))) channel = null;
     for (const candidate of pool.values()) {
-      if (candidate.cwd !== cwd || candidate.dead || candidate.proxyStale || !matchesBackend(candidate)) continue;
+      if (candidate.cwd !== cwd || candidate.dead || candidate.remoteOnly || candidate.proxyStale || !matchesBackend(candidate)) continue;
       if (channel && !channel.spare && candidate.spare) continue;
       if (channel && channel.spare && !candidate.spare) {
         channel = candidate;
@@ -101,7 +103,7 @@ function createChannelNavigation(ctx) {
   function findIdleProjectChannel(cwd, backend = null) {
     let channel = null;
     for (const candidate of pool.values()) {
-      if (candidate.cwd !== cwd || candidate.dead || candidate.proxyStale || !candidate.client.running || !isChannelIdle(candidate)) continue;
+      if (candidate.cwd !== cwd || candidate.dead || candidate.remoteOnly || candidate.proxyStale || !candidate.client.running || !isChannelIdle(candidate)) continue;
       if (backend && (candidate.backend || "pi") !== backend) continue;
       if (!channel || candidate.lastActive > channel.lastActive) channel = candidate;
     }
@@ -109,7 +111,8 @@ function createChannelNavigation(ctx) {
   }
 
   /** 同一项目的 hover 预备与正式切换共享冷启动，避免重复起两个大进程。 */
-  function getOrStartProjectChannel(cwd, { prewarm = false } = {}) {
+  async function getOrStartProjectChannel(cwd, { prewarm = false } = {}) {
+    await preparePreferredKernel?.();
     const preferredBackend = typeof getPreferredBackend === "function" ? getPreferredBackend() : "pi";
     const existing = findProjectChannel(cwd, preferredBackend);
     if (existing) return Promise.resolve(existing);
@@ -157,6 +160,7 @@ function createChannelNavigation(ctx) {
       }
       if (!response.success || (response.data && response.data.cancelled)) return { response, syncedSettings: null };
       channel.freshEmpty = false;
+      channel.selectionError = null;
       channel.initialStateResponse = null;
       const syncedSettings = await syncSessionSettings(channel, {
         clearOnFailure: true,
@@ -206,6 +210,7 @@ function createChannelNavigation(ctx) {
       );
     }
     const restored = await restoreChannelSettings(channel, previousSettings, { requestSeq, sessionFile: channel.sessionFile });
+    channel.selectionError = selectionError?.(channel.settings?.model);
     if (!restored || !restored.changed) {
       return synced;
     }
@@ -255,12 +260,13 @@ function createChannelNavigation(ctx) {
       && candidate.cwd === targetCwd
       && (candidate.backend || "pi") === targetBackend
       && candidate.sessionFile !== state.activeKey
+      && !candidate.remoteOnly && !candidate.spare
       && !candidate.dead
       && candidate.client.running
       && isChannelIdle(candidate));
     const channel = reusable || await spawnChannel(targetCwd, {
       backend: targetBackend,
-      ...(targetBackend === "antigravity-acp" ? { resumeSessionFile: sessionFile } : {}),
+      ...(targetBackend !== "pi" ? { resumeSessionFile: sessionFile } : {}),
     });
     if (!channel) throw new Error("远程会话无法启动频道（已达并发上限）");
     channel.spare = false;
@@ -303,6 +309,7 @@ function createChannelNavigation(ctx) {
   async function branchPage(file, cursor = 0) {
     const channel = pool.get(file);
     if (!channel) throw new Error("会话未连接，无法浏览分支");
+    if (channel.backend && channel.backend !== "pi") throw new Error("当前内核不支持 Pi 分支浏览。");
     if (!Number.isSafeInteger(cursor) || cursor < 0) throw new Error("分支分页游标无效");
     return runChannelOperation(channel, async () => {
       assertChannelSession(channel, file);
@@ -316,6 +323,7 @@ function createChannelNavigation(ctx) {
   async function navigateBranch(file, entryId) {
     const channel = pool.get(file);
     if (!channel || !isChannelIdle(channel)) throw new Error("请先结束当前会话的任务");
+    if (channel.backend && channel.backend !== "pi") throw new Error("当前内核不支持 Pi 分支切换。");
     if (typeof entryId !== "string" || !/^[A-Za-z0-9_-]+$/.test(entryId)) throw new Error("分支 ID 无效");
     await runChannelOperation(channel, async () => {
       assertChannelSession(channel, file);
@@ -362,6 +370,7 @@ function createChannelNavigation(ctx) {
     if (forkFrom) {
       const source = activeChannel();
       if (!source || source.sessionFile !== forkFrom) throw new Error("当前会话已切换，无法延续到其他项目");
+      if (source.backend && source.backend !== "pi") throw new Error("官方内核的对话由原项目托管，请在目标项目新建会话。");
       if (isChannelBusy(source)) throw new Error("当前会话正在运行，请等待完成后切换项目");
       if (!forkFrom.endsWith(".jsonl") || !fs.existsSync(forkFrom)) {
         throw new Error("当前会话尚未保存，无法延续到其他项目");
@@ -426,13 +435,13 @@ function createChannelNavigation(ctx) {
       smokeLog(`in-place switch_session failed: ${res.error || "unknown"}`);
     }
 
-    if (targetBackend === "antigravity-acp") {
+    if (targetBackend !== "pi") {
       const channel = await spawnChannel(targetCwd, { backend: targetBackend, resumeSessionFile: file });
       assertCurrentNavigation(requestSeq, "会话切换请求已过期");
       return activateSessionChannel(channel, requestSeq, "会话切换请求已过期");
     }
 
-    const channel = (await takeSpare(targetCwd)) || (await spawnChannel(targetCwd, { backend: targetBackend }));
+    const channel = (await takeSpare(targetCwd, targetBackend)) || (await spawnChannel(targetCwd, { backend: targetBackend }));
     assertCurrentNavigation(requestSeq, "会话切换请求已过期");
     const switched = await switchChannelSession(channel, file, switchSessionCommand(file), requestSeq);
     const res = switched.response;
@@ -469,6 +478,7 @@ function createChannelNavigation(ctx) {
       : active && active.settings
         ? cloneSessionSettings(active.settings)
         : null;
+    await preparePreferredKernel?.();
     assertCurrentNavigation(requestSeq, "新建会话请求已过期");
     const preferredBackend = typeof getPreferredBackend === "function" ? getPreferredBackend() : null;
     const targetBackend = preferredBackend
@@ -479,7 +489,6 @@ function createChannelNavigation(ctx) {
       : findIdleProjectChannel(targetCwd, targetBackend);
     if (channel) {
       channel.spare = false;
-      channel.persistent = false;
       // 未被使用过的预热/备用空频道本身就是全新的空会话：直接复用并按需对齐设置，省去 new_session 往返。
       if (channel !== active && channel.freshEmpty && isEmptyIdleChannel(channel)) {
         let syncedSettings;
@@ -518,7 +527,6 @@ function createChannelNavigation(ctx) {
     }
     assertCurrentNavigation(requestSeq, "新建会话请求已过期");
     fresh.spare = false;
-    fresh.persistent = false;
     if (!fresh.freshEmpty && !isEmptyIdleChannel(fresh)) {
       const prepared = await prepareReusedNewSession(fresh, previousSettings, requestSeq);
       if (!prepared.response.success) throw new Error(prepared.response.error || "new_session 失败");

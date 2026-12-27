@@ -44,13 +44,16 @@ function findBrowserExecutable(env = process.env, existsSync = fs.existsSync) {
 }
 
 class BrowserManager {
-  constructor({ playwright, env = process.env, fsImpl = fs } = {}) {
+  constructor({ playwright, env = process.env, fsImpl = fs, headless = () => false } = {}) {
     // playwright-core 同步加载约 100ms，且只有真正用浏览器工具时才需要，推迟到首次启动浏览器。
     this.playwright = playwright || null;
     this.env = env;
     this.fs = fsImpl;
-    this.browser = null;
-    this.launchingBrowser = null;
+    this.headless = headless;
+    // An existing debugging session must survive mode changes. New sessions
+    // use a separate process so they can run without a physical display.
+    this.browsers = new Map();
+    this.launches = new Map();
     this.sessions = new Map();
     this.localBridge = new LocalBridge({
       routes: ["/tool"],
@@ -65,39 +68,28 @@ class BrowserManager {
     return this.localBridge.environment();
   }
 
-  async ensureBrowser() {
-    if (this.browser) {
-      const alive = typeof this.browser.isConnected === "function" ? this.browser.isConnected() : true;
-      if (alive) return this.browser;
-      this.browser = null;
-      this.sessions.clear();
-    }
-    if (this.launchingBrowser) return this.launchingBrowser;
+  async ensureBrowser(headless) {
+    const current = this.browsers.get(headless);
+    if (current && current.isConnected?.() !== false) return current;
+    if (this.launches.has(headless)) return this.launches.get(headless);
     const executablePath = findBrowserExecutable(this.env, this.fs.existsSync);
     if (!executablePath) throw new Error("未找到 Chrome、Edge 或 Chromium；请安装浏览器，或设置 PI_DESKTOP_BROWSER_EXECUTABLE");
     if (!this.playwright) this.playwright = require("playwright-core");
-    const launch = this.playwright.chromium.launch({ headless: false, executablePath }).then((browser) => {
-      this.browser = browser;
-      if (typeof browser.once === "function") {
-        browser.once("disconnected", () => {
-          if (this.browser === browser) {
-            this.browser = null;
-            this.sessions.clear();
-          }
-        });
-      } else if (typeof browser.on === "function") {
-        browser.on("disconnected", () => {
-          if (this.browser === browser) {
-            this.browser = null;
-            this.sessions.clear();
-          }
-        });
-      }
+    const launch = this.playwright.chromium.launch({ headless, executablePath }).then((browser) => {
+      this.browsers.set(headless, browser);
+      const disconnected = () => {
+        if (this.browsers.get(headless) === browser) this.browsers.delete(headless);
+        for (const [id, session] of this.sessions) {
+          if (session.owner === browser) this.sessions.delete(id);
+        }
+      };
+      if (browser.once) browser.once("disconnected", disconnected);
+      else browser.on?.("disconnected", disconnected);
       return browser;
     }).finally(() => {
-      if (this.launchingBrowser === launch) this.launchingBrowser = null;
+      this.launches.delete(headless);
     });
-    this.launchingBrowser = launch;
+    this.launches.set(headless, launch);
     return launch;
   }
 
@@ -105,9 +97,11 @@ class BrowserManager {
     if (!sessionId) throw new Error("浏览器请求缺少 sessionId");
     let session = this.sessions.get(sessionId);
     if (session) return session;
-    const browser = await this.ensureBrowser();
-    const context = await browser.newContext({ acceptDownloads: true, viewport: null });
+    const headless = !!this.headless();
+    const browser = await this.ensureBrowser(headless);
+    const context = await browser.newContext({ acceptDownloads: true, viewport: headless ? { width: 1440, height: 900 } : null });
     session = new BrowserSession(context, cwd);
+    session.owner = browser;
     this.sessions.set(sessionId, session);
     return session;
   }
@@ -170,10 +164,11 @@ class BrowserManager {
 
   /** 没有会话再用浏览器时连进程一起退出，否则 Playwright 启动的 Chrome 窗口会一直留在桌面。 */
   async closeBrowserIfIdle() {
-    if (this.sessions.size || !this.browser) return;
-    const browser = this.browser;
-    this.browser = null;
-    await browser.close();
+    for (const [mode, browser] of this.browsers) {
+      if ([...this.sessions.values()].some(session => session.owner === browser)) continue;
+      this.browsers.delete(mode);
+      await browser.close();
+    }
   }
 
   startBridge() {
@@ -181,9 +176,7 @@ class BrowserManager {
   }
 
   async close() {
-    if (this.launchingBrowser) {
-      try { await this.launchingBrowser; } catch { /* ignore */ }
-    }
+    await Promise.allSettled(this.launches.values());
     for (const sessionId of [...this.sessions.keys()]) await this.closeSession(sessionId);
     await this.closeBrowserIfIdle();
     await this.localBridge.close();

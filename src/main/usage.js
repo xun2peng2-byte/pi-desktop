@@ -10,6 +10,7 @@ const readline = require("readline");
 const { findSessionFiles, mapConcurrent } = require("./session-files");
 const { parseSessionFilesNative } = require("./usage-native");
 const { AgentUsageSources, AGENTS } = require("./usage-sources");
+const { CODEX } = require("./chat-kernels");
 const { quoteUsage, requestMode, serviceMode } = require("./usage-pricing");
 const {
   ACP_TIMING_VERSION,
@@ -980,6 +981,9 @@ class UsageStore {
       const local = session.agent === "pi";
       for (const item of session.records) {
         const provider = item[COMPACT.PROVIDER];
+        // Codex writes its own rollout. Desktop mirrors preserve per-turn
+        // metrics for chat, but the dashboard already imports native usage.
+        if (local && provider === CODEX) continue;
         const model = item[COMPACT.MODEL];
         const timestamp = item[COMPACT.TIMESTAMP];
         if (local) {
@@ -1003,6 +1007,7 @@ class UsageStore {
 
     for (const map of this.live.values()) {
       for (const rawRecord of map.values()) {
+        if (rawRecord.provider === CODEX) continue;
         const record = this.withPersistedTiming(rawRecord);
         if (scannedKeys.has(record.id) || historicalFingerprints.has(recordFingerprint(record))) continue;
         track(record.provider === "antigravity-acp" ? "acp" : "pi", record.provider, record.model,

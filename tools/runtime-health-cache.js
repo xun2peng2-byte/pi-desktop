@@ -2,13 +2,33 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { createHash } = require("node:crypto");
+
+// 目录 mtime 不能反映子目录内文件的替换。只读元数据，不跟随依赖里的符号链接。
+function directoryRevision(directory) {
+  const hash = createHash("sha256");
+  function visit(dir) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const target = path.join(dir, entry.name);
+      if (entry.isDirectory()) visit(target);
+      else {
+        const stat = fs.lstatSync(target);
+        hash.update(`${target}\0${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}\n`);
+      }
+    }
+  }
+  visit(directory);
+  return hash.digest("hex");
+}
 
 function fileIdentity(file) {
   const stat = fs.statSync(file);
   return {
     path: path.resolve(file),
     size: stat.size,
-    mtimeMs: Math.trunc(stat.mtimeMs),
+    mtimeMs: stat.mtimeMs,
+    ctimeMs: stat.ctimeMs,
+    ...(stat.isDirectory() ? { revision: directoryRevision(file) } : {}),
   };
 }
 

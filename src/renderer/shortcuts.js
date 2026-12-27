@@ -10,7 +10,7 @@ const Shortcuts = (() => {
   const entries = [];
   // 与 platform.js 的显示规则一致：Ctrl+` / Ctrl+Tab / Ctrl+Space 在 macOS 上仍是 Control，不是 ⌘。
   const LITERAL_CONTROL_KEYS = new Set(["`", "tab", "space"]);
-  const CODE_BY_KEY = { "`": "Backquote", "/": "Slash", "=": "Equal", "-": "Minus", "0": "Digit0" };
+  const CODE_BY_KEY = { "`": "Backquote", "/": "Slash", "=": "Equal", "-": "Minus", "0": "Digit0", space: "Space" };
 
   function parse(keys) {
     const parts = String(keys).split("+");
@@ -28,8 +28,9 @@ const Shortcuts = (() => {
   }
 
   function matches(event, want) {
-    const ctrl = event.ctrlKey && !event.metaKey;
-    if (want.literalControl ? !ctrl : PiPlatform.isModKey(event) !== want.mod) return false;
+    if (want.literalControl) {
+      if (!event.ctrlKey || event.metaKey) return false;
+    } else if (want.mod ? !PiPlatform.isModKey(event) : event.ctrlKey || event.metaKey) return false;
     if (!!event.shiftKey !== want.shift || !!event.altKey !== want.alt) return false;
     // e.key 跟随键盘布局（中文输入法、非拉丁布局下可能不是拉丁字母），e.code 是物理键位，命中任一即可。
     return String(event.key || "").toLowerCase() === want.key || (!!want.code && event.code === want.code);

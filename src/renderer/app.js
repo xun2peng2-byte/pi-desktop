@@ -182,6 +182,8 @@ const state = {
   projects: [],
   pinnedProjects: new Set(),
   connected: false,
+  kernels: { mode: "auto" },
+  switchingKernel: false,
   chatGPTAccountConnected: false,
   chatGPTFastMode: false,
   projectConnecting: false,
@@ -714,7 +716,7 @@ function settleScrollToBottom() {
       };
       bottomSettleTimer = setTimeout(scheduleStop, CHAT_BOTTOM_SETTLE_MS);
     }
-    if (!alreadyObserving && !bottomSettleRaf) {
+    if (!bottomSettleRaf) {
       bottomSettleRaf = requestAnimationFrame(() => {
         bottomSettleRaf = 0;
         if (!stickToBottom || hasChatTextSelection()) return;
@@ -747,18 +749,16 @@ function scrollToBottom(force) {
   if (returningToLatest && !force) return;
   returningToLatest = false;
   if (force) stickToBottom = true;
-  if (!force && (!stickToBottom || hasChatTextSelection())) {
-    updateChatScrollButton();
-    return;
-  }
-  if (force || stickToBottom) {
-    programmaticScrollUntil = performance.now() + 80;
-    els.chat.scrollTop = els.chat.scrollHeight;
-    settleScrollToBottom();
-    lastChatScrollTop = els.chat.scrollTop;
-  }
+  // 读 scrollHeight 会强制布局刚插入的消息。多次分片和预览在下一帧只对齐一次，
+  // 被遮挡的窗口等恢复显示再定位。用户滚动可在该帧之前取消跟随。
+  if (stickToBottom && !document.hidden) settleScrollToBottom();
   updateChatScrollButton();
 }
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) cancelBottomSettle();
+  else if (stickToBottom) scrollToBottom();
+});
 
 function fmtTime(ms) {
   const diff = Date.now() - ms;

@@ -17,7 +17,8 @@ const collapsedProjectCwds = new Set(loadProjectCwds(PROJECT_COLLAPSED_KEY));
 // 搜索期间临时展开命中项，开合操作只对本次搜索生效。
 const searchProjectExpansion = new Map();
 let searchProjectsCollapsed = false;
-const expandedProjectSessionCwds = new Set();
+const sidebarPageLimits = new Map();
+const SESSION_PAGE_STEP = 60;
 const PROJECT_SESSION_LIMIT = 5;
 const UNSCOPED_SESSION_LIMIT = 20;
 let unscopedCollapsed = loadSidebarCollapse(UNSCOPED_COLLAPSED_KEY);
@@ -126,6 +127,7 @@ function formatAbsSessionTime(mtime) {
 
 /** 原地对齐子节点列表：先移除不再需要的节点，再补齐/调整顺序，确保未变节点不触发额外移动。 */
 function reconcileChildren(container, desired) {
+  if (container.children.length === desired.length && desired.every((item, i) => item === container.children[i])) return;
   const keep = new Set(desired);
   for (let i = container.children.length - 1; i >= 0; i--) {
     const child = container.children[i];
@@ -149,7 +151,7 @@ function syncSessionIndex() {
   sessionByFile.clear();
   for (const session of state.sessions) sessionByFile.set(session.file, session);
   for (const [key, cached] of sessionItemCache) {
-    if (!sessionByFile.has(cached.file)) sessionItemCache.delete(key);
+    if (!sessionByFile.has(cached.file) || !cached.el.deref()) sessionItemCache.delete(key);
   }
 }
 
@@ -160,12 +162,13 @@ function findSessionByFile(file) {
 }
 
 function scheduleProjectPrepare(cwd) {
+  if (!cwd || cwd === state.cwd || projectPrepareTarget === cwd) return;
   clearTimeout(projectPrepareTimer);
   projectPrepareTarget = cwd;
   projectPrepareTimer = setTimeout(() => {
     projectPrepareTimer = null;
     api.prepareProject(cwd).catch(() => {});
-  }, 80);
+  }, 150);
 }
 
 function cancelProjectPrepare(cwd) {
@@ -258,7 +261,34 @@ function projectOwner(cwd) {
   return (window.Worktrees && Worktrees.projectOf(cwd)) || cwd;
 }
 
-const projectGroupCache = new Map(); // cwd -> { groupEl, itemEl, itemSig, sessionsEl, moreEl, emptyEl }
+const projectGroupCache = new Map(); // cwd -> 工作区标题及当前展开的会话列表
+
+// 项目、置顶、归档和平铺列表共用同一套分页。展开长历史时每次只创建一批 DOM。
+const moreButtons = new WeakMap();
+function sessionPageRows(container, key, sessions, initial, options) {
+  const limit = sidebarPageLimits.get(key) || initial;
+  const rows = sessions.slice(0, limit).map(session => sessionItemEl(session, options));
+  if (sessions.length <= initial) return rows;
+  let button = moreButtons.get(container);
+  if (!button) {
+    button = document.createElement("button");
+    button.type = "button";
+    button.className = "project-session-more";
+    button.innerHTML = `<span></span>${PROJECT_EXPAND_ICON}`;
+    moreButtons.set(container, button);
+  }
+  const remaining = sessions.length - rows.length;
+  const next = Math.min(remaining, SESSION_PAGE_STEP);
+  button.dataset.pageKey = key;
+  button.dataset.pageLimit = String(next ? limit + next : 0);
+  button.classList.toggle("expanded", !remaining);
+  button.setAttribute("aria-expanded", String(limit > initial));
+  const label = !remaining ? "收起" : remaining > next
+    ? `再显示 ${next} 条（剩余 ${remaining}）` : `展开显示（${remaining}）`;
+  if (button.firstElementChild.textContent !== label) button.firstElementChild.textContent = label;
+  rows.push(button);
+  return rows;
+}
 
 function updateProjectSessions(cached, cwd, sessionsByProject) {
   let container = cached.sessionsEl;
@@ -281,30 +311,7 @@ function updateProjectSessions(cached, cwd, sessionsByProject) {
     reconcileChildren(container, [cached.emptyEl]);
     return container;
   }
-  const expanded = expandedProjectSessionCwds.has(cwd);
-  const visibleSessions = expanded ? sessions : sessions.slice(0, PROJECT_SESSION_LIMIT);
-  const desired = new Array(visibleSessions.length + (sessions.length > PROJECT_SESSION_LIMIT ? 1 : 0));
-  for (let i = 0; i < visibleSessions.length; i++) {
-    desired[i] = sessionItemEl(visibleSessions[i], { placement: `project:${cwd}` });
-  }
-  if (sessions.length > PROJECT_SESSION_LIMIT) {
-    let more = cached.moreEl;
-    if (!more) {
-      more = document.createElement("button");
-      more.type = "button";
-      more.dataset.projectCwd = cwd;
-      more.innerHTML = `<span></span>${PROJECT_EXPAND_ICON}`;
-      cached.moreEl = more;
-    }
-    const cls = "project-session-more" + (expanded ? " expanded" : "");
-    if (more.className !== cls) more.className = cls;
-    const aria = expanded ? "true" : "false";
-    if (more.getAttribute("aria-expanded") !== aria) more.setAttribute("aria-expanded", aria);
-    const label = expanded ? "收起" : `展开显示（${sessions.length - PROJECT_SESSION_LIMIT}）`;
-    const span = more.firstElementChild;
-    if (span && span.textContent !== label) span.textContent = label;
-    desired[visibleSessions.length] = more;
-  }
+  const desired = sessionPageRows(container, cwd, sessions, PROJECT_SESSION_LIMIT, { placement: `project:${cwd}` });
   reconcileChildren(container, desired);
   return container;
 }
@@ -319,7 +326,7 @@ function renderProjectGroup(cwd, options) {
     groupEl.dataset.cwd = cwd;
     const itemEl = projectItemEl(cwd, options);
     groupEl.appendChild(itemEl);
-    cached = { groupEl, itemEl, itemSig: sig, sessionsEl: null, moreEl: null, emptyEl: null };
+    cached = { groupEl, itemEl, itemSig: sig, sessionsEl: null, emptyEl: null };
     projectGroupCache.set(cwd, cached);
   } else if (cached.itemSig !== sig) {
     const focused = document.activeElement;
@@ -337,6 +344,7 @@ function renderProjectGroup(cwd, options) {
     if (sessionsEl.parentNode !== cached.groupEl) cached.groupEl.appendChild(sessionsEl);
   } else if (cached.sessionsEl && cached.sessionsEl.parentNode === cached.groupEl) {
     cached.sessionsEl.remove();
+    cached.sessionsEl.replaceChildren();
   }
   return cached.groupEl;
 }
@@ -372,6 +380,7 @@ function renderProjects({ syncTabstop = true, matched } = {}) {
   }
   if (collapsed || state.sessionActiveOnly || state.sessionArchivedOnly || state.sidebarGroupByProject === false) {
     reconcileChildren(els.projectList, []);
+    projectGroupCache.clear();
     refreshContextReferencePopup();
     if (syncTabstop) ensureSessionRowTabstop();
     return;
@@ -553,9 +562,10 @@ function applyProjectState(next) {
   if (!next || !Array.isArray(next.projects) || !Array.isArray(next.pinnedProjects)) return false;
   state.projects = next.projects;
   state.pinnedProjects = new Set(next.pinnedProjects);
-  for (const set of [expandedProjectCwds, collapsedProjectCwds, expandedProjectSessionCwds]) {
-    for (const cwd of set) {
-      if (!state.projects.includes(cwd)) set.delete(cwd);
+  const live = new Set([...state.projects, "", "__pinned__", "__flat__", "__archived__"]);
+  for (const set of [expandedProjectCwds, collapsedProjectCwds, sidebarPageLimits]) {
+    for (const cwd of set.keys()) {
+      if (!live.has(cwd)) set.delete(cwd);
     }
   }
   return true;
@@ -672,7 +682,7 @@ async function removeProject(p) {
   state.pinnedProjects.delete(p);
   expandedProjectCwds.delete(p);
   collapsedProjectCwds.delete(p);
-  expandedProjectSessionCwds.delete(p);
+  sidebarPageLimits.delete(p);
   saveExpandedProjects();
   if (p === state.cwd && state.projects.length) {
     await connectTo(state.projects[0]);
@@ -701,15 +711,6 @@ els.btnAddProject.addEventListener("click", () => {
 els.projectList.addEventListener("click", (event) => {
   if (event.target.closest('[data-action="add-project"]')) {
     els.btnAddProject.click();
-    return;
-  }
-  const moreSessions = event.target.closest(".project-session-more[data-project-cwd]");
-  if (moreSessions) {
-    event.stopPropagation();
-    const cwd = moreSessions.dataset.projectCwd;
-    if (expandedProjectSessionCwds.has(cwd)) expandedProjectSessionCwds.delete(cwd);
-    else expandedProjectSessionCwds.add(cwd);
-    renderProjects();
     return;
   }
   const projMore = event.target.closest(".project-more");
@@ -751,12 +752,12 @@ els.projectList.addEventListener("keydown", (event) => {
 });
 els.projectList.addEventListener("pointerover", (event) => {
   const item = event.target.closest(".project-item");
-  if (!item || event.target.closest(".project-toggle") || (event.relatedTarget && item.contains(event.relatedTarget))) return;
+  if (!item || event.pointerType === "touch" || event.target.closest(".project-toggle, .project-more, .project-sessions")) return;
   scheduleProjectPrepare(item.dataset.cwd);
 });
 els.projectList.addEventListener("pointerout", (event) => {
   const item = event.target.closest(".project-item");
-  if (!item || (event.relatedTarget && item.contains(event.relatedTarget))) return;
+  if (!item || (item.contains(event.relatedTarget) && !event.relatedTarget.closest(".project-toggle, .project-more, .project-sessions"))) return;
   cancelProjectPrepare(item.dataset.cwd);
 });
 els.projectList.addEventListener("pointerdown", (event) => {
@@ -764,10 +765,11 @@ els.projectList.addEventListener("pointerdown", (event) => {
   if (!item) return;
   const cwd = item.dataset.cwd;
   // 展开会话或打开菜单都无需连接项目。
-  if (event.button !== 0 || event.target.closest(".project-toggle, .project-more")) {
+  if (event.button !== 0 || event.target.closest(".project-toggle, .project-more, .project-sessions")) {
     cancelProjectPrepare(cwd);
     return;
   }
+  if (cwd === state.cwd || (projectPrepareTarget === cwd && !projectPrepareTimer)) return;
   if (projectPrepareTimer) {
     clearTimeout(projectPrepareTimer);
     projectPrepareTimer = null;
@@ -1029,7 +1031,10 @@ function visibleSessionRows() {
 }
 
 function focusSessionRow(row) {
-  for (const other of visibleSessionRows()) other.tabIndex = other === row ? 0 : -1;
+  for (const other of sidebarScrollEl.querySelectorAll('.session-item[tabindex="0"]')) {
+    if (other !== row) other.tabIndex = -1;
+  }
+  row.tabIndex = 0;
   row.focus();
 }
 
@@ -1055,16 +1060,15 @@ function ensureSessionRowTabstop() {
   if (rows.length) rows[0].tabIndex = 0;
 }
 
-let searchJumpTimer = null;
 const sidebarScrollEl = document.getElementById("sidebar-scroll");
 // 会话行事件委托：统一覆盖置顶区、工作区下挂会话、未分组与内容匹配命中项。
-sidebarScrollEl.addEventListener("click", (event) => {
-  const unscopedMore = event.target.closest(".project-session-more[data-unscoped]");
-  if (unscopedMore) {
+sidebarScrollEl.addEventListener("click", async (event) => {
+  const more = event.target.closest(".project-session-more[data-page-key]");
+  if (more) {
     event.stopPropagation();
-    const key = unscopedMore.dataset.unscoped === "flat" ? "__flat__" : "";
-    if (expandedProjectSessionCwds.has(key)) expandedProjectSessionCwds.delete(key);
-    else expandedProjectSessionCwds.add(key);
+    const { pageKey, pageLimit } = more.dataset;
+    if (Number(pageLimit)) sidebarPageLimits.set(pageKey, Number(pageLimit));
+    else sidebarPageLimits.delete(pageKey);
     renderSessionList();
     return;
   }
@@ -1104,27 +1108,11 @@ sidebarScrollEl.addEventListener("click", (event) => {
   if (!row) return;
   const file = row.dataset.file;
   if (!file) return;
-  if (row.classList.contains("session-search-hit")) {
-    const query = row.dataset.searchQuery || state.sessionFilter.trim();
-    if (window.WorkspaceTabs) WorkspaceTabs.openSession(file);
-    else switchToSession(file);
-    if (searchJumpTimer) clearInterval(searchJumpTimer);
-    let waited = 0;
-    searchJumpTimer = setInterval(() => {
-      waited += 200;
-      if (state.activeFile === file && !state.sessionPreparing && !state.projectConnecting) {
-        clearInterval(searchJumpTimer);
-        searchJumpTimer = null;
-        if (window.ChatFind) ChatFind.open({ query });
-      } else if (waited >= 8000) {
-        clearInterval(searchJumpTimer);
-        searchJumpTimer = null;
-      }
-    }, 200);
-    return;
+  const query = row.dataset.searchQuery;
+  const opened = await WorkspaceTabs.openSession(file);
+  if (opened && query && file === state.activeFile && query === state.sessionFilter.trim()) {
+    ChatFind.open({ query });
   }
-  if (window.WorkspaceTabs) WorkspaceTabs.openSession(file);
-  else switchToSession(file);
 });
 sidebarScrollEl.addEventListener("pointerover", (event) => {
   const row = event.target.closest(".session-item");
@@ -1147,6 +1135,12 @@ sidebarScrollEl.addEventListener("contextmenu", (event) => {
 sidebarScrollEl.addEventListener("keydown", (event) => {
   const row = event.target.closest(".session-item");
   if (!row || event.target !== row) return; // 行内的「⋯」按钮走自己的焦点顺序
+  if (event.key === "Escape" && !els.sidebarSearch.hidden) {
+    event.preventDefault();
+    event.stopPropagation();
+    els.sessionFilter.focus();
+    return;
+  }
   const rows = visibleSessionRows();
   const index = rows.indexOf(row);
   const move = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: rows.length - 1 }[event.key];
@@ -1184,12 +1178,13 @@ function sessionItemEl(session, opts) {
   const sig = sessionItemSig(session, { showProject, currentFile, pinned, archived, running, needsAttention });
   const cacheKey = `${placement}\u0000${session.file}`;
   const cached = sessionItemCache.get(cacheKey);
-  if (cached && cached.sig === sig) {
-    if (running) updateSessionRunPhase(cached.el, state.runDetails.get(session.file)?.phase);
-    return cached.el;
+  const previous = cached?.el.deref();
+  if (previous && cached.sig === sig) {
+    if (running) updateSessionRunPhase(previous, state.runDetails.get(session.file)?.phase);
+    return previous;
   }
   const el = buildSessionItemEl(session, opts);
-  sessionItemCache.set(cacheKey, { file: session.file, el, sig });
+  sessionItemCache.set(cacheKey, { file: session.file, el: new WeakRef(el), sig });
   return el;
 }
 
@@ -1401,11 +1396,7 @@ function renderPinnedList(matched) {
     reconcileChildren(els.pinnedList, []);
     return;
   }
-  const desired = [];
-  const limit = Math.min(pinnedItems.length, 30);
-  for (let i = 0; i < limit; i++) {
-    desired.push(sessionItemEl(pinnedItems[i], { showProject: true }));
-  }
+  const desired = sessionPageRows(els.pinnedList, "__pinned__", pinnedItems, 30, { showProject: true });
   reconcileChildren(els.pinnedList, desired);
 }
 
@@ -1472,7 +1463,6 @@ if (els.btnUnarchiveActive) {
   els.btnUnarchiveActive.addEventListener("click", () => { archiveActiveSession(); });
 }
 
-let unscopedMoreBtn = null;
 let unscopedEmptyEl = null;
 
 const sessionUpdates = document.getElementById("session-updates");
@@ -1539,73 +1529,36 @@ function renderSessionList() {
   if (state.sessionArchivedOnly) {
     // 只看已归档：跨工作区平铺，保留清晰的项目徽章（顶部状态条显示计数与返回全部）
     visible = matched;
-    for (const session of visible) desired.push(sessionItemEl(session, { showProject: true, placement: "archived" }));
+    desired.push(...sessionPageRows(els.sessionList, "__archived__", visible, SESSION_PAGE_STEP,
+      { showProject: true, placement: "archived" }));
   } else if (state.sessionActiveOnly) {
     for (const row of updateGroups) {
       const key = row.dataset.group;
       appendStatusGroup(row.firstElementChild.textContent, groups[key], key, { showProject: true, placement: key });
     }
     visible = Object.values(groups).flat();
-  } else if (state.sidebarGroupByProject === false) {
-    // 平铺最近会话（反重力风格）：不按项目折叠，每条会话展示清晰的项目徽章
-    const recent = matched.filter((s) => !state.pinned.has(s.file));
-    const expanded = expandedProjectSessionCwds.has("__flat__");
-    visible = expanded ? recent : recent.slice(0, UNSCOPED_SESSION_LIMIT);
-    for (const session of visible) desired.push(sessionItemEl(session, { showProject: true, placement: "flat" }));
-    if (recent.length > UNSCOPED_SESSION_LIMIT) {
-      if (!unscopedMoreBtn) {
-        unscopedMoreBtn = document.createElement("button");
-        unscopedMoreBtn.type = "button";
-        unscopedMoreBtn.innerHTML = `<span></span>${PROJECT_EXPAND_ICON}`;
-      }
-      unscopedMoreBtn.dataset.unscoped = "flat";
-      const cls = "project-session-more" + (expanded ? " expanded" : "");
-      if (unscopedMoreBtn.className !== cls) unscopedMoreBtn.className = cls;
-      const aria = expanded ? "true" : "false";
-      if (unscopedMoreBtn.getAttribute("aria-expanded") !== aria) unscopedMoreBtn.setAttribute("aria-expanded", aria);
-      const label = expanded ? "收起" : `展开显示（${recent.length - UNSCOPED_SESSION_LIMIT}）`;
-      const span = unscopedMoreBtn.firstElementChild;
-      if (span && span.textContent !== label) span.textContent = label;
-      desired.push(unscopedMoreBtn);
-    }
-  } else {
-    const unscoped = matched.filter((s) => !state.pinned.has(s.file) && isRecentUnscopedSession(s));
-    const expanded = expandedProjectSessionCwds.has("");
-    visible = expanded ? unscoped : unscoped.slice(0, UNSCOPED_SESSION_LIMIT);
-    for (const session of visible) desired.push(sessionItemEl(session, { placement: "recent" }));
-    if (unscoped.length > UNSCOPED_SESSION_LIMIT) {
-      if (!unscopedMoreBtn) {
-        unscopedMoreBtn = document.createElement("button");
-        unscopedMoreBtn.type = "button";
-        unscopedMoreBtn.innerHTML = `<span></span>${PROJECT_EXPAND_ICON}`;
-      }
-      unscopedMoreBtn.dataset.unscoped = "1";
-      const cls = "project-session-more" + (expanded ? " expanded" : "");
-      if (unscopedMoreBtn.className !== cls) unscopedMoreBtn.className = cls;
-      const aria = expanded ? "true" : "false";
-      if (unscopedMoreBtn.getAttribute("aria-expanded") !== aria) unscopedMoreBtn.setAttribute("aria-expanded", aria);
-      const label = expanded ? "收起" : `展开显示（${unscoped.length - UNSCOPED_SESSION_LIMIT}）`;
-      const span = unscopedMoreBtn.firstElementChild;
-      if (span && span.textContent !== label) span.textContent = label;
-      desired.push(unscopedMoreBtn);
-    }
+  } else if (state.sidebarGroupByProject === false || !unscopedCollapsed || filter) {
+    const flat = state.sidebarGroupByProject === false;
+    visible = matched.filter(s => !state.pinned.has(s.file) && (flat || isRecentUnscopedSession(s)));
+    desired.push(...sessionPageRows(els.sessionList, flat ? "__flat__" : "", visible, UNSCOPED_SESSION_LIMIT,
+      { showProject: flat, placement: flat ? "flat" : "recent" }));
   }
   let contentMatchCount = 0;
   if (filter && state.sessionSearchMatches?.length) {
     // 置顶会话也可能只命中正文，不能把所有置顶项都排除。
     contentMatchCount = renderContentMatchGroup(desired, new Set(matched.map((s) => s.file)));
   }
+  const help = els.sidebarSearch.querySelector(".session-search-help");
+  help.hidden = !filter;
+  if (filter) {
+    const total = (state.sessionActiveOnly ? visible.length : matched.length) + contentMatchCount;
+    const message = contentSearchPending ? "正在搜索正文…" : total ? `${total} 条匹配` : "没有匹配项";
+    if (help.firstElementChild.textContent !== message) help.firstElementChild.textContent = message;
+  }
 
-  if (!visible.length && !contentMatchCount) {
-    const label = state.sessionArchivedOnly
-      ? (state.sessionFilter.trim() ? "没有匹配的已归档会话" : "暂无已归档会话")
-      : state.sessionActiveOnly
-          ? "暂无会话动态"
-        : contentSearchPending
-          ? "正在搜索会话内容…"
-          : state.sessionFilter.trim()
-            ? "没有匹配的会话"
-            : "暂无会话";
+  if (!filter && !visible.length && (state.sessionArchivedOnly || state.sessionActiveOnly
+    || state.sidebarGroupByProject === false || !unscopedCollapsed)) {
+    const label = state.sessionArchivedOnly ? "暂无已归档会话" : state.sessionActiveOnly ? "暂无会话动态" : "暂无会话";
     if (!unscopedEmptyEl) {
       unscopedEmptyEl = document.createElement("div");
       unscopedEmptyEl.className = "project-session-empty";
@@ -1618,7 +1571,7 @@ function renderSessionList() {
   const flatMode = state.sessionActiveOnly || state.sessionArchivedOnly || state.sidebarGroupByProject === false;
   const showUnscoped = flatMode || !unscopedCollapsed || !!state.sessionFilter.trim();
   els.unscopedGroup.classList.toggle("active-only", flatMode);
-  els.unscopedHead.hidden = flatMode;
+  els.unscopedHead.hidden = flatMode || (!!filter && !visible.length);
   els.unscopedHead.setAttribute("aria-expanded", String(showUnscoped));
   els.unscopedHead.classList.toggle("expanded", showUnscoped);
   els.unscopedHead.classList.toggle("active", !!state.cwd && isEmptyProjectCwd(state.cwd));
@@ -1769,7 +1722,7 @@ function upsertCurrentSessionEntry(title) {
   const file = state.activeFile;
   if (!file || file.startsWith("ephemeral-")) return;
   const now = Date.now();
-  const existing = state.sessions.find((s) => s.file === file);
+  const existing = findSessionByFile(file);
   if (existing) {
     existing.mtime = now;
     if (title && !existing.name && (!existing.title || existing.title === "(empty session)")) {
@@ -1865,32 +1818,32 @@ async function fetchSessionSnapshot() {
   if (!res || !res.ok) return false;
   const now = Date.now();
   // 占位条目：文件已在磁盘出现（用真实数据）或超时（从未落盘）则移除
-  for (const [file, stub] of pendingStubs) {
-    if (now - stub.addedAt > STUB_TTL || res.sessions.some((s) => s.file === file)) {
-      pendingStubs.delete(file);
+  if (pendingStubs.size) {
+    const saved = new Set(res.sessions.map(session => session.file));
+    for (const [file, stub] of pendingStubs) {
+      if (now - stub.addedAt > STUB_TTL || saved.has(file)) pendingStubs.delete(file);
     }
   }
-  const stubs = [...pendingStubs.values()].map((s) => s.entry);
-  state.sessions = [...stubs, ...res.sessions];
+  state.sessions = pendingStubs.size ? [...pendingStubs.values()].map(s => s.entry).concat(res.sessions) : res.sessions;
   if (Array.isArray(res.pinned)) state.pinned = new Set(res.pinned);
   if (Array.isArray(res.archived)) state.archived = new Set(res.archived);
   if (typeof res.autoPin === "boolean") state.autoPin = res.autoPin;
-  renderSidebarOptionsState();
-  refreshContextReferencePopup();
+  updateSessionIdentity();
   return true;
 }
 
-let sessionsRefreshPromise = null;
-async function refreshSessions(render = true) {
-  if (!sessionsRefreshPromise) {
-    const operation = fetchSessionSnapshot();
-    const tracked = operation.finally(() => {
-      if (sessionsRefreshPromise === tracked) sessionsRefreshPromise = null;
-    });
-    sessionsRefreshPromise = tracked;
+let sessionsRefresh = null;
+function refreshSessions(render = true) {
+  if (sessionsRefresh) {
+    sessionsRefresh.render ||= render;
+    return sessionsRefresh.promise;
   }
-  const changed = await sessionsRefreshPromise;
-  if (changed && render) renderSessionList();
+  const request = { render };
+  sessionsRefresh = request;
+  request.promise = fetchSessionSnapshot()
+    .finally(() => { sessionsRefresh = null; })
+    .then(changed => { if (changed && request.render) renderSessionList(); });
+  return request.promise;
 }
 
 let sessionsTimer = null;
@@ -1910,10 +1863,8 @@ function renderSidebarOptionsState() {
   const groupByProject = state.sidebarGroupByProject !== false;
   const autoPin = state.autoPin === true;
   const archivedCount = state.sessions.reduce((count, s) => count + (state.archived.has(s.file) ? 1 : 0), 0);
-  const activeCount = state.sessions.reduce(
-    (count, s) => count + (!state.archived.has(s.file) && (state.runningSessions.has(s.file) || sessionNeedsAttention(s.file)) ? 1 : 0),
-    0,
-  );
+  const activeCount = activeOnly ? state.sessions.reduce((count, s) => count +
+    (!state.archived.has(s.file) && (state.runningSessions.has(s.file) || sessionNeedsAttention(s.file)) ? 1 : 0), 0) : 0;
   if (els.projectsSectionTitle) {
     const showProjects = groupByProject && !archivedOnly && !activeOnly;
     els.btnToggleProjects.hidden = !showProjects;
@@ -2196,6 +2147,7 @@ function focusSessionSearch() {
 }
 
 function updateSessionFilter() {
+  if (state.sessionFilter === els.sessionFilter.value) return;
   state.sessionFilter = els.sessionFilter.value;
   searchProjectExpansion.clear();
   searchProjectsCollapsed = false;
@@ -2215,11 +2167,23 @@ els.btnSidebarSearch.addEventListener("click", () => {
   setSidebarSearchOpen(false);
 });
 els.sessionFilter.addEventListener("keydown", (e) => {
+  if (PiPlatform.isImeKey(e)) return;
+  if (["ArrowDown", "ArrowUp", "Enter"].includes(e.key)) {
+    const rows = visibleSessionRows();
+    const target = e.key === "ArrowUp" ? rows.at(-1) : rows[0];
+    if (!target) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === "Enter") target.click();
+    else focusSessionRow(target);
+    return;
+  }
   if (e.key !== "Escape") return;
+  e.preventDefault();
   e.stopPropagation();
   clearSessionSearch();
   setSidebarSearchOpen(false);
-  els.sessionFilter.blur();
+  els.btnSidebarSearch.focus();
 });
 els.sessionFilter.addEventListener("blur", () => {
   if (!els.sessionFilter.value.trim()) setSidebarSearchOpen(false);
@@ -2243,7 +2207,10 @@ els.unscopedHead.addEventListener("keydown", (e) => {
   toggleUnscopedGroup();
 });
 
-els.sessionFilter.addEventListener("input", updateSessionFilter);
+els.sessionFilter.addEventListener("input", event => {
+  if (!event.isComposing) updateSessionFilter();
+});
+els.sessionFilter.addEventListener("compositionend", updateSessionFilter);
 
 // --- 全文搜索：过滤词 >= 2 个字符时搜会话正文，结果追加在标题匹配下方 ----------
 
@@ -2317,6 +2284,7 @@ let pendingNewSessionPrev = null;
 /** 项目/会话导航取代了乐观新会话；返回新建前的真实会话快照供调用方清理。 */
 function invalidatePendingNewSession() {
   if (typeof sessionSwitchSeq === "number") sessionSwitchSeq++;
+  queuedSwitchFile = null;
   if (!state.sessionPreparing && !pendingNewSessionFile) return null;
   sessionPrepareSeq++;
   const file = pendingNewSessionFile;
@@ -2440,9 +2408,13 @@ function createUnscopedSession() {
   return beginNewSession(state.emptyProjectCwd);
 }
 
+// 仅在用户准备使用“未分组”入口时预热，普通新建快捷键始终在当前项目内执行。
+els.btnNewSession.addEventListener("pointerenter", event => {
+  if (event.pointerType !== "touch") scheduleProjectPrepare(state.emptyProjectCwd);
+});
+els.btnNewSession.addEventListener("pointerleave", () => cancelProjectPrepare(state.emptyProjectCwd));
 els.btnNewSession.addEventListener("click", (event) => {
   event.stopPropagation(); // 位于「未分组」标题行内，不触发开合
-  // 兜底：新建链路任何未预期拒绝都必须落 toast，不能静默（Ctrl+N / 空态按钮都经此入口）。
   createUnscopedSession().catch((error) => toast(errorText(error), "error"));
 });
 
@@ -2460,6 +2432,7 @@ let queuedSwitchPromise = null;
 /** 索引页的历史元数据（去掉 messages，与 bundle history 同形）。 */
 function pageHistoryMeta(page) {
   return {
+    revision: page.revision,
     cursor: page.cursor || 0,
     hasMore: !!page.hasMore,
     total: page.total || 0,
@@ -2491,7 +2464,7 @@ function adoptFreshHistoryPage(file, page) {
 /** 通知中心「一键跳转」：后台会话可能属于另一个项目，先切项目再打开标签。 */
 async function openSessionFromNotification(file) {
   if (!file) return false;
-  const listed = state.sessions.find((session) => session.file === file);
+  const listed = findSessionByFile(file);
   if (listed && listed.cwd && listed.cwd !== state.cwd) {
     try {
       await connectTo(listed.cwd);
@@ -2507,12 +2480,7 @@ async function openSessionFromNotification(file) {
 }
 
 /** 切换到指定会话；返回是否成功（已在该会话也算成功） */
-async function switchToSession(file) {
-  if (typeof searchJumpTimer !== "undefined" && searchJumpTimer) {
-    clearInterval(searchJumpTimer);
-    searchJumpTimer = null;
-  }
-  if (state.activeFile === file && !state.projectConnecting) return true;
+async function switchToSession(file, { queued = false } = {}) {
   // 连续点击会话时合并为只切到最新目标，避免中间会话串行触发多次 IPC 与全量重建。
   if (sessionSwitching && sessionSwitchPromise) {
     queuedSwitchFile = file;
@@ -2521,11 +2489,13 @@ async function switchToSession(file) {
         const nextFile = queuedSwitchFile;
         queuedSwitchFile = null;
         queuedSwitchPromise = null;
-        return nextFile ? switchToSession(nextFile) : true;
+        // 中途可能切走了后端频道，即使最后一次点击的是屏幕上的原会话也要重新对齐。
+        return nextFile ? switchToSession(nextFile, { queued: true }) : false;
       });
     }
     return queuedSwitchPromise;
   }
+  if (!queued && state.activeFile === file && !state.projectConnecting) return true;
   sessionSwitching = true;
   let resolveSessionSwitch;
   const switchDone = new Promise((resolve) => { resolveSessionSwitch = resolve; });
@@ -2548,6 +2518,7 @@ async function switchToSession(file) {
     const activeToken = ++sessionSwitchSeq;
     const isActiveSwitch = () =>
       activeToken === sessionSwitchSeq
+      && (!queuedSwitchFile || queuedSwitchFile === file)
       && (startConnectSeq === null || projectConnectSeq === startConnectSeq);
     if (!(await ensureProjectReady())) return false;
     if (!isActiveSwitch()) return false;
@@ -2555,6 +2526,7 @@ async function switchToSession(file) {
     const closeForced = forceCleanupFile != null && forceCleanupFile === state.activeFile;
     forceCleanupFile = null;
     const prev = interruptedPrev || snapshotActiveSession(closeForced ? { ignorePending: true } : {});
+    const previousCwd = state.cwd;
     // 索引首屏先显示；Pi 频道继续在后台恢复，发送动作由 sessionPreparing 等待就绪。
     state.sessionPreparing = true;
     // 仅在索引读取确实较慢时才展示加载遮罩，避免本地秒开会话时一闪而过的「正在加载会话…」。
@@ -2566,14 +2538,14 @@ async function switchToSession(file) {
         }
       }, 220);
     }
-    const listed = state.sessions.find((session) => session.file === file);
+    const listed = findSessionByFile(file);
     api.loadInitialHistory(file).then((response) => {
       if (!response || !response.ok) return;
       latestHistoryPage = response.page;
       if (completed) {
         // switchSession 已先返回并落地：索引页更新则直接升级视图，
         // 旧 bundle 快照不得覆盖刚完成的回答（是否接管由 adopt 内的状态守卫判定）。
-        adoptFreshHistoryPage(file, response.page);
+        if (isActiveSwitch()) adoptFreshHistoryPage(file, response.page);
         return;
       }
       if (sessionPreparePromise !== operation || !isActiveSwitch()) return;
@@ -2636,6 +2608,13 @@ async function switchToSession(file) {
         cleanupEmptySession(prev); // 离开的空会话自动删除
         if (!alreadyHighlighted) renderSessionList();
         return true;
+      }
+      if (res?.current?.state?.sessionFile) {
+        applyConnectData(res.current);
+        renderSessionList();
+      } else if (!res?.stale && renderedHistoryPage) {
+        // 频道已退出，不能把乐观显示的会话当作已连接的发送目标。
+        connectTo(previousCwd);
       }
       if (!res || (!res.cancelled && !res.stale)) toast((res && res.error) || "会话加载失败", "error");
       return false;

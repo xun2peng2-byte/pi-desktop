@@ -1,6 +1,7 @@
 // 内置 bash 运行时的解析与下发。
 //
-// 打包形态：<appRoot>/runtime/bash/<platform>-<arch>/（由 tools/pack.js 复制）
+// 打包形态：安装包内为 git-bash.tar.zst，首次启动时展开到该安装独立的运行时目录。
+// 同时支持旧包的 <appRoot>/runtime/bash/<platform>-<arch>/。
 // 开发形态：<appRoot>/vendor/bash/<platform>-<arch>/（由 tools/bash-runtime.js 生成）
 //
 // 解析结果通过 RPC 环境变量交给 pi 进程：desktop-tools 扩展用
@@ -44,7 +45,7 @@ function resolveBashRuntime(options = {}) {
   const appRoot = options.appRoot || path.join(__dirname, "..", "..");
 
   const explicit = env.PI_DESKTOP_BASH_PATH;
-  const found = [explicit, ...runtimeCandidates(appRoot, platform, arch)]
+  const found = [explicit, options.bundledBashPath, ...runtimeCandidates(appRoot, platform, arch)]
     .find((file) => file && existsSync(file));
   if (!found) {
     return { available: false, reason: `没有内置 bash 运行时（${platformDirName(platform, arch)}）` };

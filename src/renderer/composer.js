@@ -1974,7 +1974,7 @@ async function resolveChatReferenceContext(referenceAtts) {
 }
 
 async function sendCurrentInput({ complementary = false } = {}) {
-  if (composerSendPending) return false;
+  if (composerSendPending || state.switchingKernel) return false;
   if (!els.input.value.trim() && !state.pendingAttachments.length) return false;
   const side = els.input.value.trim().match(/^\/side(?:\s+([\s\S]+))?$/i);
   if (side && window.SideChat) {
@@ -2405,7 +2405,7 @@ function updateSendEnabled(cachedValue) {
   els.btnStop.classList.toggle("hidden", !showStop);
   els.btnStop.disabled = false;
   els.btnSend.classList.toggle("hidden", !showSend);
-  els.btnSend.disabled = composerSendPending || !hasDraft;
+  els.btnSend.disabled = composerSendPending || !!state.switchingKernel || !hasDraft;
   if (focusedAction && previous.classList.contains("hidden")) {
     const next = showStop ? els.btnStop : els.btnSend;
     (next.disabled ? els.input : next).focus({ preventScroll: true });

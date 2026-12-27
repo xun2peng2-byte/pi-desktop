@@ -1,0 +1,340 @@
+"use strict";
+
+const { EventEmitter } = require("node:events");
+const { randomUUID } = require("node:crypto");
+const { CODEX } = require("./chat-kernels");
+const { CodexSession } = require("./codex-session");
+const { CodexTurn, promptInput, restoreTurn } = require("./codex-turn");
+const { CodexRequests } = require("./codex-requests");
+const { codexError } = require("./codex-server");
+
+function effortFor(model, requested) {
+  const levels = model.levels;
+  if (levels.includes(requested)) return requested;
+  if (["off", "minimal"].includes(requested)) return levels[0];
+  return levels.includes(model.defaultEffort) ? model.defaultEffort : levels[0];
+}
+
+// The channel participates in the same pool as Pi/ACP. Empty tabs and parked
+// spares do not create remote threads, launch MCP servers or use model quota.
+class CodexAdapter extends EventEmitter {
+  constructor({ sessionsRoot, codexKernel }) {
+    super();
+    this.root = sessionsRoot;
+    this.kernel = codexKernel;
+    this.running = false;
+    this.event = msg => {
+      // The pool reads busy synchronously while handling agent_settled.
+      if (msg.type === "agent_settled") this.settling = false;
+      this.emit("event", msg);
+    };
+    this.ui = new CodexRequests((id, result) => this.server.write({ id, result }), this.event);
+  }
+
+  get pending() { return this.server?.pending; }
+  get busy() { return !!(this.turn || this.starting || this.compacting || this.settling); }
+
+  start({ cwd, initialModelId, initialThinkingLevel, resumeSessionFile }) {
+    this.running = true;
+    this.cwd = cwd;
+    this.ready = this.open(resumeSessionFile, initialModelId, initialThinkingLevel);
+  }
+
+  async open(file, modelId, level) {
+    if (this.busy) throw new Error("请先结束当前任务。");
+    const session = file ? await CodexSession.load(this.root, this.cwd, file) : new CodexSession(this.root, this.cwd);
+    const status = await this.kernel.status();
+    const id = session.modelId || modelId;
+    const model = id ? status.models.find(m => m.id === id) : status.models[0];
+    if (!model && !file) throw new Error(status.error || "Codex 没有此订阅模型，请刷新模型列表。");
+    if (!this.running) throw new Error("Codex 频道已停止。");
+    await this.session?.writes;
+    this.disconnect();
+    this.model = model || { provider: CODEX, api: CODEX, id, name: id, levels: ["off"], input: ["text"] };
+    session.modelId = this.model.id;
+    session.thinkingLevel = effortFor(this.model, session.thinkingLevel || level);
+    if (!file) {
+      session.accountKey = this.kernel.accountKey();
+      session.linked = status.sameAccount;
+    }
+    this.session = session;
+    if (file && status.connected && this.kernel.accountKey() === session.accountKey) {
+      // A paired client may have continued the thread while this tab was
+      // unloaded. Keep the existing mirror readable even if Codex is offline.
+      try { await this.connect(); }
+      catch (error) {
+        this.disconnect();
+        this.emit("stderr", codexError(error.message));
+      }
+    }
+    this.emit("session_updated");
+  }
+
+  disconnect() {
+    this.ui.clear();
+    clearTimeout(this.compactTimer);
+    const server = this.server;
+    this.server = null;
+    this.attached = false;
+    server?.stop();
+  }
+
+  async connect() {
+    const session = this.session;
+    if (session.writeError) throw new Error("本地会话保存失败，请检查存储路径。");
+    if (!this.server) {
+      const server = this.kernel.serverFor(this.cwd);
+      this.server = server;
+      server.on("notification", (method, params) => {
+        if (this.server === server) this.notify(method, params);
+      });
+      server.on("request", request => {
+        if (this.server === server && !this.ui.receive(request, session.threadId)) server.unsupported(request.id);
+      });
+      server.on("exit", info => {
+        if (this.server !== server) return;
+        this.disconnect();
+        if (this.turn) void this.settle({ status: "failed", error: { message: "Codex 进程意外退出。" } });
+        if (this.compacting) this.endCompact("Codex 进程意外退出。");
+        this.emit("stderr", "Codex app-server exited: " + info.code);
+      });
+      try { await server.start(); }
+      catch (error) { this.disconnect(); throw error; }
+    }
+    const identity = await this.kernel.verify(this.server, session.accountKey);
+    if (session.linked && !identity.linked) throw new Error("ChatGPT 订阅账号已切换或退出，请新建会话。");
+    if (!this.kernel.snapshot().models.some(m => m.id === session.modelId)) {
+      throw new Error("当前 Codex 账号无法使用此模型，请重新选择。");
+    }
+    if (!this.attached) {
+      const previous = session.threadId;
+      const info = await this.server.request(previous ? "thread/resume" : "thread/start", {
+        ...(previous ? { threadId: previous, excludeTurns: true } : {}),
+        cwd: this.cwd, model: session.modelId, modelProvider: "openai",
+        approvalPolicy: "on-request", approvalsReviewer: "user", sandbox: "workspace-write",
+        developerInstructions: "你在 PI Desktop 中工作。请使用用户的语言回复，保留实际文件路径，使用 Markdown 展示结果。" +
+          (process.platform === "win32" ? "网页调试优先用无头 Playwright。用户要求调试项目内 Windows 程序时，可在项目目录运行 node \"" +
+            require("node:path").join(__dirname, "window-debug.js") +
+            "\" inspect|screenshot|invoke|select|toggle|fill PID [ref] [value]。只操作获授权的测试窗口，先 inspect 获取控件 ref，截图按项目文件路径返回，勿输入隐私数据。" : ""),
+      });
+      if (!info?.thread?.id || (previous && previous !== info.thread.id) || info.modelProvider !== "openai") {
+        this.disconnect();
+        throw new Error("Codex 会话或供应商校验失败，已停止发送。");
+      }
+      session.threadId = info.thread.id;
+      if (previous && session.lastTurnId) await this.restoreRemoteTurns();
+      this.attached = true;
+    }
+    return identity;
+  }
+
+  async restoreRemoteTurns() {
+    const session = this.session;
+    const missing = [];
+    let cursor, found = false;
+    const seen = new Set();
+    do {
+      const page = await this.server.request("thread/turns/list", {
+        threadId: session.threadId, sortDirection: "desc", limit: 16, itemsView: "full", cursor,
+      });
+      for (const turn of page.data) {
+        if (turn.id === session.lastTurnId) { found = true; break; }
+        missing.push(turn);
+      }
+      cursor = page.nextCursor;
+      if (found || !cursor || seen.has(cursor)) break;
+      seen.add(cursor);
+    } while (seen.size < 64);
+    // A native rollback/branch may have removed the local anchor. Never
+    // append a different branch over the user's existing local transcript.
+    if (!found) throw new Error("Codex 会话分支已变化，请在官方客户端确认历史后新建会话。");
+    for (const turn of missing.reverse()) {
+      const restored = await restoreTurn(session, turn);
+      if (restored) {
+        this.turn = restored;
+        this.turn.emit = this.event;
+        this.event({ type: "agent_start" });
+      }
+    }
+  }
+
+  notify(method, params) {
+    if (params.threadId && params.threadId !== this.session.threadId) return;
+    if (method === "serverRequest/resolved") return this.ui.clear(params.requestId);
+    if (method === "thread/tokenUsage/updated" && !this.turn && !this.starting?.events) {
+      // A resume carries totals for turns performed by other clients, too.
+      // Establish the new baseline instead of charging them to our next turn.
+      return this.session.syncTokens(params.tokenUsage);
+    }
+    if (this.compacting && (method === "turn/completed" || method === "thread/compacted")) {
+      return this.endCompact(params.turn?.error?.message);
+    }
+    // Notifications can precede the turn/start acknowledgement on stdio.
+    if (this.starting?.events) {
+      this.starting.events.push([method, params]);
+      return;
+    }
+    const id = params.turnId || params.turn?.id;
+    if (this.attached && !this.turn && method === "turn/started" && id && id !== this.session.lastTurnId) {
+      // A turn started by a paired client is part of the same native thread.
+      this.turn = new CodexTurn({ id, session: this.session, emit: this.event });
+    }
+    if (!this.turn || (id && id !== this.turn.id)) return;
+    if (method === "turn/completed") void this.settle(params.turn);
+    else this.turn.notify(method, params);
+  }
+
+  async settle(result) {
+    const turn = this.turn;
+    if (!turn) return;
+    this.turn = null;
+    this.settling = true;
+    clearTimeout(this.stopTimer);
+    this.ui.clear();
+    await turn.settle(result);
+  }
+
+  async prompt(cmd) {
+    if (this.busy) throw new Error("Codex 正在执行，请先停止或排队。");
+    const user = promptInput(cmd);
+    const start = { cancelled: false };
+    this.starting = start;
+    try {
+      const identity = await this.connect();
+      if (this.turn) throw new Error("远程设备正在处理此会话，请等待本轮结束。");
+      if (start.cancelled) throw Object.assign(new Error("已取消发送。"), { cancelled: true });
+      const tier = identity.linked && identity.fast && this.model.fastTier ? this.model.fastTier : null;
+      const level = this.session.thinkingLevel;
+      const clientId = randomUUID();
+      start.events = [];
+      const { turn } = await this.server.request("turn/start", {
+        threadId: this.session.threadId, input: user.input, model: this.model.id, clientUserMessageId: clientId,
+        ...(this.model.reasoning ? { effort: level === "off" ? "none" : level } : {}),
+        ...(identity.linked ? { serviceTier: tier || "default" } : {}),
+      });
+      if (!turn?.id) throw new Error("Codex 未能启动本轮任务。");
+      this.turn = new CodexTurn({ id: turn.id, user: user.message, clientId, tier, session: this.session, emit: this.event });
+      this.starting = null;
+      for (const [method, params] of start.events) this.notify(method, params);
+      if (start.cancelled && this.turn) await this.abort();
+      return { disposition: "started" };
+    } finally {
+      this.starting = null;
+    }
+  }
+
+  async steer(cmd) {
+    const turn = this.turn;
+    if (!turn) throw new Error("本轮已结束。");
+    const { input, message } = promptInput(cmd);
+    const clientUserMessageId = randomUUID();
+    turn.steers.set(clientUserMessageId, message);
+    try {
+      await this.server.request("turn/steer", {
+        threadId: this.session.threadId, expectedTurnId: turn.id, input, clientUserMessageId,
+      });
+    } catch (error) {
+      turn.steers.delete(clientUserMessageId);
+      throw error;
+    }
+  }
+
+  async abort() {
+    if (this.starting) this.starting.cancelled = true;
+    const turn = this.turn;
+    if (!turn) return;
+    clearTimeout(this.stopTimer);
+    const stop = () => {
+      if (turn !== this.turn) return;
+      this.disconnect();
+      void this.settle({ status: "interrupted" });
+    };
+    this.stopTimer = setTimeout(stop, 5000);
+    try { await this.server.request("turn/interrupt", { threadId: this.session.threadId, turnId: turn.id }, 4500); }
+    catch { stop(); }
+  }
+
+  endCompact(error) {
+    this.compacting = false;
+    clearTimeout(this.compactTimer);
+    this.event({ type: "compaction_end", ...(error ? { error: codexError(error) } : {}) });
+  }
+
+  async command(cmd) {
+    const s = this.session;
+    if (this.busy && ["set_model", "set_thinking_level", "compact"].includes(cmd.type)) throw new Error("请等本轮完成后再操作。");
+    switch (cmd.type) {
+      case "get_state":
+        return { backend: "codex", sessionFile: s.file, sessionId: s.id, sessionName: s.name, model: this.model,
+          thinkingLevel: s.thinkingLevel, isStreaming: !!this.turn, isCompacting: !!this.compacting,
+          autoCompactionEnabled: true, messageCount: s.messageCount, agentVersion: this.kernel.snapshot().version };
+      case "get_available_models": return { models: this.kernel.snapshot().models };
+      case "get_available_thinking_levels": return { levels: this.model.levels, currentLevel: s.thinkingLevel };
+      case "get_commands": return { commands: [] };
+      case "get_messages": return { messages: this.turn?.messages || [] };
+      case "get_session_stats": return s.stats();
+      case "get_queue": case "clear_queue": return { steering: [], followUp: [] };
+      case "set_model": {
+        const model = this.kernel.snapshot().models.find(m => m.id === cmd.modelId);
+        if (!model || (cmd.provider && cmd.provider !== CODEX)) throw new Error("此模型不在 Codex 官方目录中。");
+        if (s.accountKey !== this.kernel.accountKey()) throw new Error("Codex 账号已更换，请新建会话。");
+        s.modelId = model.id;
+        this.model = model;
+        s.thinkingLevel = effortFor(model, s.thinkingLevel);
+        if (s.written) {
+          s.append({ type: "model_change", provider: CODEX, modelId: s.modelId });
+          s.append({ type: "thinking_level_change", thinkingLevel: s.thinkingLevel });
+        }
+        return model;
+      }
+      case "set_thinking_level":
+        s.thinkingLevel = effortFor(this.model, cmd.level);
+        if (s.written) s.append({ type: "thinking_level_change", thinkingLevel: s.thinkingLevel });
+        return { level: s.thinkingLevel };
+      case "new_session": await this.open(null, s.modelId, s.thinkingLevel); return { cancelled: false };
+      case "switch_session": await this.open(cmd.sessionPath); return { cancelled: false };
+      case "set_session_name":
+        s.name = String(cmd.name || "").trim();
+        if (s.written) s.append({ type: "session_info", name: s.name });
+        return { name: s.name };
+      case "prompt": return this.prompt(cmd);
+      case "steer": return this.steer(cmd);
+      case "abort": return this.abort();
+      case "extension_ui_response": return this.ui.respond(cmd);
+      case "compact":
+        if (!s.written) throw new Error("会话还没有内容。");
+        await this.connect();
+        this.compacting = true;
+        this.event({ type: "compaction_start" });
+        this.compactTimer = setTimeout(() => this.endCompact("Codex 压缩超时，请刷新会话。"), 300000);
+        this.compactTimer.unref();
+        try { await this.server.request("thread/compact/start", { threadId: s.threadId }); }
+        catch (error) { this.endCompact(error.message); throw error; }
+        return {};
+      default: throw new Error("Codex 内核不支持此操作。");
+    }
+  }
+
+  async sendCommand(cmd) {
+    const response = { type: "response", command: cmd.type };
+    try {
+      await this.ready;
+      if (!this.running) throw new Error("Codex 频道已停止。");
+      return { ...response, success: true, data: await this.command(cmd) };
+    } catch (error) {
+      return { ...response, success: false, error: codexError(error.message), ...(error.cancelled ? { cancelled: true } : {}) };
+    }
+  }
+
+  stop() {
+    if (!this.running) return;
+    this.running = false;
+    clearTimeout(this.stopTimer);
+    if (this.starting) this.starting.cancelled = true;
+    this.disconnect();
+    if (this.turn) void this.settle({ status: "interrupted" });
+    this.emit("exit", { intentional: true });
+  }
+}
+
+module.exports = { CodexAdapter };

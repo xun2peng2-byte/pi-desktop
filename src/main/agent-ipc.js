@@ -37,7 +37,14 @@ function registerNavigationIpc({ ipcMain, getAgentBridgesReady, channelManager }
     try {
       return { ok: true, data: await channelManager.switchToSession(file) };
     } catch (error) {
-      return errorResult(error);
+      const result = errorResult(error);
+      // The renderer may have already shown the history preview. Only the
+      // main process knows which channel actually survived the failed switch.
+      if (!result.stale) {
+        try { result.current = await channelManager.getActiveBundle(); }
+        catch (recoveryError) { console.warn("[pi-desktop] active session unavailable:", errorText(recoveryError)); }
+      }
+      return result;
     }
   });
   ipcMain.handle("pi:newSession", async (_event, cwd = null) => {
@@ -228,7 +235,7 @@ function validSessionFile(file, getSessionsRoot) {
   return target;
 }
 
-function registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSessions }) {
+function registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listedSession }) {
   ipcMain.handle("sessions:fileChanges", async (_event, file) => {
     try {
       const channel = channelManager.pool.get(file);
@@ -272,16 +279,15 @@ function registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSess
       return { ok: false, error: errorText(error) };
     }
   });
-  ipcMain.handle("sessions:subagent", (_event, file, toolCallId) => readSubagent(channelManager, listSessions, file, toolCallId));
+  ipcMain.handle("sessions:subagent", (_event, file, toolCallId) => readSubagent(channelManager, listedSession, file, toolCallId));
 }
 
-async function readSubagent(channelManager, listSessions, file, toolCallId) {
+async function readSubagent(channelManager, listedSession, file, toolCallId) {
   try {
     if (typeof file !== "string" || typeof toolCallId !== "string") throw new TypeError("子代理请求无效");
-    const known = await listSessions();
-    const normalized = path.resolve(file);
-    if (!known.some((session) => path.resolve(session.file) === normalized)) throw new Error("子代理所属会话不存在");
-    return { ok: true, exchange: await channelManager.historyStore.readToolExchange(file, toolCallId) };
+    const session = await listedSession(path.resolve(file));
+    if (!session) throw new Error("子代理所属会话不存在");
+    return { ok: true, exchange: await channelManager.historyStore.readToolExchange(session.file, toolCallId) };
   } catch (error) {
     return { ok: false, error: errorText(error) };
   }

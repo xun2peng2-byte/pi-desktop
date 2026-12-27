@@ -1,12 +1,11 @@
 "use strict";
 
 // 手机远程控制离线壳。
-// 关键是「先给缓存、后台再更新」：网络优先会让每次打开都卡在请求上，
-// 在移动网络下这一项就是打开慢的主要原因。
-const VERSION = "pi-remote-v9";
+// 每次发布静态资源时递增版本。安装完成才切换整套文件，避免手机每次启动
+// 都重下同一个脚本，也避免旧页面与新版样式、事件绑定混用。
+const VERSION = "pi-remote-v15";
 const CACHE = `pi-remote-shell-${VERSION}`;
 const SHELL = [
-  "./",
   "index.html",
   "styles.css",
   "app.js",
@@ -16,49 +15,35 @@ const SHELL = [
   "tool-icons.js",
   "manifest.webmanifest",
   "icon-192.png",
+  "icon-512.png",
 ];
 
 function scopeUrl(path) {
   return new URL(path, self.registration.scope).toString();
 }
 
+const assets = new Set(SHELL.map(scopeUrl));
+
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE)
-    .then((cache) => cache.addAll(SHELL.map(scopeUrl)))
+    .then((cache) => cache.addAll([...assets].map(url => new Request(url, { cache: "reload" }))))
     .then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(caches.keys()
-    .then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key))))
+    .then((keys) => Promise.all(keys.filter((key) => key.startsWith("pi-remote-shell-") && key !== CACHE).map((key) => caches.delete(key))))
     .then(() => self.clients.claim()));
 });
 
-function revalidate(request, cache) {
-  return fetch(request).then((response) => {
-    if (response && response.ok) cache.put(request, response.clone());
-    return response;
-  });
-}
-
 self.addEventListener("fetch", (event) => {
   const { request } = event;
-  if (request.method !== "GET" || new URL(request.url).origin !== self.location.origin) return;
-  event.respondWith(caches.open(CACHE).then(async (cache) => {
-    const cached = await cache.match(request, { ignoreSearch: true });
-    if (cached) {
-      // 命中即刻返回，同时后台静默更新，下次打开就是新版本。
-      event.waitUntil(revalidate(request, cache).catch(() => cached));
-      return cached;
-    }
-    try {
-      return await revalidate(request, cache);
-    } catch (error) {
-      const fallback = await cache.match(scopeUrl("index.html"));
-      if (fallback) return fallback;
-      throw error;
-    }
-  }));
+  if (request.method !== "GET") return;
+  const url = new URL(request.url);
+  url.search = "";
+  const key = url.href === self.registration.scope ? scopeUrl("index.html") : url.href;
+  if (!assets.has(key)) return;
+  event.respondWith(caches.open(CACHE).then(async cache => await cache.match(key) || fetch(request)));
 });
 
 self.addEventListener("push", (event) => {

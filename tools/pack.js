@@ -12,7 +12,10 @@ const ROOT = path.join(__dirname, "..");
 const PKG = require(path.join(ROOT, "package.json"));
 const PLATFORM_KEY = `${process.platform}-${process.arch}`;
 const { bundledRuntimeDir } = require("../src/main/runtime-root");
-const { listDirectoriesNamed, prunePackagedBundle, verifyPackagedBundle } = require("./package-prune");
+const {
+  BUILD_ONLY_TOOLS, includeAppDependency, includeNodeFile, includePiFile, listDirectoriesNamed,
+  prunePackagedBundle, verifyPackagedBundle,
+} = require("./package-prune");
 const { ARCHIVE_NAME } = require("./runtime-supplement");
 const { bundleRenderer } = require("./renderer-bundle");
 const { signManifest } = require("../src/main/update-signature");
@@ -72,8 +75,29 @@ function copy(source, destination) {
   fs.cpSync(source, destination, { recursive: true, verbatimSymlinks: true });
 }
 
+// 大目录按目录项类型一次遍历。只写实际发布的文件，保留 macOS 的可执行位及相对符号链接。
+function copyTree(source, destination, include, prefix = "") {
+  fs.mkdirSync(destination, { recursive: true });
+  for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
+    const relative = prefix + entry.name;
+    if (!include(relative, entry.name)) continue;
+    const from = path.join(source, entry.name);
+    const to = path.join(destination, entry.name);
+    if (entry.isDirectory()) copyTree(from, to, include, relative + "/");
+    else if (entry.isSymbolicLink()) fs.symlinkSync(fs.readlinkSync(from), to);
+    else fs.copyFileSync(from, to);
+  }
+}
+
 function sha256(file) {
-  return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+  const hash = crypto.createHash("sha256");
+  const buffer = Buffer.allocUnsafe(1024 * 1024);
+  const fd = fs.openSync(file, "r");
+  try {
+    let bytes;
+    while ((bytes = fs.readSync(fd, buffer))) hash.update(buffer.subarray(0, bytes));
+    return hash.digest("hex");
+  } finally { fs.closeSync(fd); }
 }
 
 function electronRuntime(vendorDir) {
@@ -88,13 +112,8 @@ function ensureElectron(vendorDir) {
   if (!fs.existsSync(electronRuntime(vendorDir))) throw new Error(`没有 ${PLATFORM_KEY} Electron 运行时`);
 }
 
-function removeDevelopmentAssets(appDir) {
-  const assets = path.join(appDir, "assets");
-  for (const file of fs.readdirSync(assets)) {
-    if (/^(electron-.*\.zip|pi-runtime-.*\.tar\.gz)$/i.test(file)) {
-      fs.rmSync(path.join(assets, file), { force: true });
-    }
-  }
+function includeAsset(relative) {
+  return !/^(electron-.*\.zip|pi-runtime-.*\.tar\.gz|editor\/pi-editor\.entry\.js)$/i.test(relative);
 }
 
 function removeDevelopmentPublisher(appDir) {
@@ -138,11 +157,10 @@ function removeDevelopmentWorkbench(appDir) {
 
 function normalizePackageSymlinks(packageRoot) {
   const visit = (directory) => {
-    for (const name of fs.readdirSync(directory)) {
-      const file = path.join(directory, name);
-      const stat = fs.lstatSync(file);
-      if (stat.isDirectory()) visit(file);
-      if (!stat.isSymbolicLink()) continue;
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      if (entry.isDirectory()) visit(path.join(directory, entry.name));
+      if (!entry.isSymbolicLink()) continue;
+      const file = path.join(directory, entry.name);
       const target = fs.readlinkSync(file);
       if (!path.isAbsolute(target)) continue;
       const marker = `${path.sep}node_modules${path.sep}`;
@@ -156,20 +174,35 @@ function normalizePackageSymlinks(packageRoot) {
   visit(packageRoot);
 }
 
+// Pi 通过自己的加载器提供 SDK 和运行时模块。只合并内置的 TS 工具，
+// 保留 JS 辅助模块的相对位置以及侧聊、SSH 助手的独立入口。
+function bundleDesktopTools(appDir) {
+  const dir = path.join(appDir, "src", "main", "extensions");
+  const { outputFiles, metafile } = require("esbuild").buildSync({
+    absWorkingDir: dir, entryPoints: ["desktop.ts"], platform: "node", target: "node22",
+    bundle: true, format: "esm", packages: "external", external: ["./*.js", "../*.js"],
+    minifyWhitespace: true, minifySyntax: true, write: false, metafile: true,
+  });
+  fs.writeFileSync(path.join(dir, "desktop.ts"), outputFiles[0].contents);
+  for (const name of Object.keys(metafile.inputs)) {
+    if (name !== "desktop.ts" && name.endsWith(".ts") && path.basename(name) === name) fs.unlinkSync(path.join(dir, name));
+  }
+}
+
 function copyApplication(appDir) {
   log("拷贝应用源码…");
   copy(path.join(ROOT, "src"), path.join(appDir, "src"));
-  copy(path.join(ROOT, "assets"), path.join(appDir, "assets"));
-  copy(path.join(ROOT, "tools"), path.join(appDir, "tools"));
-  copy(path.join(ROOT, "vendor", "pi"), path.join(appDir, "runtime", "pi"));
+  copyTree(path.join(ROOT, "assets"), path.join(appDir, "assets"), includeAsset);
+  copyTree(path.join(ROOT, "tools"), path.join(appDir, "tools"), (file) => !BUILD_ONLY_TOOLS.includes(file));
+  copyTree(path.join(ROOT, "vendor", "pi"), path.join(appDir, "runtime", "pi"), includePiFile);
   normalizePackageSymlinks(path.join(appDir, "runtime", "pi"));
   fs.copyFileSync(path.join(ROOT, "release-notes.js"), path.join(appDir, "release-notes.js"));
   fs.copyFileSync(path.join(ROOT, "package.json"), path.join(appDir, "package.json"));
   copyRuntimeDependencies(appDir);
-  removeDevelopmentAssets(appDir);
   removeDevelopmentPublisher(appDir);
   removeDevelopmentWorkbench(appDir);
-  const bundled = bundleRenderer({ appDir });
+  bundleDesktopTools(appDir);
+  const bundled = bundleRenderer({ appDir, minify: true });
   log(`渲染层已合并：${bundled.scripts} 个脚本 + ${bundled.styles} 个样式表，删除 ${bundled.removed} 个已合并散文件（${(bundled.removedBytes / 1024).toFixed(0)} KB）`);
 }
 
@@ -181,7 +214,7 @@ function copyRuntimeDependencies(appDir) {
     const packageDir = path.dirname(packageFile);
     const manifest = JSON.parse(fs.readFileSync(packageFile, "utf8"));
     copied.add(name);
-    copy(packageDir, path.join(appDir, "node_modules", ...name.split("/")));
+    copyTree(packageDir, path.join(appDir, "node_modules", ...name.split("/")), includeAppDependency, name + "/");
     for (const dependency of Object.keys(manifest.dependencies || {})) {
       copyPackage(dependency, [packageDir, ROOT]);
     }
@@ -198,7 +231,7 @@ async function copyNodeRuntime(appDir) {
   const destination = path.join(appDir, "runtime", "node");
   fs.mkdirSync(destination, { recursive: true });
   fs.writeFileSync(path.join(destination, "version.txt"), `v${runtime.resolvedVersion()}\n`);
-  copy(path.join(source, runtime.platformDirName()), path.join(destination, runtime.platformDirName()));
+  copyTree(path.join(source, runtime.platformDirName()), path.join(destination, runtime.platformDirName()), includeNodeFile);
   log(`已内置便携 Node（${runtime.platformDirName()}）`);
   return path.join(destination, path.relative(source, runtime.resolveNodeForSpawn()));
 }
@@ -221,8 +254,10 @@ async function copyBashRuntime(appDir) {
     log(`当前平台没有可打包的内置 bash：${prepared.reason}`);
     return;
   }
-  copy(runtime.vendorDir(), path.join(appDir, "runtime", "bash", runtime.platformDirName()));
-  log(`已内置 Git Bash ${prepared.version}（${runtime.platformDirName()}）`);
+  const archive = path.join(appDir, "runtime", "git-bash.tar.zst");
+  const info = await runtime.archiveBash(runtime.vendorDir(), archive);
+  log(`已内置 Git Bash ${prepared.version}（${info.files} 个文件，${(fs.statSync(archive).size / 1048576).toFixed(1)} MiB）`);
+  return info;
 }
 
 function prepareNativeUsageParser() {
@@ -257,10 +292,11 @@ async function populateApp(appDir, manifestUrl, mirrors = []) {
   copyApplication(appDir);
   const nodeExe = await copyNodeRuntime(appDir);
   await copySshRuntime(appDir);
-  await copyBashRuntime(appDir);
+  const bash = await copyBashRuntime(appDir);
   copyNativeUsageParser(appDir);
+  require("./build-windows-ui").buildWindowsUi(appDir);
   fs.writeFileSync(path.join(appDir, "runtime", "bundle.json"), JSON.stringify({
-    schema: 1, version: PKG.version, platform: process.platform, arch: process.arch,
+    schema: 1, version: PKG.version, platform: process.platform, arch: process.arch, bash,
   }, null, 2) + "\n");
   if (manifestUrl) {
     // mirrors：其他发布站点的同平台清单，客户端并行检查、取签名有效且版本最高的一份
@@ -287,18 +323,20 @@ function createRuntimeSupplement(appDir) {
     ["-czf", archive, "-C", runtimeDir, ...directories.map((dir) => path.relative(runtimeDir, dir))], "打包旧更新器兼容资源");
   const marker = path.join(runtimeDir, "bundle.json");
   const bundle = JSON.parse(fs.readFileSync(marker, "utf8"));
-  bundle.supplement = { sha256: sha256(archive), size: fs.statSync(archive).size };
+  const nodeRoot = path.join(runtimeDir, "node");
+  const nodeDirectories = directories.filter(dir => dir.startsWith(nodeRoot + path.sep))
+    .map(dir => path.relative(nodeRoot, dir).split(path.sep).join("/"));
+  bundle.supplement = { sha256: sha256(archive), size: fs.statSync(archive).size, nodeDirectories };
   fs.writeFileSync(marker, JSON.stringify(bundle, null, 2) + "\n");
 }
 
-function powershellQuote(value) {
-  return `'${value.replace(/'/g, "''")}'`;
-}
-
-function compressWindows(sourcePattern, destination) {
+function compressWindows(directory, destination, { contentsOnly = false } = {}) {
   fs.rmSync(destination, { force: true });
-  const command = `Compress-Archive -Path ${powershellQuote(sourcePattern)} -DestinationPath ${powershellQuote(destination)} -Force`;
-  run("powershell", ["-NoProfile", "-Command", command], "压缩 ZIP");
+  // 与兼容归档共用 Windows 自带的 bsdtar。流式写入 ZIP，保留点文件。
+  const base = contentsOnly ? directory : path.dirname(directory);
+  const entries = contentsOnly ? fs.readdirSync(directory) : [path.basename(directory)];
+  run(path.join(process.env.SystemRoot, "System32", "tar.exe"),
+    ["-a", "-cf", destination, "-C", base, ...entries], "压缩 ZIP");
 }
 
 function buildWindowsBundle(outDir) {
@@ -377,16 +415,6 @@ function writeManifest(updateDir, manifestUrl, updatePackage, packageType) {
   fs.writeFileSync(path.join(updateDir, "latest.json"), JSON.stringify(signed, null, 2) + "\n");
 }
 
-function createWindowsUpdate(appDir, updatePackage) {
-  const stage = path.join(path.dirname(updatePackage), ".stage-app");
-  copy(appDir, stage);
-  for (const file of fs.readdirSync(path.join(stage, "assets"))) {
-    if (/^(electron|pi-runtime)-.*\.(zip|tar\.gz)$/i.test(file)) fs.rmSync(path.join(stage, "assets", file), { force: true });
-  }
-  compressWindows(path.join(stage, "*"), updatePackage);
-  fs.rmSync(stage, { recursive: true, force: true });
-}
-
 function createMacUpdate(appPath, updatePackage, zipPath) {
   const mac = require("./macos-package");
   if (!fs.existsSync(zipPath)) mac.zipApp(appPath, zipPath);
@@ -420,6 +448,7 @@ async function main() {
   const pruneReport = prunePackagedBundle({
     appDir: bundle.appDir,
     bundleRoot: process.platform === "darwin" ? bundle.appPath : outDir,
+    filteredCopy: true,
   });
   createRuntimeSupplement(bundle.appDir);
   verifyPackagedBundle({
@@ -452,7 +481,7 @@ async function main() {
     fs.mkdirSync(updateDir, { recursive: true });
     const updatePackage = path.join(updateDir, `app-${PKG.version}.zip`);
     if (process.platform === "darwin") createMacUpdate(bundle.appPath, updatePackage, zipPath);
-    else createWindowsUpdate(bundle.appDir, updatePackage);
+    else compressWindows(bundle.appDir, updatePackage, { contentsOnly: true });
     writeManifest(updateDir, manifestUrl, updatePackage, process.platform === "darwin" ? "app-bundle" : "app-files");
     log(`已生成 ${path.relative(ROOT, path.join(updateDir, "latest.json"))}`);
   }
@@ -467,10 +496,13 @@ if (require.main === module) {
 }
 
 module.exports = {
+  bundleDesktopTools,
   copyRuntimeDependencies,
   copyNativeUsageParser,
   prepareNativeUsageParser,
-  removeDevelopmentAssets,
+  compressWindows,
+  copyTree,
+  includeAsset,
   removeDevelopmentPublisher,
   removeDevelopmentWorkbench,
   run,

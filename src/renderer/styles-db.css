@@ -555,6 +555,8 @@ td.dbg-cell.active-cell { box-shadow: inset 0 0 0 1.5px var(--accent); }
 }
 
 .dbg-table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
+.dbg-table.windowed { table-layout: fixed; overflow-anchor: none; }
+.dbg-table .dbg-spacer td { padding: 0; border: 0; height: 0; line-height: 0; }
 .dbg-table th {
   position: sticky; top: 0; z-index: 2;
   background: var(--bg-panel); color: var(--text-dim);

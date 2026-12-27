@@ -3,6 +3,7 @@
 const { genuiGuidanceFor } = require("./genui/guidance");
 const { visibleMessageText } = require("../renderer/thinking-filter");
 const { errorText } = require("./error-text");
+const path = require("node:path");
 
 const LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 const SYSTEM = [
@@ -94,6 +95,7 @@ function registerSideChatIpc({ ipcMain, createClient, resolveCliPath, cwd, getEn
           buildArgs: (cli, mapPath) => [
             mapPath(cli), "--mode", "rpc", "--no-session", "--no-tools", "--no-mcp",
             "--no-extensions", "--no-skills", "--no-context-files", "--no-themes", "--no-prompt-templates",
+            ...(model?.startsWith("pi-chatgpt/") ? ["--extension", mapPath(path.join(__dirname, "extensions", "chatgpt.ts"))] : []),
             "--system-prompt", systemPrompt,
             ...(model ? ["--model", model] : []),
             ...(LEVELS.has(thinking) ? ["--thinking", thinking] : []),

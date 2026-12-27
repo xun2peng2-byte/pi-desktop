@@ -7,8 +7,8 @@ async function execute(operation) {
   if (operation === "latest-version") return runtime.latestVersion();
   if (operation === "install") return runtime.installOrUpdatePi();
   if (operation === "prepare-startup") {
-    await require("./node-runtime").ensureNode({ restoreBundled: true });
-    return runtime.ensureHealthyVendored();
+    const preparedNode = await require("./node-runtime").ensureNode({ restoreBundled: true });
+    return runtime.ensureHealthyVendored({ useCachedCheck: true, preparedNode });
   }
   if (operation === "verify-bundle") {
     const root = require("path").join(__dirname, "..");

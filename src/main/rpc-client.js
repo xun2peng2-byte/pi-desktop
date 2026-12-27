@@ -17,22 +17,7 @@ const { getAgentEnvironment } = require("./agent-environment");
 // 仅从 RPC 可用工具中排除，普通 pi TUI 不受影响。
 const DESKTOP_EXTENSION_PATHS = Object.freeze([
   path.join(__dirname, "extensions", "chatgpt.ts"),
-  path.join(__dirname, "extensions", "codex-remote-compaction.ts"),
-  path.join(__dirname, "extensions", "todo-batch.ts"),
-  path.join(__dirname, "extensions", "desktop-tools.ts"),
-  path.join(__dirname, "extensions", "browser-tools.ts"),
-  path.join(__dirname, "extensions", "image-tools.ts"),
-  path.join(__dirname, "extensions", "artifact-tools.ts"),
-  path.join(__dirname, "extensions", "genui-state.ts"),
-  path.join(__dirname, "extensions", "plan-mode.ts"),
-  path.join(__dirname, "extensions", "memory-tools.ts"),
-  path.join(__dirname, "extensions", "apply-patch.ts"),
-  path.join(__dirname, "extensions", "ssh-tools.ts"),
-  path.join(__dirname, "extensions", "database-tools.ts"),
-  path.join(__dirname, "extensions", "vision-tools.ts"),
-  path.join(__dirname, "extensions", "test-runner.ts"),
-  path.join(__dirname, "extensions", "context-meter.ts"),
-  path.join(__dirname, "extensions", "desktop-integration.ts"),
+  path.join(__dirname, "extensions", "desktop.ts"),
 ]);
 
 // DEV_WORKBENCH_BEGIN

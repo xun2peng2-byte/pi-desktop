@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 // 会话内查找（Ctrl+F）：CSS Custom Highlight API 高亮，不改写消息 DOM，
 // 流式增量渲染 / 分页重建都不受干扰；聊天区变更后防抖重扫。
-// ponytail: 只搜用户消息与助手正文，折叠的工具输出不搜（要搜先展开）。
+// 用户消息与助手正文。输入搜索词才挂载本地未显示的历史块，磁盘历史仍按页读取。
 // ---------------------------------------------------------------------------
 
 window.ChatFind = (() => {
@@ -14,6 +14,7 @@ window.ChatFind = (() => {
   let bar = null;
   let input = null;
   let countEl = null;
+  let earlierButton = null;
   let ranges = [];
   let activeIndex = -1;
   let observer = null;
@@ -28,7 +29,8 @@ window.ChatFind = (() => {
     bar.hidden = true;
     bar.innerHTML =
       '<input id="chat-find-input" type="text" placeholder="在会话中查找…" aria-label="在会话中查找" spellcheck="false" />' +
-      '<span id="chat-find-count" class="chat-find-count"></span>' +
+      '<span id="chat-find-count" class="chat-find-count" role="status"></span>' +
+      '<button type="button" data-find="earlier" data-tip="加载上一页消息并查找" hidden>更早</button>' +
       '<button type="button" data-find="prev" data-tip="上一个（Shift+Enter）" aria-label="上一个">' +
         '<svg viewBox="0 0 16 16"><path d="M8 4.5v7M4.5 8L8 4.5 11.5 8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>' +
       '<button type="button" data-find="next" data-tip="下一个（Enter）" aria-label="下一个">' +
@@ -38,7 +40,11 @@ window.ChatFind = (() => {
     document.querySelector(".chat-scroll-region").appendChild(bar);
     input = bar.querySelector("#chat-find-input");
     countEl = bar.querySelector("#chat-find-count");
-    input.addEventListener("input", () => scheduleScan(80, { scrollToFirst: true }));
+    earlierButton = bar.querySelector('[data-find="earlier"]');
+    input.addEventListener("input", event => {
+      if (!event.isComposing) scheduleScan(80, { scrollToFirst: true });
+    });
+    input.addEventListener("compositionend", () => scheduleScan(80, { scrollToFirst: true }));
     input.addEventListener("keydown", (e) => {
       if (PiPlatform.isImeKey(e)) return;
       if (e.key === "Enter") {
@@ -66,9 +72,25 @@ window.ChatFind = (() => {
       const btn = e.target.closest("[data-find]");
       if (!btn) return;
       if (btn.dataset.find === "close") { close(); els.input.focus(); }
+      else if (btn === earlierButton) loadEarlierMatches();
       else navigate(btn.dataset.find === "next" ? 1 : -1);
     });
     return bar;
+  }
+
+  async function loadEarlierMatches() {
+    const history = state.history;
+    earlierButton.disabled = true;
+    try {
+      await loadEarlierHistoryPage();
+      if (!isOpen() || state.history !== history) return;
+      clearTimeout(rescanTimer);
+      activeIndex = -1;
+      scan({ scrollToFirst: true });
+      input.focus();
+    } finally {
+      earlierButton.disabled = false;
+    }
   }
 
   function isOpen() {
@@ -123,7 +145,7 @@ window.ChatFind = (() => {
   /** 收集可见的用户消息与助手正文容器（过滤被折叠隐藏的节点） */
   function* searchRoots() {
     for (const root of els.chat.querySelectorAll(".msg-user-line .user-text, .msg-assistant .assistant-body")) {
-      if (root.closest("[hidden]") || root.offsetParent === null) continue;
+      if (root.closest("[hidden], .hidden, .assistant-without-prose")) continue;
       yield root;
     }
   }
@@ -134,7 +156,7 @@ window.ChatFind = (() => {
     if (typeof stickToBottom !== "undefined") stickToBottom = false;
     if (typeof updateChatScrollButton === "function") updateChatScrollButton();
     const el = range.startContainer.parentElement;
-    if (el) el.scrollIntoView({ block: "center", behavior: "smooth" });
+    if (el) el.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
   }
 
   function scan({ scrollToFirst = false } = {}) {
@@ -145,21 +167,18 @@ window.ChatFind = (() => {
     lastScannedQuery = query;
     ranges = [];
     if (query) {
-      const needle = query.toLowerCase();
+      if (state.renderStart > 0) insertEarlierBlocks(0);
+      const pattern = new RegExp(query.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&"), "giu");
       for (const root of searchRoots()) {
         const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
         let node;
         while ((node = walker.nextNode())) {
-          const hay = node.nodeValue.toLowerCase();
-          let from = 0;
-          let at = hay.indexOf(needle, from);
-          while (at !== -1) {
+          for (const match of node.nodeValue.matchAll(pattern)) {
+            if (node.parentElement.closest("[hidden], .hidden, .reasoning-row, .code-actions")) break;
             const range = document.createRange();
-            range.setStart(node, at);
-            range.setEnd(node, at + needle.length);
+            range.setStart(node, match.index);
+            range.setEnd(node, match.index + match[0].length);
             ranges.push(range);
-            from = at + needle.length;
-            at = hay.indexOf(needle, from);
           }
         }
       }
@@ -178,15 +197,22 @@ window.ChatFind = (() => {
     }
   }
 
-  function paint() {
+  function paint(rebuild = true) {
+    earlierButton.hidden = !state.history?.hasMore;
     const partialSuffix = state.history && state.history.hasMore ? "（已载入）" : "";
     if (!("highlights" in CSS)) {
       countEl.textContent = ranges.length ? `${ranges.length} 个结果${partialSuffix}` : "";
       return;
     }
-    CSS.highlights.delete(HIGHLIGHT_ALL);
+    if (rebuild) {
+      CSS.highlights.delete(HIGHLIGHT_ALL);
+      if (ranges.length) {
+        const all = new Highlight();
+        for (const range of ranges) all.add(range);
+        CSS.highlights.set(HIGHLIGHT_ALL, all);
+      }
+    }
     CSS.highlights.delete(HIGHLIGHT_ACTIVE);
-    if (ranges.length) CSS.highlights.set(HIGHLIGHT_ALL, new Highlight(...ranges));
     if (activeIndex >= 0 && ranges[activeIndex]) {
       CSS.highlights.set(HIGHLIGHT_ACTIVE, new Highlight(ranges[activeIndex]));
     }
@@ -198,7 +224,7 @@ window.ChatFind = (() => {
   function navigate(delta) {
     if (!ranges.length) return;
     activeIndex = (activeIndex + delta + ranges.length) % ranges.length;
-    paint();
+    paint(false);
     scrollRangeIntoView(ranges[activeIndex]);
   }
 

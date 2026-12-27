@@ -207,7 +207,9 @@ window.WorkspaceTabs = (() => {
   }
 
   async function activateSession(tab) {
-    const already = activeId === tab.id && ctx.state.activeFile === tab.file;
+    // sessionEntryFor 复用同一个标签对象。等待 RPC 时标签可能已指向下一次点击的文件。
+    const { id, file } = tab;
+    const already = activeId === id && ctx.state.activeFile === file && !ctx.state.sessionPreparing;
     // 会话已经切到用户眼前（含从 Git / 数据库视图回到同一个会话）：它的完成通知立即算已读。
     NotificationCenter.markSessionSeen(tab.file);
     activeId = tab.id;
@@ -217,10 +219,11 @@ window.WorkspaceTabs = (() => {
     render();
     if (clearedDone) renderSessionList();
     persist();
-    if (already) return;
-    const ok = await ctx.switchToSession(tab.file);
-    if (ok || activeId !== tab.id) return;
-    removeFailedSession(tab);
+    if (already) return true;
+    const ok = await ctx.switchToSession(file);
+    if (activeId !== id || tab.id !== id) return false;
+    if (!ok) removeFailedSession(tab);
+    return !!ok;
   }
 
   /** 会话加载失败（文件被删等）：摘掉会话条目，中栏回落到空状态 */
@@ -505,7 +508,7 @@ window.WorkspaceTabs = (() => {
 
   /** 侧栏点击会话：替换会话视图条目并激活（切换由 switchToSession 完成） */
   function openSession(file) {
-    activate(sessionEntryFor(file).id);
+    return activate(sessionEntryFor(file).id);
   }
 
   /** 新会话的后端尚未返回 sessionFile：只建立前端条目，不触发会话切换 RPC。 */

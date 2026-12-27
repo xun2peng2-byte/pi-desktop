@@ -13,7 +13,7 @@ const PiPlatform = (() => {
   const MAC_SYMBOLS = { Ctrl: "⌘", Control: "⌃", Alt: "⌥", Shift: "⇧", Enter: "↩" };
   const MAC_ORDER = ["⌃", "⌥", "⇧", "⌘"];
   const KEEP_CONTROL = new Set(["Tab", "`", "Space"]);
-  const COMBO = /\b(?:Ctrl|Shift|Alt)(?:\+(?:Ctrl|Shift|Alt|Space|Enter|Tab|Delete|Esc|[A-Za-z0-9`/]))*/g;
+  const COMBO = /\b(?:Ctrl|Shift|Alt)(?:\+(?:Ctrl|Shift|Alt|Space|Enter|Tab|Delete|Esc|[A-Za-z0-9`/=-]))*/g;
   const MAC_MOD_CN = /\b(Ctrl|Shift|Alt)\+(?=[\u4e00-\u9fff])/g;
 
   if (typeof document !== "undefined") {

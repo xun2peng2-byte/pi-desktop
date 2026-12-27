@@ -11,7 +11,8 @@ const DCP_TAG_RE = /<dcp-id>[\s\S]*?<\/dcp-id>|<dcp-system-reminder>[\s\S]*?<\/d
 
 function stripDcpTags(text) {
   if (text == null) return "";
-  return String(text).replace(DCP_TAG_RE, "");
+  const str = String(text);
+  return str.includes("<dcp-") ? str.replace(DCP_TAG_RE, "") : str;
 }
 
 function isThinkingTagNamePrefix(fragment) {
@@ -36,7 +37,9 @@ function incompleteTagStart(text) {
  * sanitized in order without exposing a partial reasoning block.
  */
 function stripThinking(text, state = { depth: 0, pending: "" }) {
-  const source = `${state.pending || ""}${stripDcpTags(text)}`;
+  const cleaned = stripDcpTags(text);
+  if (state.depth === 0 && !state.pending && !cleaned.includes("<")) return cleaned;
+  const source = `${state.pending || ""}${cleaned}`;
   state.pending = "";
 
   const pendingStart = incompleteTagStart(source);

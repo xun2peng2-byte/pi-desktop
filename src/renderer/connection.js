@@ -14,6 +14,7 @@ function syncNotificationSeen(file) {
 function historyPageMatchesBundle(page, data) {
   const history = data && data.history;
   if (!page || !history) return false;
+  if (page.revision && history.revision) return page.revision === history.revision;
   if (!!page.partialStart !== !!history.partialStart || !!page.partialEnd !== !!history.partialEnd) return false;
   return JSON.stringify(page.messages || []) === JSON.stringify(data.messages || []);
 }
@@ -64,6 +65,7 @@ function applyConnectData(data, { retainConversation = false, adoptDraft = false
     renderSessionList();
   }
   state.session = data.state;
+  if (data.kernels) state.kernels = data.kernels;
   state.activeFile = (data.state && data.state.sessionFile) || null;
   if (adoptPending) window.SideChat?.adopt(composerOwner?.key);
   syncNotificationSeen(state.activeFile);
@@ -313,7 +315,7 @@ async function connectTo(cwd, startupSessions = null) {
       rebuildChat();
       setConnDot("disconnected");
       if (!(res && (res.stale || res.cancelled))) {
-        toast(`pi 启动失败：${res && res.error}`, "error", 12000);
+        toast(`会话内核启动失败：${res && res.error}`, "error", 12000);
       }
       return false;
     }

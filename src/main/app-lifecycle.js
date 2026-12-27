@@ -81,7 +81,7 @@ async function initializeStartup(rawOptions) {
         // 运行时损坏时会联网重装 Pi，必须走已确定的代理。
         await proxyReady;
         const health = await preparePiRuntime();
-        smokeLog(`startup Pi runtime ready: ${health.action || "none"} / ${health.version || "verified"}`);
+        smokeLog(`startup Pi runtime ready: ${health.action || "none"} / ${health.cached ? "cached" : health.version || "verified"}`);
       }
       const startupCli = resolvePiCli();
       if (startupCli) {

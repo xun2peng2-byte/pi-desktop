@@ -405,7 +405,7 @@ html[data-platform="mac"]:not([data-fullscreen="true"]) .sidebar-brand { padding
   line-height: 1;
   transform: translateY(-1px);
 }
-.brand-name { font-size: var(--fs-xl); font-weight: 600; letter-spacing: 0.01em; color: var(--text); line-height: 24px; white-space: nowrap; }
+.brand-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-xl); font-weight: 600; letter-spacing: 0.01em; color: var(--text); line-height: 24px; white-space: nowrap; }
 .sidebar-toggle { margin-left: auto; width: 28px; height: 28px; min-width: 28px; border-radius: 50%; color: var(--text-dim); }
 .sidebar-toggle svg { width: 17px; height: 17px; }
 .sidebar-toggle.active { background: none; }
@@ -752,6 +752,17 @@ body.col-resizing * { cursor: col-resize !important; }
 }
 .session-filter::placeholder { color: var(--text-faint); }
 .session-filter:focus { border-color: var(--accent-border); box-shadow: var(--ring); }
+.sidebar-search .filter-icon { top: 15px; }
+.session-search-help:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 3px 8px;
+  padding: 6px 4px 0;
+  color: var(--text-faint);
+  font-size: var(--fs-xs);
+}
+.session-search-help [role="status"] { color: var(--text-dim); }
 
 /* 工作区树：工作区行（文件夹图标 + 名称）下挂会话行；图标槽 16px 与会话状态槽对齐 */
 .project-list { overflow: visible; }

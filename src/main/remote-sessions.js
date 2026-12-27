@@ -13,6 +13,9 @@ function textOfMessage(message) {
   if (!message || typeof message !== "object") return "";
   if (typeof message.content === "string") return message.content;
   if (!Array.isArray(message.content)) return "";
+  if (message.content.length === 1 && message.content[0]?.type === "text" && typeof message.content[0].text === "string") {
+    return message.content[0].text;
+  }
   return message.content
     .filter((part) => part && part.type === "text" && typeof part.text === "string")
     .map((part) => part.text)
@@ -81,11 +84,17 @@ class RemoteSessionIndex {
       entry.running = true;
       entry.error = "";
     }
-    if (event.type === "agent_settled" || event.type === "__rpc_exit__") entry.running = false;
+    if (event.type === "agent_settled" || event.type === "__rpc_exit__") {
+      entry.running = false;
+      entry.commands = null;
+    }
     if (event.type === "extension_ui_request" && event.id) entry.attention = true;
     if (event.type === "auto_retry_failed") entry.error = "自动继续失败";
     if (event.type === "message_end" || event.type === "message_start" || event.type === "message_update") {
-      const text = preview(textOfMessage(event.message));
+      const source = textOfMessage(event.message);
+      if (!source || (event.type === "message_update" && beforePreview.length === PREVIEW_CHARS + 1
+        && source.startsWith(beforePreview.slice(0, PREVIEW_CHARS)) && source.length > PREVIEW_CHARS)) return false;
+      const text = preview(source);
       if (text && !/\[\[pi-desktop:(?:auto-retry|restart-recovery)\]\]/.test(text)) entry.preview = text;
     }
     const changed = before !== stateOf(entry) || beforePreview !== entry.preview;
@@ -140,6 +149,7 @@ class RemoteSessionIndex {
         file: session.file,
         cwd: session.cwd || "",
         project: projectName(session.cwd),
+        backend: session.backend,
         title: session.name || session.title || "",
         mtime: Number.isFinite(session.mtime) ? session.mtime : 0,
       });
@@ -162,6 +172,7 @@ class RemoteSessionIndex {
       const attention = !!(entry && entry.attention) || !!(channel && channel.pendingUi);
       const merged = {
         ...session,
+        backend: channel?.backend || session.backend || "pi",
         running,
         attention,
         error: entry ? entry.error : "",

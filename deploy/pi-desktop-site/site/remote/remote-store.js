@@ -5,8 +5,9 @@
 // 网络追平在后台进行，用户看不到白屏。
 (function attachStore(global) {
   const DB_NAME = "pi-remote";
-  const DB_VERSION = 1;
+  const DB_VERSION = 2;
   const STORE = "sessions";
+  const SUMMARY = "bySavedAt";
   const DEVICE_KEY = "pi-remote-device";
   const SETTINGS_KEY = "pi-remote-settings";
   const MAX_CACHED_SESSIONS = 20;
@@ -127,9 +128,16 @@
       }
       request.onupgradeneeded = () => {
         const db = request.result;
-        if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: "file" });
+        const store = db.objectStoreNames.contains(STORE) ? request.transaction.objectStore(STORE)
+          : db.createObjectStore(STORE, { keyPath: "file" });
+        store.createIndex(SUMMARY, ["savedAt", "file", "title", "cwd"]);
       };
-      request.onsuccess = () => resolve(request.result);
+      request.onsuccess = () => {
+        const db = request.result;
+        db.onversionchange = () => { db.close(); dbPromise = null; };
+        resolve(db);
+      };
+      request.onblocked = () => resolve(null);
       request.onerror = () => resolve(null);
       return undefined;
     });
@@ -160,14 +168,33 @@
 
   function saveSession(file, payload) {
     if (!file) return Promise.resolve(false);
-    return run("readwrite", (store) => store.put({
-      file,
-      savedAt: Date.now(),
-      bundle: payload.bundle || null,
-      messages: Array.isArray(payload.messages) ? payload.messages.slice(-200) : [],
-      title: payload.title || "",
-      cwd: payload.cwd || "",
-    })).then((value) => value !== null);
+    return run("readwrite", (store) => {
+      const request = store.put({
+        file,
+        savedAt: Date.now(),
+        bundle: payload.bundle ? { ...payload.bundle, messages: undefined } : null,
+        messages: Array.isArray(payload.messages) ? payload.messages.slice(-200) : [],
+        title: payload.title || "",
+        cwd: payload.cwd || "",
+      });
+      // Keep the bound in the same transaction. Indexed keys do not decode message bodies.
+      const count = store.count();
+      count.onsuccess = () => {
+        let excess = count.result - MAX_CACHED_SESSIONS;
+        if (excess <= 0) return;
+        const oldest = store.index(SUMMARY).openKeyCursor();
+        oldest.onsuccess = () => {
+          const row = oldest.result;
+          if (!row) return;
+          if (row.primaryKey !== file) {
+            store.delete(row.primaryKey);
+            excess--;
+          }
+          if (excess > 0) row.continue();
+        };
+      };
+      return request;
+    }).then((value) => value !== null);
   }
 
   function loadSession(file) {
@@ -176,8 +203,17 @@
   }
 
   function listSessions() {
-    return run("readonly", (store) => store.getAll()).then((rows) => (Array.isArray(rows) ? rows : [])
-      .sort((left, right) => (right.savedAt || 0) - (left.savedAt || 0)));
+    const rows = [];
+    return run("readonly", store => {
+      const cursor = store.index(SUMMARY).openKeyCursor(null, "prev");
+      cursor.onsuccess = () => {
+        const item = cursor.result;
+        if (!item) return;
+        const [savedAt, file, title, cwd] = item.key;
+        rows.push({ savedAt, file, title, cwd });
+        item.continue();
+      };
+    }).then(() => rows);
   }
 
   /** 只保留最近若干个会话缓存，避免长期使用后无限增长。 */

@@ -10,6 +10,8 @@ window.DbGrid = (() => {
   const CELL_TIP_LIMIT = 240;
   const INITIAL_ROW_CHUNK = 60;
   const ROW_CHUNK_SIZE = 220;
+  const CHUNK_CELLS = 3000;
+  const WINDOW_MARGIN = 12;
   const HTML_SPECIAL_RE = /[&<>"']/;
   const fastEsc = (s) => (HTML_SPECIAL_RE.test(s) ? escapeHtml(s) : s);
   const TX_KEY = "piDesktop.dbTxMode";
@@ -38,6 +40,7 @@ window.DbGrid = (() => {
       disposed: false,
       renderToken: 0,
       renderedRows: 0,
+      rowWindow: null,
       chunkState: null,
       chunkRafHandle: null,
       chunkFallbackHandle: null,
@@ -57,6 +60,7 @@ window.DbGrid = (() => {
       refresh: () => load(g),
       dispose: () => {
         g.disposed = true;
+        closeRowWindow(g);
         cancelChunkRender(g);
         closePopovers(g);
         closeRowMenu(g);
@@ -312,9 +316,9 @@ window.DbGrid = (() => {
 
   /** 结果模式的本地排序（稳定排序；数字按数值、空值排最后） */
   function sortedRows(tab) {
-    const rows = (tab.baseRows || []).slice();
+    const rows = tab.baseRows || [];
     const order = (tab.orderBy || [])[0];
-    if (!order) return rows;
+    if (!order) return rows.slice();
     const dir = order.dir === "desc" ? -1 : 1;
     const col = order.column;
     // 预提取排序键（Schwartzian transform），避免 O(N log N) 比较期重复创建 Collator/Number/String。
@@ -431,8 +435,17 @@ window.DbGrid = (() => {
     const rows = tab.rows || [];
     const end = Math.min(rows.length, state.nextRow + limitCount);
     if (end > state.nextRow) {
-      const html = rowsRangeHtml(g, tab, state.colInfo, state.nextRow, end);
-      state.tbody.insertAdjacentHTML("beforeend", html);
+      if (state.ordered) {
+        const batch = state.ordered.slice(state.nextRow, end);
+        for (let i = 0; i < batch.length; i++) {
+          setResultIndex(batch[i], state.nextRow + i);
+          if (g.selectedRows.has(state.nextRow + i)) batch[i].classList.add("selected");
+        }
+        state.tbody.append(...batch);
+      } else {
+        const html = rowsRangeHtml(g, tab, state.colInfo, state.nextRow, end);
+        state.tbody.insertAdjacentHTML("beforeend", html);
+      }
       state.nextRow = end;
       g.renderedRows = end;
     }
@@ -448,13 +461,15 @@ window.DbGrid = (() => {
 
   function scheduleNextChunk(g) {
     if (g.disposed || !g.chunkState || g.chunkRafHandle != null || g.chunkFallbackHandle != null) return;
+    const columns = g.chunkState.columns;
+    const count = Math.min(ROW_CHUNK_SIZE, Math.max(1, Math.floor(CHUNK_CELLS / columns)));
     const run = () => {
       clearChunkTimers(g);
-      appendRowChunk(g, ROW_CHUNK_SIZE);
+      appendRowChunk(g, count);
     };
     if (typeof requestAnimationFrame === "function" && (!document || !document.hidden)) {
       g.chunkRafHandle = requestAnimationFrame(run);
-      // Electron 窗口被遮挡或隐藏时 rAF 可能被 Chromium 暂停：保底短定时器避免停在首批 80 行。
+      // Electron 窗口被遮挡时 rAF 可能暂停，定时器保证剩余行仍能挂载。
       g.chunkFallbackHandle = setTimeout(run, 32);
     } else {
       g.chunkFallbackHandle = setTimeout(run, 0);
@@ -463,23 +478,95 @@ window.DbGrid = (() => {
 
   function flushPendingRows(g) {
     if (!g.chunkState) return;
-    const state = g.chunkState;
     clearChunkTimers(g);
-    g.chunkState = null;
-    if (g.disposed || state.token !== g.renderToken || !state.tbody) return;
-    const { tab } = g;
-    const rows = tab.rows || [];
-    if (state.nextRow < rows.length) {
-      state.tbody.insertAdjacentHTML("beforeend", rowsRangeHtml(g, tab, state.colInfo, state.nextRow, rows.length));
-      g.renderedRows = rows.length;
+    appendRowChunk(g, Infinity);
+  }
+
+  // 只读结果的行高固定。完整数据仍在 tab.rows，DOM 只保留可见行和上下缓冲。
+  // 过滤时索引指向原始行号，复制、聚合和键盘选区继续使用同一组行号。
+  function closeRowWindow(g) {
+    if (!g.rowWindow) return;
+    const { observer, table } = g.rowWindow;
+    observer.disconnect();
+    table.classList.remove("windowed");
+    table.removeAttribute("aria-rowcount");
+    g.rowWindow = null;
+  }
+
+  function createRowWindow(g, table, scroll, colInfo) {
+    const body = table.tBodies[0];
+    const spacer = () => {
+      const tr = body.insertRow();
+      tr.className = "dbg-spacer";
+      tr.setAttribute("aria-hidden", "true");
+      tr.insertCell().colSpan = colInfo.length + 1;
+      return tr;
+    };
+    const view = { table, scroll, body, colInfo, top: spacer(), bottom: spacer(),
+      from: 0, to: 0, rowHeight: 33, indices: null };
+    g.rowWindow = view;
+    view.observer = new ResizeObserver(() => {
+      if (g.rowWindow !== view || !scroll.clientHeight) return;
+      const sample = body.querySelector("tr[data-row]");
+      if (!sample) return;
+      const height = sample.getBoundingClientRect().height;
+      if (height !== view.rowHeight) {
+        view.rowHeight = height;
+        view.top.style.height = view.from * height + "px";
+        view.bottom.style.height = ((view.indices || g.tab.rows).length - view.to) * height + "px";
+      }
+      if (!table.classList.contains("windowed")) {
+        // 按首屏内容确定列宽，避免滚动到不同长度的字段时横向跳动。
+        const headers = [...table.tHead.rows[0].cells];
+        const widths = headers.map(th => th.getBoundingClientRect().width);
+        headers.forEach((th, i) => { th.style.width = widths[i] + "px"; });
+        table.classList.add("windowed");
+      }
+      drawRowWindow(g);
+    });
+    view.observer.observe(scroll);
+  }
+
+  function drawRowWindow(g, reset = false, focus = null) {
+    const view = g.rowWindow;
+    const { scroll, rowHeight, indices, colInfo, body, top, bottom } = view;
+    const count = indices ? indices.length : g.tab.rows.length;
+    const first = focus ?? Math.floor(scroll.scrollTop / rowHeight);
+    const visible = focus == null ? Math.ceil(scroll.clientHeight / rowHeight) + 1 : 1;
+    const capacity = Math.max(INITIAL_ROW_CHUNK, visible + 2 * WINDOW_MARGIN);
+    const start = Math.max(0, Math.min(count - capacity, first - WINDOW_MARGIN));
+    const end = Math.min(count, start + capacity);
+    const buffered = first >= view.from + 3 && first + visible <= view.to - 3;
+    if (!reset && (buffered || (start === view.from && end === view.to))) return;
+    const range = (a, b) => rowsRangeHtml(g, g.tab, colInfo, a, b, indices);
+    if (reset || start >= view.to || end <= view.from) {
+      body.replaceChildren(top, bottom);
+      bottom.insertAdjacentHTML("beforebegin", range(start, end));
+    } else {
+      // 滚动时复用重叠区域，避免重建正在查看或横向选中的单元格。
+      for (let i = view.from; i < start; i++) top.nextElementSibling.remove();
+      for (let i = view.to; i > end; i--) bottom.previousElementSibling.remove();
+      if (start < view.from) top.insertAdjacentHTML("afterend", range(start, view.from));
+      if (end > view.to) bottom.insertAdjacentHTML("beforebegin", range(view.to, end));
     }
-    if (tab.newRows && tab.newRows.length) {
-      state.tbody.insertAdjacentHTML("beforeend", tab.newRows.map((nr, ni) => newRowHtml(tab, state.colInfo, nr, ni)).join(""));
-    }
+    view.from = start;
+    view.to = end;
+    top.style.height = start * rowHeight + "px";
+    bottom.style.height = (count - end) * rowHeight + "px";
+    if (reset) view.table.setAttribute("aria-rowcount", String(count + 1));
+  }
+
+  function ensureResultRow(g, ri) {
+    const view = g.rowWindow;
+    if (view) {
+      const slot = view.indices ? view.indices.indexOf(ri) : ri;
+      if (slot >= 0 && (slot < view.from || slot >= view.to)) drawRowWindow(g, false, slot);
+    } else if (ri >= g.renderedRows && g.chunkState) flushPendingRows(g);
   }
 
   function renderTable(g, { sync = false } = {}) {
     cancelChunkRender(g);
+    closeRowWindow(g);
     const token = ++g.renderToken;
     const { tab } = g;
     const scrollWrap = g.el.querySelector(".dbg-scroll");
@@ -496,8 +583,10 @@ window.DbGrid = (() => {
     const rows = tab.rows || [];
     const hasFilter = !!(g.findText && g.findText.trim()) || g.localFilters.size > 0;
     const preserveDeepViewport = prevScrollTop > 0 || !!(g.activeCell && g.activeCell.ri != null && g.activeCell.ri >= INITIAL_ROW_CHUNK);
-    const chunked = !sync && !hasFilter && !preserveDeepViewport && rows.length > INITIAL_ROW_CHUNK && !(tab.newRows && tab.newRows.length);
-    const firstEnd = chunked ? INITIAL_ROW_CHUNK : rows.length;
+    const windowed = !sync && tab.mode === "result" && tab.readonly && rows.length > INITIAL_ROW_CHUNK * 2
+      && rows.length * (cols.length + 1) > CHUNK_CELLS;
+    const chunked = !windowed && !sync && !hasFilter && !preserveDeepViewport && rows.length > INITIAL_ROW_CHUNK && !(tab.newRows && tab.newRows.length);
+    const firstEnd = windowed ? 0 : chunked ? INITIAL_ROW_CHUNK : rows.length;
     const initialBody = rowsRangeHtml(g, tab, colInfo, 0, firstEnd) +
       (chunked ? "" : tab.newRows.map((nr, ni) => newRowHtml(tab, colInfo, nr, ni)).join(""));
     table.innerHTML = theadHtml(tab, cols) + `<tbody>${initialBody}</tbody>`;
@@ -508,8 +597,9 @@ window.DbGrid = (() => {
     } else {
       empty.textContent = "";
     }
-    if (chunked) {
-      g.chunkState = { token, colInfo, nextRow: firstEnd, tbody: table.tBodies[0] || table.querySelector("tbody") };
+    if (windowed) createRowWindow(g, table, scrollWrap, colInfo);
+    else if (chunked) {
+      g.chunkState = { token, colInfo, columns: colInfo.length + 1, nextRow: firstEnd, tbody: table.tBodies[0] };
       scheduleNextChunk(g);
     }
     applyRowVisibility(g);
@@ -550,7 +640,7 @@ window.DbGrid = (() => {
       .join("")}</tr></thead>`;
   }
 
-  function rowsRangeHtml(g, tab, colInfo, start, end) {
+  function rowsRangeHtml(g, tab, colInfo, start, end, indices = null) {
     const rows = tab.rows || [];
     const parts = new Array(Math.max(0, end - start));
     const offset = tab.page * tab.pageSize;
@@ -560,7 +650,8 @@ window.DbGrid = (() => {
     const activeRi = g.activeCell && g.activeCell.ni == null ? g.activeCell.ri : -1;
     const activeCol = activeRi >= 0 ? g.activeCell.col : null;
     const jumpHtml = `<button class="dbg-fk-jump" data-gaction="fk-jump" data-tip="打开关联行" aria-label="打开关联行">${DbViews.icon("jump")}</button>`;
-    for (let ri = start; ri < end; ri++) {
+    for (let slot = start; slot < end; slot++) {
+      const ri = indices ? indices[slot] : slot;
       const row = rows[ri];
       const edited = hasEdits ? tab.edits.get(ri) : null;
       const deleted = hasDeleted && tab.deleted.has(ri);
@@ -581,7 +672,8 @@ window.DbGrid = (() => {
         cells += `<td class="${cls}" data-ri="${ri}" data-col="${c.escName}">${cellDisplay(val, isNull)}${fk ? jumpHtml : ""}</td>`;
       }
       const trCls = deleted ? (selected ? "row-deleted selected" : "row-deleted") : (selected ? "selected" : "");
-      parts[ri - start] = `<tr${trCls ? ` class="${trCls}"` : ""} data-row="${ri}"><td class="dbg-rn">${ri + 1 + offset}</td>${cells}</tr>`;
+      const position = g.rowWindow ? ` aria-rowindex="${slot + 2}"` : "";
+      parts[slot - start] = `<tr${trCls ? ` class="${trCls}"` : ""} data-row="${ri}"${position}><td class="dbg-rn">${ri + 1 + offset}</td>${cells}</tr>`;
     }
     return parts.join("");
   }
@@ -744,17 +836,71 @@ window.DbGrid = (() => {
   // 排序 / 分页 / 过滤
   // ---------------------------------------------------------------------------
 
+  function setResultIndex(row, ri) {
+    const index = String(ri);
+    if (row.dataset.row === index) return;
+    row.dataset.row = index;
+    row.cells[0].textContent = String(ri + 1);
+    for (let c = 1; c < row.cells.length; c++) row.cells[c].dataset.ri = index;
+  }
+
+  /** 已经显示完整的结果集只改行顺序和行号，无需重建几千个单元格及其提示、外键按钮。 */
+  function reorderResultRows(g, table, previous) {
+    if (g.chunkState || g.editor || !previous.length) return false;
+    const body = table.tBodies[0];
+    const rows = Array.from(body.rows);
+    if (rows.length !== previous.length) return false;
+    const nodes = new Map(previous.map((row, index) => [row, rows[index]]));
+    const ordered = g.tab.rows.map(row => nodes.get(row));
+    if (nodes.size !== rows.length || ordered.includes(undefined)) return false;
+    const columns = rows[0].cells.length;
+    const changes = ordered.reduce((n, row, index) => n + Number(rows[index] !== row), 0);
+    const scroll = g.el.querySelector(".dbg-scroll");
+    const chunked = changes * columns > CHUNK_CELLS * 2 && !g.hadRowFilter && !scroll.scrollTop && !scroll.scrollLeft;
+    for (const el of body.querySelectorAll(".selected, .active-cell")) el.classList.remove("selected", "active-cell");
+    if (chunked) {
+      // 只在首屏分批重排。深滚动和本地过滤需要立即保留完整的滚动范围。
+      body.replaceChildren();
+      g.chunkState = { token: ++g.renderToken, ordered, columns, nextRow: 0, tbody: body };
+      appendRowChunk(g, INITIAL_ROW_CHUNK);
+    } else if (changes) {
+      let next = body.firstElementChild;
+      for (let i = 0; i < ordered.length; i++) {
+        const row = ordered[i];
+        if (row === next) next = next.nextElementSibling;
+        else body.insertBefore(row, next);
+        setResultIndex(row, i);
+      }
+    }
+    return true;
+  }
+
+  function refreshResultOrder(g, previous) {
+    const table = g.el.querySelector(".dbg-table");
+    if (!g.rowWindow && !reorderResultRows(g, table, previous)) return renderTable(g);
+    const order = g.tab.orderBy[0];
+    for (const th of table.tHead.querySelectorAll("th[data-col]")) {
+      const dir = order?.column === th.dataset.col ? order.dir : "";
+      th.classList.toggle("sorted", !!dir);
+      th.querySelector(".dbg-sort").textContent = dir === "asc" ? "↑" : dir === "desc" ? "↓" : "";
+    }
+    applyRowVisibility(g);
+    renderAgg(g);
+    renderRecord(g);
+  }
+
   function toggleSort(g, col) {
     const { tab } = g;
     if (tab.mode === "result") {
       if (dirtyCount(tab)) return g.ctx.toast("先提交或回滚待定更改，再排序", "warning", 2400);
       const cur = tab.orderBy.find((o) => o.column === col);
       tab.orderBy = !cur ? [{ column: col, dir: "asc" }] : cur.dir === "asc" ? [{ column: col, dir: "desc" }] : [];
+      const previous = tab.rows;
       tab.rows = sortedRows(tab);
       g.selectedRows.clear();
       g.anchorRow = -1;
       g.activeCell = null;
-      renderTable(g);
+      refreshResultOrder(g, previous);
       renderEditBar(g);
       return;
     }
@@ -2127,6 +2273,19 @@ window.DbGrid = (() => {
     const { tab } = g;
     const needle = (g.findText || "").trim().toLowerCase();
     const hasFilter = !!needle || g.localFilters.size > 0;
+    const cols = hasFilter ? visibleColumns(tab) : [];
+    const matches = ri => matchesLocalFilters(tab, ri, g.localFilters)
+      && (!needle || cols.some(col => cellRawText(tab, ri, col.name).toLowerCase().includes(needle)));
+    if (g.rowWindow) {
+      const view = g.rowWindow;
+      view.indices = hasFilter ? [] : null;
+      if (hasFilter) {
+        for (let ri = 0; ri < tab.rows.length; ri++) if (matches(ri)) view.indices.push(ri);
+      }
+      drawRowWindow(g, true);
+      renderLocalFilterBar(g, view.indices?.length ?? tab.rows.length);
+      return;
+    }
     if (!hasFilter) {
       if (g.hadRowFilter) {
         g.hadRowFilter = false;
@@ -2139,21 +2298,10 @@ window.DbGrid = (() => {
     }
     flushPendingRows(g);
     g.hadRowFilter = true;
-    const cols = visibleColumns(tab);
     let visible = 0;
     for (const tr of g.el.querySelectorAll("tr[data-row]")) {
       const ri = Number(tr.dataset.row);
-      let show = matchesLocalFilters(tab, ri, g.localFilters);
-      if (show && needle) {
-        let hit = false;
-        for (let ci = 0; ci < cols.length; ci++) {
-          if (cellRawText(tab, ri, cols[ci].name).toLowerCase().includes(needle)) {
-            hit = true;
-            break;
-          }
-        }
-        show = hit;
-      }
+      const show = matches(ri);
       tr.hidden = !show;
       if (show) visible++;
     }
@@ -2493,7 +2641,7 @@ window.DbGrid = (() => {
   function focusCell(g, ri, col) {
     const tab = g.tab;
     if (!tab.rows || !tab.rows[ri] || !col) return;
-    if (ri >= g.renderedRows && g.chunkState) flushPendingRows(g);
+    ensureResultRow(g, ri);
     g.selectionMode = "cell";
     g.selectedRows.clear();
     g.selectedRows.add(ri);
@@ -2517,10 +2665,16 @@ window.DbGrid = (() => {
     const cur = g.activeCell && g.activeCell.ri != null ? g.activeCell : { ri: dRow > 0 ? -1 : total, col: cols[0] };
     let ri = cur.ri + dRow;
     // 跳过本地过滤 / 查找隐藏的行
-    while (ri >= 0 && ri < total) {
-      const tr = g.el.querySelector(`tr[data-row="${ri}"]`);
-      if (!tr || !tr.hidden) break;
-      ri += dRow || 1;
+    const indices = g.rowWindow?.indices;
+    if (indices) {
+      if (!indices.length) return;
+      ri = dRow < 0 ? indices.findLast(i => i <= ri) ?? indices[0] : indices.find(i => i >= ri) ?? indices.at(-1);
+    } else if (g.hadRowFilter) {
+      while (ri >= 0 && ri < total) {
+        const tr = g.el.querySelector(`tr[data-row="${ri}"]`);
+        if (!tr || !tr.hidden) break;
+        ri += dRow || 1;
+      }
     }
     ri = Math.max(0, Math.min(total - 1, ri));
     const ci = Math.max(0, Math.min(cols.length - 1, Math.max(0, cols.indexOf(cur.col)) + dCol));
@@ -2546,6 +2700,7 @@ window.DbGrid = (() => {
     const scrollWrap = el.querySelector(".dbg-scroll");
     if (scrollWrap) {
       scrollWrap.addEventListener("scroll", () => {
+        if (g.rowWindow) return drawRowWindow(g);
         if (g.chunkState && scrollWrap.scrollTop + scrollWrap.clientHeight >= scrollWrap.scrollHeight - 400) {
           flushPendingRows(g);
         }
@@ -2772,7 +2927,7 @@ window.DbGrid = (() => {
           // Shift+↑↓：扩展行选区（同列合计跟着变）
           const total = (g.tab.rows || []).length;
           const ri = Math.max(0, Math.min(total - 1, g.activeCell.ri + (ev.key === "ArrowUp" ? -1 : 1)));
-          if (ri >= g.renderedRows && g.chunkState) flushPendingRows(g);
+          ensureResultRow(g, ri);
           g.activeCell = { ...g.activeCell, ri };
           rangeSelect(g, g.anchorRow >= 0 ? g.anchorRow : ri, ri);
           const td = g.el.querySelector(`td[data-ri="${ri}"][data-col="${CSS.escape(g.activeCell.col)}"]`);
@@ -2783,7 +2938,7 @@ window.DbGrid = (() => {
         moveActive(g, ev.key === "ArrowUp" ? -1 : ev.key === "ArrowDown" ? 1 : 0, ev.key === "ArrowLeft" ? -1 : ev.key === "ArrowRight" ? 1 : 0);
       } else if ((ev.key === "Enter" || ev.key === "F2") && g.activeCell && g.activeCell.col) {
         const ac = g.activeCell;
-        if (ac.ri != null && ac.ri >= g.renderedRows && g.chunkState) flushPendingRows(g);
+        if (ac.ri != null) ensureResultRow(g, ac.ri);
         const td = ac.ni != null
           ? g.el.querySelector(`td[data-ni="${ac.ni}"][data-col="${CSS.escape(ac.col)}"]`)
           : g.el.querySelector(`td[data-ri="${ac.ri}"][data-col="${CSS.escape(ac.col)}"]`);

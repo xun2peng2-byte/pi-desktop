@@ -2,11 +2,7 @@
 
 const { errorText } = require("./error-text");
 
-const ANTIGRAVITY_PROVIDER_ID = "antigravity-acp";
-
-function providerBackend(provider) {
-  return provider === ANTIGRAVITY_PROVIDER_ID ? ANTIGRAVITY_PROVIDER_ID : "pi";
-}
+const { providerBackend } = require("./chat-kernels");
 
 function channelBackend(channel) {
   return (channel && channel.backend) || "pi";
@@ -150,7 +146,7 @@ function createChannelSettings({ sessionSettings, getLastSelectedModel, getLastS
         const response = await channel.client.sendCommand({ type: "set_thinking_level", level: desiredThinking });
         assertTarget();
         if (response && response.success) {
-          remember(channel, { thinkingLevel: desiredThinking });
+          remember(channel, { thinkingLevel: response.data?.level || desiredThinking });
           changed = true;
         } else {
           smokeLog(`new_session thinking restore failed: ${(response && response.error) || "unknown error"}`);
@@ -197,7 +193,7 @@ function createChannelSettings({ sessionSettings, getLastSelectedModel, getLastS
     if (rememberedThinking && rememberedThinking !== currentThinking) {
       const thinkingRes = await channel.client.sendCommand({ type: "set_thinking_level", level: rememberedThinking }).catch(() => null);
       if (thinkingRes && thinkingRes.success) {
-        remember(channel, { thinkingLevel: rememberedThinking });
+        remember(channel, { thinkingLevel: thinkingRes.data?.level || rememberedThinking });
         changed = true;
       }
     }

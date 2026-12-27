@@ -35,7 +35,8 @@ function validatePiRuntime(piDir, nodeExe, { spawn = spawnSync, writeStamp = tru
     // 候选自检不继承个人凭据、项目配置或已保存 MCP 服务。
     const allowed = new Set(["PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TMP", "TEMP", "NODE_COMPILE_CACHE", "PI_TEST_ROOT", "PI_TEST_ARTIFACT_DIR"]);
     const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => allowed.has(key.toUpperCase()))),
-      HOME: temp, USERPROFILE: temp, XDG_CONFIG_HOME: path.join(temp, "config"), CODEX_HOME: path.join(temp, "codex"),
+      HOME: temp, USERPROFILE: temp, TMP: temp, TEMP: temp, TMPDIR: temp,
+      XDG_CONFIG_HOME: path.join(temp, "config"), CODEX_HOME: path.join(temp, "codex"),
       PI_CODING_AGENT_DIR: path.join(temp, "agent"), PI_CODING_AGENT_SESSION_DIR: path.join(temp, "sessions"),
       PI_SKIP_VERSION_CHECK: "1", PI_OFFLINE: "1" };
     const result = spawn(nodeExe, [path.join(__dirname, "pi-candidate-check.mjs"), piDir, temp], {

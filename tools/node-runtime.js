@@ -176,6 +176,12 @@ function npmVersionOk(executable) {
 function restoreBundledNode() {
   const supplement = runtimeSupplement(BUNDLED_ROOT);
   if (!supplement || path.resolve(NODE_DIR) === path.resolve(BUNDLED_NODE_DIR)) return null;
+  // 只有旧更新器丢失了嵌套 vendor 目录才需要恢复一份 Node。
+  // 首次安装直接使用只读包内的 Node/npm，避免在用户目录重复写入整个发行版。
+  if (!hasLocalNode() && supplement.nodeDirectories?.every(dir => fs.existsSync(path.join(BUNDLED_NODE_DIR, dir)))) {
+    const bundled = bundledNodeExePath();
+    if (nodeVersionOk(bundled) && npmVersionOk(bundled)) return bundled;
+  }
   const stamp = path.join(NODE_DIR, ".runtime-supplement");
   let restoredHash;
   try { restoredHash = fs.readFileSync(stamp, "utf8").trim(); } catch { /* First restoration. */ }

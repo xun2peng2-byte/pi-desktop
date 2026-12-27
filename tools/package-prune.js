@@ -54,6 +54,28 @@ function emptyReport() {
   return { removedBytes: 0, removedEntries: 0 };
 }
 
+// 这些文件在写入包之前即可排除。只对已发布 JS 的 SDK 剔除原始源码，
+// 其余依赖可能直接加载 TS、文档模板或随包的许可文件。
+const PI_SOURCE_DIRS = new Set(["node_modules/openai/src", "node_modules/@anthropic-ai/sdk/src"]);
+const DECLARATION = /\.d\.(?:ts|mts|cts)$/;
+const PACKAGE_DOC = /^(?:readme|changelog|history)\.(?:md|markdown|rst|txt)$/i;
+function includePiFile(relative, name) {
+  if (relative === "docs" || relative === "examples" || PI_SOURCE_DIRS.has(relative)) return false;
+  if (name.endsWith(".map")) return false;
+  return !relative.startsWith("node_modules/") || !(DECLARATION.test(name) || PACKAGE_DOC.test(name));
+}
+
+function includeNodeFile(_relative, name) {
+  return name !== "include" && name !== "share" && name !== "corepack"
+    && !name.endsWith(".map") && !/^(?:CHANGELOG|README)\.md$/i.test(name);
+}
+
+function includeAppDependency(relative, name) {
+  if (relative === "@xterm/xterm/src" || relative === "@xterm/addon-fit/src") return false;
+  if (relative.startsWith("node-pty/prebuilds/") && relative.split("/")[2] !== `${process.platform}-${process.arch}`) return false;
+  return !name.endsWith(".pdb") && !name.endsWith(".map") && !DECLARATION.test(name);
+}
+
 function pruneRuntimeDependencies(appDir, { platform = process.platform, arch = process.arch } = {}) {
   const report = emptyReport();
   const modules = path.join(appDir, "node_modules");
@@ -76,7 +98,7 @@ function pruneRuntimeDependencies(appDir, { platform = process.platform, arch = 
     removeTarget(path.join(nodePty, name), report);
   }
   removeTarget(path.join(nodePty, "binding.gyp"), report);
-  removeMatchingFiles(modules, (_file, name) => name.endsWith(".pdb") || name.endsWith(".map"), report);
+  removeMatchingFiles(modules, (_file, name) => name.endsWith(".pdb") || name.endsWith(".map") || DECLARATION.test(name), report);
   return report;
 }
 
@@ -89,8 +111,7 @@ function prunePiSeed(appDir) {
   // Windows 首次启动按文件逐个扫描：pi 依赖里的类型声明与包文档不参与运行，
   // 却占了 node_modules 里四干多个文件。
   const piModules = path.join(piRoot, "node_modules");
-  removeMatchingFiles(piModules, (_file, name) => /\.d\.(ts|mts|cts)$/.test(name), report);
-  removeMatchingFiles(piModules, (_file, name) => /^(readme|changelog|history)\.(md|markdown|rst|txt)$/i.test(name), report);
+  removeMatchingFiles(piModules, (_file, name) => DECLARATION.test(name) || PACKAGE_DOC.test(name), report);
   return report;
 }
 
@@ -241,13 +262,9 @@ function verifyPackagedBundle({ appDir, bundleRoot, platform = process.platform,
   }
   const debugFiles = listMatchingFiles(modules, (_file, name) => name.endsWith(".pdb") || name.endsWith(".map"));
   if (debugFiles.length) errors.push(`运行时依赖仍包含 ${debugFiles.length} 个 PDB/source map`);
-  const piMaps = listMatchingFiles(piRoot, (_file, name) => name.endsWith(".map"));
-  if (piMaps.length) errors.push(`Pi 种子仍包含 ${piMaps.length} 个 source map`);
-  const piModules = path.join(piRoot, "node_modules");
-  const piDeclarations = listMatchingFiles(piModules, (_file, name) => /\.d\.(ts|mts|cts)$/.test(name));
-  if (piDeclarations.length) errors.push(`Pi 依赖仍包含 ${piDeclarations.length} 个类型声明文件`);
-  const piDocs = listMatchingFiles(piModules, (_file, name) => /^(readme|changelog|history)\.(md|markdown|rst|txt)$/i.test(name));
-  if (piDocs.length) errors.push(`Pi 依赖仍包含 ${piDocs.length} 个包文档`);
+  const piExtras = listMatchingFiles(piRoot, (file, name) =>
+    !includePiFile(path.relative(piRoot, file).split(path.sep).join("/"), name));
+  if (piExtras.length) errors.push(`Pi 种子仍包含 ${piExtras.length} 个开发文件`);
   const portableNodeRoot = bundledRuntimeDir(appDir, "node");
   const nodeMaps = listMatchingFiles(portableNodeRoot, (_file, name) => name.endsWith(".map"));
   if (nodeMaps.length) errors.push(`便携 Node 仍包含 ${nodeMaps.length} 个 source map`);
@@ -304,8 +321,11 @@ function verifyPackagedBundle({ appDir, bundleRoot, platform = process.platform,
 // 新增的运行时脚本默认随包，最坏是多带几 KB，而不会让包内缺文件。
 const BUILD_ONLY_TOOLS = [
   "bash-runtime.js",
+  "build-editor.js",
   "build-native-usage.js",
+  "build-windows-ui.js",
   "build-terminal-specs.js",
+  "check-extensions.js",
   "ci-release.ps1",
   "contract-probes",
   "installer",
@@ -313,12 +333,14 @@ const BUILD_ONLY_TOOLS = [
   "make-icon.js",
   "pack.js",
   "package-prune.js",
+  "perf-benchmark.js",
   "perf-smoke.js",
   "pi-experimental-probe.mjs",
   "pi-offline-asset.js",
   "pi-performance-probe.js",
   "prepare-electron.js",
   "release.config.example.json",
+  "release.config.json",
   "release.js",
   "renderer-bundle.js",
   "ssh-runtime.js",
@@ -333,12 +355,10 @@ function pruneBuildTools(appDir) {
   return report;
 }
 
-function prunePackagedBundle({ appDir, bundleRoot, platform = process.platform, arch = process.arch }) {
+function prunePackagedBundle({ appDir, bundleRoot, platform = process.platform, arch = process.arch, filteredCopy = false }) {
   const reports = [
-    pruneBuildTools(appDir),
+    ...filteredCopy ? [] : [pruneBuildTools(appDir), prunePiSeed(appDir), prunePortableNode(appDir)],
     pruneRuntimeDependencies(appDir, { platform, arch }),
-    prunePiSeed(appDir),
-    prunePortableNode(appDir),
     pruneElectronLocales(bundleRoot, { platform }),
   ];
   return reports.reduce(
@@ -352,6 +372,9 @@ function prunePackagedBundle({ appDir, bundleRoot, platform = process.platform, 
 
 module.exports = {
   BUILD_ONLY_TOOLS,
+  includeAppDependency,
+  includeNodeFile,
+  includePiFile,
   listDirectoriesNamed,
   listMatchingFiles,
   pruneElectronLocales,

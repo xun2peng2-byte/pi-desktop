@@ -7,7 +7,7 @@ const PLAN_CUSTOM_TYPE = "pi-desktop-plan-mode";
 
 // 会改动文件、远程主机，或能运行任意代码的工具：计划模式下一律拦截
 const BLOCKED_TOOLS = new Set([
-  "edit", "write", "apply_patch", "powershell", "generate_image", "ssh_exec", "ssh_transfer", "test_run", "test_cancel",
+  "edit", "write", "apply_patch", "powershell", "generate_image", "ssh_exec", "ssh_transfer", "test_run", "test_cancel", "window_debug",
 ]);
 
 // 浏览器只允许打开和查看页面；点击、输入、执行脚本，以及往项目里写截图 / 诊断 / 跟踪文件都留到执行阶段

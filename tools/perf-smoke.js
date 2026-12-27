@@ -11,6 +11,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
+const { buildTaskEnvironment } = require("../src/main/extensions/test-runner-core");
 
 const ROOT = path.join(__dirname, "..");
 const PKG = require(path.join(ROOT, "package.json"));
@@ -58,7 +59,7 @@ function packagedRuntime() {
 }
 
 function actionsSource() {
-  // 与真实使用一致：应用已经停在某个项目里，用户直接按 Ctrl+N 开无项目新会话。
+  // 与 sidebar-layout.js 的 Ctrl+N 保持一致，在当前工作区操作。
   // domInteractive 取的是渲染层自己的时间线（脚本+样式解析执行完）——主进程的
   // did-finish-load 会被启动期的同步工作拖延，不能用来衡量渲染层。
   return `
@@ -67,13 +68,13 @@ function actionsSource() {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const nav = performance.getEntriesByType("navigation")[0] || {};
   log("dom-interactive", Math.round(nav.domInteractive || 0));
-  await sleep(3000); // 等启动预热与常驻备胎就绪
+  await sleep(3000);
   const firstNew = performance.now();
-  await createUnscopedSession();
+  await beginNewSession();
   log("ctrl+n", Math.round(performance.now() - firstNew));
   await sleep(800);
   const secondNew = performance.now();
-  await createUnscopedSession();
+  await beginNewSession();
   log("ctrl+n-warm", Math.round(performance.now() - secondNew));
   log("done");
 })().catch((error) => console.log("[perf] error", (error && error.message) || error));
@@ -83,10 +84,30 @@ function actionsSource() {
 /** 预置配置：让应用启动时就停在项目里（真实使用姿势），而不是空项目。 */
 function seedConfig(runDir, projectDir) {
   fs.writeFileSync(path.join(runDir, "udd", "pi-desktop-config.json"), JSON.stringify({
+    chatKernelMode: "pi",
     projects: [projectDir],
     pinnedProjects: [],
     lastCwd: projectDir,
   }, null, 2));
+}
+
+// 固定离线 Pi 内核与干净的用户目录，避免机器上已登录的其它 CLI 改变基准负载。
+function benchmarkEnvironment(runDir, script, quitMs) {
+  const agentDir = path.join(runDir, "agent");
+  const layout = {
+    root: runDir, agentDir, sessionDir: path.join(agentDir, "sessions"),
+    temp: path.join(runDir, "tmp"), home: path.join(runDir, "home"),
+    codexHome: path.join(runDir, "codex"), artifactDir: path.join(runDir, "artifacts"),
+  };
+  for (const dir of Object.values(layout)) fs.mkdirSync(dir, { recursive: true });
+  const env = buildTaskEnvironment(process.env, layout, {
+    PI_DESKTOP_SMOKE_LOG: path.join(runDir, "smoke.log"),
+    PI_DESKTOP_SMOKE_QUIT_MS: String(quitMs),
+    PI_DESKTOP_SMOKE_JS: script,
+  });
+  for (const key of ["NODE_COMPILE_CACHE", "PI_CLI_PATH", "PI_DESKTOP_RUNTIME_ROOT", "PI_DESKTOP_BUNDLED_ROOT",
+    "JITI_FS_CACHE", "ELECTRON_RUN_AS_NODE"]) delete env[key];
+  return env;
 }
 
 function milestoneSeconds(lines, pattern) {
@@ -156,16 +177,7 @@ async function runOnce({ runtime, index, baseDir, keep }) {
   fs.mkdirSync(path.join(runDir, "udd"), { recursive: true });
   seedConfig(runDir, projectDir);
   const smokeLog = path.join(runDir, "smoke.log");
-  const env = {
-    ...process.env,
-    PI_DESKTOP_SMOKE_LOG: smokeLog,
-    PI_DESKTOP_SMOKE_HIDDEN: "1",
-    PI_DESKTOP_SMOKE_QUIT_MS: String(SMOKE_QUIT_MS),
-    PI_DESKTOP_SMOKE_JS: actionsSource(),
-    PI_CODING_AGENT_DIR: path.join(runDir, "agent"),
-  };
-  // 缓存目录按「Node + pi 版本」共享，外层的自定义值会掩盖真实路径。
-  delete env.NODE_COMPILE_CACHE;
+  const env = benchmarkEnvironment(runDir, actionsSource(), SMOKE_QUIT_MS);
 
   const startedAt = Date.now();
   const child = spawn(runtime.command, [...runtime.args, `--user-data-dir=${path.join(runDir, "udd")}`], {
@@ -249,7 +261,7 @@ async function main() {
     窗口创建: median(measured.map((run) => run.windowAt)),
     "渲染层脚本+样式（DOM 可交互）": median(measured.map((run) => run.domInteractive)),
     频道就绪: median(measured.map((run) => run.channelAt)),
-    "Ctrl+N（池已回收）": median(measured.map((run) => run.ctrlN)),
+    "Ctrl+N（当前项目）": median(measured.map((run) => run.ctrlN)),
     "Ctrl+N（热）": median(measured.map((run) => run.ctrlNWarm)),
   };
   for (const [label, value] of Object.entries(summary)) {
@@ -268,4 +280,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { actionsSource, parseArgs, median, devRuntime, packagedRuntime, waitForSettle, seedConfig };
+module.exports = { actionsSource, benchmarkEnvironment, parseArgs, median, devRuntime, packagedRuntime, waitForSettle, seedConfig };

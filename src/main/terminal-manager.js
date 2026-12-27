@@ -540,6 +540,11 @@ class TerminalManager {
     }));
   }
 
+  setBundledBashPath(file) {
+    this.bundledBashPath = file;
+    this.profilesCache = null;
+  }
+
   listProfiles({ force = false } = {}) {
     const now = Date.now();
     if (!force && this.profilesCache && this.profilesCache.env === this.env && (now - this.profilesCache.time) < PROFILES_CACHE_TTL_MS) {

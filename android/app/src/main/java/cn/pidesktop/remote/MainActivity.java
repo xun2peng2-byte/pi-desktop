@@ -1,0 +1,656 @@
+package cn.pidesktop.remote;
+
+import android.content.Context;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
+import android.content.res.Configuration;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.InputFilter;
+import android.text.InputType;
+import android.text.method.PasswordTransformationMethod;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
+import android.view.inputmethod.EditorInfo;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import androidx.activity.ComponentActivity;
+import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+
+import com.journeyapps.barcodescanner.ScanContract;
+import com.journeyapps.barcodescanner.ScanOptions;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.net.URI;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.UUID;
+import java.util.function.Consumer;
+
+import static cn.pidesktop.remote.Ui.M;
+import static cn.pidesktop.remote.Ui.W;
+import static cn.pidesktop.remote.Wire.obj;
+
+public final class MainActivity extends ComponentActivity implements Relay.Listener {
+    final Handler main = new Handler(Looper.getMainLooper());
+    private record Request(Consumer<JSONObject> callback, Runnable timeout, boolean inlineRead) {}
+    private final Map<String, Request> waiting = new LinkedHashMap<>();
+    private Consumer<Uri> saveResult;
+    private final Map<String, String> drafts = new LinkedHashMap<>();
+    private HostStore store;
+    private LinearLayout root;
+    private Relay relay;
+    private Inbox inbox;
+    private Inbox.Position inboxPosition;
+    private Chat chat;
+    final RemoteTools tools = new RemoteTools(this);
+    private boolean suspended, foreground, creating;
+    private final Runnable suspend = this::suspendIfNeeded;
+    private void suspendIfNeeded() {
+        if (!foreground && relay != null) {
+            if (MessageService.active()) {
+                main.postDelayed(suspend, 45000);
+                return;
+            }
+            relay.close();
+            relay = null;
+            suspended = true;
+            status("已暂停", false);
+        }
+    }
+    private final ActivityResultLauncher<String> requestNotifications = registerForActivityResult(
+            new ActivityResultContracts.RequestPermission(), this::notificationPermission);
+    private final ActivityResultLauncher<ScanOptions> scan = registerForActivityResult(new ScanContract(), result -> {
+        if (result.getContents() != null) acceptLink(result.getContents());
+    });
+    private final ActivityResultLauncher<String> choosePhoto = registerForActivityResult(
+            new ActivityResultContracts.GetContent(), this::imageChosen);
+    private final ActivityResultLauncher<Intent> saveDocument = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(), result -> {
+                Intent intent = result.getData();
+                finishSave(result.getResultCode() == RESULT_OK && intent != null ? intent.getData() : null);
+            });
+    Ui ui;
+    Wire.Host selected;
+    boolean online;
+    String connection = "未连接", project = "", query = "";
+    JSONObject index;
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        store = new HostStore(this);
+        root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        setContentView(root);
+        root.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (r - l != oldR - oldL) ViewCompat.requestApplyInsets(v);
+        });
+        ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
+            Insets edges = insets.getInsets(WindowInsetsCompat.Type.systemBars()
+                    | WindowInsetsCompat.Type.ime() | WindowInsetsCompat.Type.displayCutout());
+            int gutter = Math.max(0, (view.getWidth() - (ui == null ? 2000 : ui.dp(760))) / 2);
+            view.setPadding(Math.max(edges.left, gutter), edges.top, Math.max(edges.right, gutter), edges.bottom);
+            return insets;
+        });
+        theme();
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override public void handleOnBackPressed() {
+                if (chat != null) showInbox();
+                else if (inbox != null && inbox.closeSearch()) { /* handled */ }
+                else moveTaskToBack(true);
+            }
+        });
+        if (!store.hosts.isEmpty()) use(store.hosts.get(0));
+        else welcome();
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        foreground = true;
+        main.removeCallbacks(suspend);
+        if (suspended && selected != null) connect();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        MessageService.takeFile();
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (!"cn.pidesktop.remote.SHOW_REQUEST".equals(intent.getAction())) return;
+        String file = MessageService.takeFile();
+        if (file == null || file.isEmpty() || chat != null && file.equals(chat.data.file)) return;
+        JSONArray entries = Conversation.array(index, "sessions");
+        for (int i = 0; i < entries.length(); i++) {
+            JSONObject item = entries.optJSONObject(i);
+            if (item != null && file.equals(item.optString("file"))) {
+                open(item);
+                return;
+            }
+        }
+        showInbox();
+    }
+
+    @Override protected void onStop() {
+        foreground = false;
+        main.postDelayed(suspend, 45000);
+        super.onStop();
+    }
+
+    @Override protected void onDestroy() {
+        tools.close();
+        finishSave(null);
+        MessageService.stop(this);
+        main.removeCallbacksAndMessages(null);
+        if (relay != null) relay.close();
+        if (chat != null) chat.dispose();
+        super.onDestroy();
+    }
+
+    @Override public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        boolean before = ui.dark;
+        theme();
+        if (before != ui.dark) {
+            if (chat != null) {
+                Conversation data = chat.data;
+                leaveChat();
+                chat = new Chat(this, data, drafts.get(data.file));
+                replace(chat.layout);
+                chat.render(true);
+                refresh();
+            } else if (selected != null) {
+                if (inbox != null) inboxPosition = inbox.position();
+                showInbox();
+            }
+            else welcome();
+        } else if (chat != null) chat.resize(config);
+        ViewCompat.requestApplyInsets(root);
+    }
+
+    private void theme() {
+        ui = new Ui(this);
+        root.setBackgroundColor(ui.bg);
+        WindowCompat.getInsetsController(getWindow(), root).setAppearanceLightStatusBars(!ui.dark);
+        WindowCompat.getInsetsController(getWindow(), root).setAppearanceLightNavigationBars(!ui.dark);
+    }
+
+    void dismissKeyboard() {
+        ((InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(), 0);
+    }
+
+    private void replace(View v) {
+        dismissKeyboard();
+        root.removeAllViews();
+        ui.add(root, v, M, M);
+    }
+
+    private void welcome() {
+        inbox = null;
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        LinearLayout page = ui.col();
+        page.setGravity(Gravity.CENTER_HORIZONTAL);
+        ui.pad(page, 26, 18, 26, 22);
+        scroll.addView(page, new ScrollView.LayoutParams(M, W));
+        LinearLayout brand = ui.add(page, ui.row(), M, W);
+        brand.setGravity(Gravity.CENTER);
+        var logo = ui.add(brand, ui.icon("pi", ui.bg, 24), 34, 34);
+        logo.setBackground(ui.shape(ui.ink, 10, 0));
+        ui.gap(brand, 10);
+        ui.add(brand, ui.label("PI Remote", 20, ui.ink, true), W, 38);
+        ui.stretch(page);
+        ui.gap(page, 14);
+        ui.add(page, ui.illustration(), M, 210);
+        ui.gap(page, 16);
+        TextView title = ui.add(page, ui.text("连接你的电脑", 29, ui.ink, true), M, W);
+        title.setGravity(Gravity.CENTER);
+        title.setLetterSpacing(-.025f);
+        ui.gap(page, 12);
+        TextView subtitle = ui.add(page, ui.text("在手机上接着对话、查看进度和处理审批。\n任务会在你的电脑上运行。", 15, ui.muted, false), M, W);
+        subtitle.setGravity(Gravity.CENTER);
+        subtitle.setLineSpacing(ui.dp(5), 1);
+        ui.stretch(page);
+        ui.gap(page, 28);
+        if (store.needsReset()) {
+            TextView error = ui.add(page, ui.text("无法解锁本机保存的配对信息。清除本机记录后可以重新扫码。", 14, ui.danger, false), M, W);
+            ui.pad(error, 2, 12);
+            ui.add(page, ui.button("清除本机配对记录", true, () -> {
+                try { store.reset(); welcome(); } catch (Exception e) { ui.toast("清除失败，请检查系统密钥存储"); }
+            }), M, W);
+        } else {
+            ui.add(page, ui.button("扫描二维码", true, this::scan), M, W);
+            ui.gap(page, 10);
+            ui.add(page, ui.button("粘贴配对链接", false, this::paste), M, W);
+            TextView help = ui.add(page, ui.label("在哪里找到二维码？", 14, ui.muted, false), M, 50);
+            help.setGravity(Gravity.CENTER);
+            help.setOnClickListener(v -> help());
+        }
+        replace(scroll);
+    }
+
+    void help() {
+        Ui.Sheet sheet = ui.new Sheet("连接 PI Desktop");
+        sheet.detail("1   在电脑上打开 PI Desktop，进入设置里的「远程连接」。");
+        sheet.detail("2   选择「PI 手机端」，生成配对二维码。确保电脑保持开机、联网并运行 PI Desktop。");
+        sheet.detail("3   在这里扫码，或粘贴电脑端复制的配对链接。请勿转发二维码和链接。");
+        sheet.detail("PI Remote 仅识别 PI Desktop 的配对码。Codex 官方连接请在相应客户端使用。");
+        sheet.detail("PI Remote  " + BuildConfig.VERSION_NAME + "  ·  Android");
+        sheet.show();
+    }
+
+    private void scan() {
+        scan.launch(new ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                .setPrompt("扫描 PI Desktop 的配对二维码")
+                .setOrientationLocked(false).setBeepEnabled(false).setBarcodeImageEnabled(false));
+    }
+
+    private void paste() {
+        Ui.Sheet sheet = ui.new Sheet("粘贴配对链接");
+        sheet.dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        sheet.detail("在电脑的「PI 手机端」复制链接。链接内含配对密钥，请妥善保管。");
+        LinearLayout field = ui.add(sheet.body, ui.row(), M, 56);
+        field.setBackground(ui.shape(ui.soft, 16, 0));
+        ui.margin(field, 8, 6, 8, 16);
+        EditText box = ui.add(field, ui.input("https://…/#pair=…"), 0, M, 1);
+        box.setSingleLine(true);
+        box.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        box.setTransformationMethod(PasswordTransformationMethod.getInstance());
+        box.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING | EditorInfo.IME_ACTION_DONE);
+        box.setFilters(new InputFilter[]{new InputFilter.LengthFilter(8192)});
+        ui.pad(box, 14, 0, 4, 0);
+        TextView paste = ui.add(field, ui.label("粘贴", 15, ui.accent, true), 68, M);
+        paste.setGravity(Gravity.CENTER);
+        paste.setBackground(ui.ripple(0, 16, 0));
+        paste.setOnClickListener(v -> {
+            box.requestFocus();
+            box.selectAll();
+            if (!box.onTextContextMenuItem(android.R.id.pasteAsPlainText) || box.length() == 0)
+                box.setError("请先复制电脑端的配对链接");
+        });
+        sheet.dialog.setOnDismissListener(d -> box.setText(""));
+        Runnable submit = () -> {
+            Wire.Host host;
+            try { host = Wire.Host.fromLink(box.getText().toString()); }
+            catch (Exception invalid) {
+                box.setError("链接无效，请复制完整的 PI 手机端配对链接");
+                box.requestFocus();
+                box.selectAll();
+                return;
+            }
+            sheet.dialog.dismiss();
+            confirmHost(host);
+        };
+        box.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId != EditorInfo.IME_ACTION_DONE) return false;
+            submit.run();
+            return true;
+        });
+        TextView action = ui.add(sheet.body, ui.button("连接电脑", true, submit), M, W);
+        ui.margin(action, 8, 0, 8, 0);
+        sheet.show();
+    }
+
+    private void acceptLink(String link) {
+        Wire.Host host;
+        try { host = Wire.Host.fromLink(link); }
+        catch (Exception invalid) {
+            ui.toast("请使用 PI Desktop 生成的 HTTPS 配对链接和 WSS 中继");
+            return;
+        }
+        confirmHost(host);
+    }
+
+    private void confirmHost(Wire.Host host) {
+        Ui.Sheet sheet = ui.new Sheet("连接「" + host.name + "」？");
+        sheet.detail("中继  " + URI.create(host.relay).getHost() + "\n\n配对后，这部手机可以访问电脑上的项目和会话。仅连接你信任的电脑。");
+        ui.add(sheet.body, ui.button("确认配对", true, () -> {
+            sheet.dialog.dismiss();
+            select(host);
+        }), M, W);
+        sheet.show();
+    }
+
+    private void select(Wire.Host host) {
+        try { use(store.select(host)); }
+        catch (Exception e) { ui.toast("无法保存配对信息，请检查系统密钥存储"); }
+    }
+
+    private void use(Wire.Host host) {
+        tools.reset();
+        if (selected != null && host != selected) MessageService.stop(this);
+        leaveChat();
+        if (relay != null) relay.close();
+        relay = null;
+        for (Request request : waiting.values()) main.removeCallbacks(request.timeout());
+        waiting.clear();
+        drafts.clear();
+        inboxPosition = null;
+        query = "";
+        project = "";
+        index = null;
+        online = false;
+        creating = false;
+        selected = host;
+        if (host == null) { welcome(); return; }
+        showInbox();
+        connect();
+    }
+
+    void devices() {
+        Ui.Sheet sheet = ui.new Sheet("我的电脑");
+        for (Wire.Host host : store.hosts) {
+            boolean current = host == selected;
+            sheet.item(host.name + (current ? "  ·  " + connection : ""), current, () -> {
+                if (current) connect();
+                else select(host);
+            });
+        }
+        if (selected != null) {
+            sheet.item(tools.powerLabel(), false, tools::power);
+            sheet.item(MessageService.active() ? "停止后台同步" : "开启后台同步和提醒", false, this::toggleBackground);
+            sheet.item("重命名这台电脑", false, this::rename);
+            sheet.item("重新连接", false, this::connect);
+        }
+        sheet.item("扫码添加电脑", false, this::scan);
+        sheet.item("粘贴配对链接", false, this::paste);
+        sheet.item("连接帮助", false, this::help);
+        if (selected != null) sheet.item("移除当前电脑", false, this::forget).setTextColor(ui.danger);
+        sheet.show();
+    }
+
+    private void toggleBackground() {
+        if (MessageService.active()) {
+            MessageService.stop(this);
+            ui.toast("已停止后台同步");
+            return;
+        }
+        Ui.Sheet sheet = ui.new Sheet("后台同步和提醒");
+        sheet.detail("切换到其他应用时继续接收当前电脑的会话消息。有审批请求或任务结束时，通知栏会提醒你，通知中不会显示会话正文。");
+        sheet.detail("保持连接会增加耗电量。可以在通知栏停止同步，切换电脑或划掉应用也会停止。");
+        ui.add(sheet.body, ui.button("开启后台同步", true, () -> {
+            sheet.dialog.dismiss();
+            if (android.os.Build.VERSION.SDK_INT >= 33 && !MessageService.allowed(this)) {
+                requestNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS);
+            } else startBackground();
+        }), M, W);
+        sheet.show();
+    }
+
+    private void notificationPermission(boolean granted) {
+        if (granted && selected != null) startBackground();
+        else ui.toast("未开启通知，离开应用后会暂停连接");
+    }
+
+    private void startBackground() {
+        if (!MessageService.allowed(this)) {
+            ui.toast("请先在系统设置中允许 PI Remote 通知");
+            return;
+        }
+        if (!online) { ui.toast("请先连上电脑"); return; }
+        MessageService.start(this);
+        ui.toast("后台同步已开启");
+    }
+
+    private void rename() {
+        Ui.Sheet sheet = ui.new Sheet("电脑名称");
+        EditText box = ui.add(sheet.body, ui.input("仅在这部手机上显示"), M, 52);
+        box.setSingleLine();
+        box.setText(selected.name);
+        box.setFilters(new InputFilter[]{new InputFilter.LengthFilter(48)});
+        ui.pad(box, 14, 0);
+        ui.gap(sheet.body, 12);
+        ui.add(sheet.body, ui.button("保存", true, () -> {
+            String name = box.getText().toString().trim();
+            if (name.isEmpty()) { box.setError("请输入名称"); return; }
+            selected.name = name;
+            try { store.save(); }
+            catch (Exception e) { ui.toast("保存名称失败"); }
+            sheet.dialog.dismiss();
+            if (inbox != null) inbox.render();
+        }), M, W);
+        sheet.show();
+    }
+
+    private void forget() {
+        Ui.Sheet sheet = ui.new Sheet("移除「" + selected.name + "」？");
+        sheet.detail("只清除本机配对信息，电脑上的会话和任务会保留。需要撤销访问时，请在电脑端停止配对。");
+        ui.add(sheet.body, ui.button("移除", true, () -> {
+            sheet.dialog.dismiss();
+            store.hosts.remove(selected);
+            try { store.save(); }
+            catch (Exception e) { ui.toast("清除配对失败"); }
+            use(store.hosts.isEmpty() ? null : store.hosts.get(0));
+        }), M, W);
+        sheet.show();
+    }
+
+    void connect() {
+        if (selected == null) return;
+        if (relay != null) relay.close();
+        suspended = false;
+        relay = new Relay(selected, this);
+        relay.connect();
+    }
+
+    @Override public void status(String label, boolean ready) {
+        online = ready;
+        connection = label;
+        if (!ready) tools.reset();
+        MessageService.connection(ready);
+        if (inbox != null) inbox.render();
+        if (chat != null) {
+            if (!ready) chat.data.ready = false;
+            chat.render(false);
+        }
+    }
+
+    @Override public void refresh() {
+        if (relay == null || !online) return;
+        relay.send(obj("type", "request_index"));
+        if (chat != null) relay.send(obj("type", "subscribe", "file", chat.data.file));
+    }
+
+    @Override public void receive(JSONObject payload) {
+        String file = payload.optString("file");
+        switch (payload.optString("type")) {
+            case "device_ready", "screen_state" -> tools.update(payload.optJSONObject("screen"));
+            case "phone_notice" -> {
+                if (!foreground) MessageService.notifyUser(payload.optString("kind"), file);
+            }
+            case "session_index" -> {
+                index = payload.optJSONObject("index");
+                if (inbox != null) inbox.render();
+                if (chat != null) {
+                    JSONArray sessions = Conversation.array(index, "sessions");
+                    for (int i = 0; i < sessions.length(); i++) {
+                        JSONObject v = sessions.optJSONObject(i);
+                        if (v == null || !v.optString("file").equals(chat.data.file)) continue;
+                        String title = v.optString("title");
+                        boolean running = v.optBoolean("running", chat.data.running);
+                        if (running != chat.data.running || (!title.isEmpty() && !title.equals(chat.data.title))) {
+                            if (!title.isEmpty()) chat.data.title = title;
+                            chat.data.running = running;
+                            chat.render(false);
+                        }
+                        break;
+                    }
+                }
+            }
+            case "session_snapshot" -> {
+                if (chat != null && chat.data.file.equals(file)) chat.snapshot(payload);
+            }
+            case "events" -> {
+                if (chat != null && chat.data.file.equals(file)) chat.events(Conversation.array(payload, "events"));
+            }
+            case "command_result" -> {
+                complete(payload.optString("localId"), payload.optJSONObject("response"), false);
+            }
+        }
+    }
+
+    @Override public void sendFailed(String id) {
+        complete(id, null, true);
+    }
+
+    private void complete(String id, JSONObject result, boolean timeout) {
+        Request request = waiting.remove(id);
+        if (request == null) return;
+        main.removeCallbacks(request.timeout());
+        // Background thumbnails report their own errors in place. A failed
+        // read must not re-subscribe the chat or interrupt message delivery.
+        if (request.inlineRead() || result != null && result.optBoolean("success")) {
+            request.callback().accept(result);
+            return;
+        }
+        ui.toast(timeout ? "未收到电脑确认，请先刷新会话再决定是否重发"
+                : result == null ? "电脑未返回结果" : result.optString("error", "操作没有完成"));
+        request.callback().accept(null);
+        if (timeout) refresh();
+    }
+
+    void command(String file, JSONObject command, Consumer<JSONObject> callback) {
+        sendCommand(file, command, callback, false);
+    }
+
+    void fileCommand(JSONObject command, Consumer<JSONObject> callback) {
+        sendCommand("", command, callback, true);
+    }
+
+    void commandDetails(String file, JSONArray refs, Consumer<JSONObject> callback) {
+        sendCommand(file, obj("type", "command_details", "refs", refs), callback, true);
+    }
+
+    private void sendCommand(String file, JSONObject command, Consumer<JSONObject> callback, boolean inlineRead) {
+        String id = UUID.randomUUID().toString();
+        if (!online || relay == null || !relay.send(obj("type", "command", "file", file,
+                "command", command, "localId", id))) {
+            if (!inlineRead) ui.toast("请等待电脑重新连接");
+            callback.accept(null);
+            return;
+        }
+        Runnable timeout = () -> sendFailed(id);
+        waiting.put(id, new Request(callback, timeout, inlineRead));
+        String type = command.optString("type");
+        main.postDelayed(timeout, "command_details".equals(type) || "set_screen_mode".equals(type) ? 12000 : 45000);
+    }
+
+    private void leaveChat() {
+        if (chat == null) return;
+        tools.close();
+        waiting.values().removeIf(request -> {
+            if (request.inlineRead()) main.removeCallbacks(request.timeout());
+            return request.inlineRead();
+        });
+        String file = chat.data.file;
+        String draft = chat.draft();
+        if (draft.isEmpty()) drafts.remove(file);
+        else drafts.put(file, draft);
+        if (relay != null) relay.send(obj("type", "unsubscribe", "file", file));
+        chat.dispose();
+        chat = null;
+    }
+
+    void showInbox() {
+        leaveChat();
+        inbox = new Inbox(this);
+        replace(inbox.layout);
+        inbox.restore(inboxPosition);
+        // The desktop publishes an updated index after unsubscribe.
+        if (index == null) refresh();
+    }
+
+    void open(JSONObject summary) {
+        if (summary == null || summary.optString("file").isEmpty()) { ui.toast("未找到会话"); return; }
+        if (inbox != null) inboxPosition = inbox.position();
+        leaveChat();
+        inbox = null;
+        Conversation data = new Conversation(summary);
+        chat = new Chat(this, data, drafts.get(data.file));
+        replace(chat.layout);
+        chat.render(true);
+        if (relay != null) relay.send(obj("type", "subscribe", "file", data.file));
+    }
+
+    boolean current(Chat page) { return chat == page; }
+
+    void chooseProject(boolean create) {
+        if (create && (!online || creating)) { ui.toast(creating ? "正在新建会话" : "尚未连接电脑"); return; }
+        Ui.Sheet sheet = ui.new Sheet(create ? "在哪个项目中开始？" : "筛选项目");
+        JSONArray projects = Conversation.array(index, "projects");
+        ArrayList<String> entries = new ArrayList<>();
+        for (int i = 0; i < projects.length(); i++) {
+            String s = projects.optString(i);
+            if (!s.isEmpty() && !entries.contains(s)) entries.add(s);
+        }
+        if (!create || entries.isEmpty()) entries.add(0, "");
+        for (String path : entries) {
+            String name = path.isEmpty() ? (create ? "电脑当前项目" : "全部项目") : basename(path) + "\n" + path;
+            sheet.item(name, path.equals(project), () -> {
+                if (create) newSession(path);
+                else { project = path; if (inbox != null) inbox.render(); }
+            });
+        }
+        sheet.show();
+    }
+
+    private void newSession(String cwd) {
+        if (creating) return;
+        Chat origin = chat;
+        creating = true;
+        status("正在新建会话", true);
+        command("", obj("type", "new_session", "cwd", cwd), result -> {
+            creating = false;
+            if (online) status("已连接", true);
+            if (result != null && chat == origin) open(result.optJSONObject("data"));
+        });
+    }
+
+    void chooseImage() { choosePhoto.launch("image/*"); }
+
+    void saveAs(String name, String mediaType, Consumer<Uri> result) {
+        saveResult = result;
+        Intent create = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType(mediaType.isEmpty() ? "application/octet-stream" : mediaType)
+                .putExtra(Intent.EXTRA_TITLE, name);
+        try { saveDocument.launch(create); }
+        catch (ActivityNotFoundException e) {
+            ui.toast("未找到系统文件选择器");
+            finishSave(null);
+        }
+    }
+
+    private void finishSave(Uri uri) {
+        Consumer<Uri> callback = saveResult;
+        saveResult = null;
+        if (callback != null) callback.accept(uri);
+    }
+
+    private void imageChosen(Uri uri) {
+        if (chat != null && uri != null) chat.attach(uri);
+    }
+
+    static String basename(String path) {
+        String normalized = path.replace('\\', '/').replaceAll("/+$", "");
+        return normalized.substring(normalized.lastIndexOf('/') + 1);
+    }
+}

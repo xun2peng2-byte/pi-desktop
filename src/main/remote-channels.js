@@ -1,0 +1,97 @@
+"use strict";
+
+const { providerBackend } = require("./chat-kernels");
+
+// Mobile sessions use the normal pool, event stream and history, but never
+// call setActive, move the desktop's project, or update its default model.
+function createRemoteChannels({
+  pool, state, kernels, isChannelBusy, spawnChannel, disposeChannel, getPreferredBackend,
+  mountSessionHeadless, runChannelOperation, syncSessionSettings, channelBundle,
+  sendToRenderer, now,
+}) {
+  function idleTarget(channel, file) {
+    if (!channel || channel.dead || pool.get(file) !== channel || channel.sessionFile !== file || !channel.client.running) {
+      throw new Error("远程会话已变化，请刷新后重试");
+    }
+    if (state.maintenanceActive || isChannelBusy(channel) || channel.pendingUi?.size) {
+      throw new Error("请先等待当前任务完成，再更改模型或思考强度");
+    }
+  }
+
+  async function apply(channel, cmd) {
+    const file = channel.sessionFile;
+    const synced = await runChannelOperation(channel, async () => {
+      idleTarget(channel, file);
+      const type = cmd.type;
+      const result = await channel.client.sendCommand(cmd, { timeoutMs: 30000 });
+      if (!result?.success) throw new Error(result?.error || "更新会话设置失败");
+      channel.initialStateResponse = null;
+      channel.bundleCache.invalidate();
+      channel.thinkingLevelsPromise = channel.extrasPromise = null;
+      const next = await syncSessionSettings(channel, { clearOnFailure: false });
+      if (!next.ok || channel.sessionFile !== file) throw new Error("未能同步会话的最新设置");
+      if (type === "set_model") {
+        if (next.settings?.model?.id !== cmd.modelId || next.settings?.model?.provider !== cmd.provider) {
+          throw new Error("所选内核无法启用这个模型");
+        }
+        channel.selectionError = null;
+      }
+      return next;
+    });
+    channel.lastActive = now();
+    const bundle = await channelBundle(channel, { stateResponse: synced.stateResponse });
+    if (state.activeKey === file) {
+      sendToRenderer("pi:event", { type: "__remote_settings__", __sf: file,
+        model: bundle.state.model, thinkingLevel: bundle.state.thinkingLevel, levels: bundle.thinkingLevels });
+    }
+    return bundle;
+  }
+
+  function summary(channel) {
+    return { file: channel.sessionFile, cwd: channel.cwd, backend: channel.backend };
+  }
+
+  async function createRemoteSession(cwd, model = null) {
+    const target = cwd || state.currentCwd;
+    if (!target) throw new Error("请先在电脑上打开一个项目");
+    if (!model) await kernels.prepare();
+    const backend = model ? providerBackend(model.provider) : getPreferredBackend();
+    const channel = await spawnChannel(target, { backend, initialModelId: model?.modelId, remoteOnly: true });
+    if (!channel) throw new Error("没有可用的会话，请稍后再试");
+    try {
+      if (model && (channel.settings?.model?.provider !== model.provider || channel.settings.model.id !== model.modelId)) {
+        await apply(channel, { type: "set_model", ...model });
+      }
+      return summary(channel);
+    } catch (error) {
+      disposeChannel(channel, "failed mobile session");
+      throw error;
+    }
+  }
+
+  async function changeRemoteSetting(file, command) {
+    const bundle = await mountSessionHeadless(file);
+    const channel = pool.get(file);
+    idleTarget(channel, file);
+    if (command.type === "set_thinking_level") {
+      if (!bundle.thinkingLevels?.includes(command.level)) throw new Error("当前模型不支持这个思考强度");
+      await apply(channel, { type: command.type, level: command.level });
+    } else if (command.type === "set_model") {
+      const { provider, modelId } = command;
+      if (!bundle.models?.some(m => m.provider === provider && m.id === modelId)) throw new Error("模型不在当前电脑的模型列表中");
+      await kernels.prepare({ provider, modelId }, "auto");
+      const resolved = kernels.resolve({ provider, modelId }, "auto");
+      idleTarget(channel, file);
+      if (providerBackend(resolved.provider) !== (channel.backend || "pi")) {
+        const created = await createRemoteSession(channel.cwd, resolved);
+        return { success: true, data: created };
+      }
+      await apply(channel, { type: "set_model", ...resolved });
+    } else throw new Error("无效的远程会话设置");
+    return { success: true, data: summary(channel) };
+  }
+
+  return { createRemoteSession, changeRemoteSetting };
+}
+
+module.exports = { createRemoteChannels };

@@ -1,5 +1,7 @@
 "use strict";
 
+const { isUtf8 } = require("node:buffer");
+
 // 手机远程预览项目文件：路径必须落在该会话的项目目录内，且有体积上限。
 // 真正的读盘放在这里，remote-control.js 只做白名单校验并把结果转发给手机。
 
@@ -13,6 +15,7 @@ const IMAGE_TYPES = {
   ".jpeg": "image/jpeg",
   ".gif": "image/gif",
   ".webp": "image/webp",
+  ".avif": "image/avif",
   ".bmp": "image/bmp",
   ".svg": "image/svg+xml",
   ".ico": "image/x-icon",
@@ -26,7 +29,7 @@ function looksBinary(buffer) {
   return false;
 }
 
-function createRemoteFileReader({ fs, path, maxBytes = MAX_REMOTE_FILE_BYTES }) {
+function createRemoteFileReader({ fs, path, nativeImage, maxBytes = MAX_REMOTE_FILE_BYTES }) {
   async function readExact(handle, size, offset) {
     const buffer = Buffer.alloc(size);
     for (let done = 0; done < size;) {
@@ -52,21 +55,35 @@ function createRemoteFileReader({ fs, path, maxBytes = MAX_REMOTE_FILE_BYTES }) 
     return { root, resolved, relative: relative || path.basename(resolved) };
   }
 
-  async function read({ cwd, target }) {
+  async function locate(cwd, target) {
     const { resolved, relative } = resolveInside(cwd, target);
-    const root = await fs.promises.realpath(cwd);
-    const actual = await fs.promises.realpath(resolved);
+    const [root, actual] = await Promise.all([fs.promises.realpath(cwd), fs.promises.realpath(resolved)]);
     const realRelative = path.relative(root, actual);
     if (realRelative === ".." || realRelative.startsWith(`..${path.sep}`) || path.isAbsolute(realRelative)) {
       throw new Error("只能预览项目目录内的文件");
     }
+    return { resolved, relative, actual };
+  }
+
+  async function read({ cwd, target }) {
+    const { resolved, relative, actual } = await locate(cwd, target);
     const stat = await fs.promises.stat(actual);
     if (!stat.isFile()) throw new Error("不是文件");
     const name = path.basename(resolved);
     const extension = path.extname(resolved).toLowerCase();
     const mediaType = IMAGE_TYPES[extension] || "";
+    const info = { path: relative, fullPath: resolved, name, size: stat.size, mtimeMs: stat.mtimeMs, mediaType };
     if (stat.size > maxBytes) {
-      return { path: relative, name, size: stat.size, mtimeMs: stat.mtimeMs, kind: "too-large", mediaType, limit: maxBytes, downloadLimit: MAX_DOWNLOAD_BYTES };
+      // Keep the original out of the preview frame. Windows/macOS can produce
+      // an asynchronous display thumbnail; the save action still uses chunks.
+      if (nativeImage && stat.size <= MAX_DOWNLOAD_BYTES && /^image\/(png|jpeg|webp|bmp|gif)$/.test(mediaType)) {
+        const image = await nativeImage.createThumbnailFromPath(actual, { width: 1024, height: 1024 }).catch(() => null);
+        if (image && !image.isEmpty()) {
+          const jpeg = image.toJPEG(85);
+          if (jpeg.length <= MAX_REMOTE_FILE_BYTES) info.thumbnail = jpeg.toString("base64");
+        }
+      }
+      return { ...info, kind: "too-large", limit: maxBytes, downloadLimit: MAX_DOWNLOAD_BYTES };
     }
     const handle = await fs.promises.open(actual, "r");
     let buffer;
@@ -77,24 +94,18 @@ function createRemoteFileReader({ fs, path, maxBytes = MAX_REMOTE_FILE_BYTES }) 
       const after = await handle.stat();
       if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs) throw new Error("文件读取过程中已更改，请重新打开");
     } finally { await handle.close(); }
-    if (mediaType) {
-      return { path: relative, name, size: stat.size, kind: "image", mediaType, data: buffer.toString("base64") };
+    // Keep non-UTF-8 data byte-exact when the phone saves it.
+    if (mediaType || looksBinary(buffer) || !isUtf8(buffer)) {
+      return { ...info, kind: mediaType ? "image" : "binary", data: buffer.toString("base64") };
     }
-    if (looksBinary(buffer)) {
-      return { path: relative, name, size: stat.size, kind: "binary", data: buffer.toString("base64") };
-    }
-    return { path: relative, name, size: stat.size, kind: "text", text: buffer.toString("utf8") };
+    return { ...info, kind: "text", text: buffer.toString("utf8") };
   }
 
   async function readChunk({ cwd, target, offset, expectedSize, expectedMtime }) {
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(expectedSize) || !Number.isFinite(expectedMtime)) {
       throw new Error("下载位置或文件信息无效");
     }
-    const { resolved, relative } = resolveInside(cwd, target);
-    const root = await fs.promises.realpath(cwd);
-    const actual = await fs.promises.realpath(resolved);
-    const inside = path.relative(root, actual);
-    if (inside === ".." || inside.startsWith(`..${path.sep}`) || path.isAbsolute(inside)) throw new Error("只能下载项目目录内的文件");
+    const { resolved, relative, actual } = await locate(cwd, target);
     const handle = await fs.promises.open(actual, "r");
     try {
       const stat = await handle.stat();

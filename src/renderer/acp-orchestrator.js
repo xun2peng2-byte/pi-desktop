@@ -43,13 +43,13 @@ window.AcpOrchestrator = (() => {
 
   function currentPiModels() {
     const fromState = Array.isArray(state.models)
-      ? state.models.filter((m) => m && m.provider && m.provider !== "antigravity-acp" && m.id)
+      ? state.models.filter((m) => m && m.provider && !["antigravity-acp", "codex-app-server"].includes(m.provider) && m.id)
       : [];
     const merged = [];
     const seen = new Set();
     for (const list of [fromState, piModels]) {
       for (const m of list) {
-        if (!m || !m.provider || !m.id || m.provider === "antigravity-acp") continue;
+        if (!m || !m.provider || !m.id || ["antigravity-acp", "codex-app-server"].includes(m.provider)) continue;
         const key = `${m.provider}/${m.id}`;
         if (seen.has(key)) continue;
         seen.add(key);

@@ -5,6 +5,7 @@
 
 const BUILTIN_PROVIDER_NAMES = Object.freeze({
   "pi-chatgpt": "ChatGPT · 订阅",
+  "codex-app-server": "ChatGPT · Codex",
   "google-ai-ultra": "Google AI Ultra",
 });
 
@@ -165,6 +166,7 @@ function createChannelBundleBuilder({ fs, historyStore, readModelsConfig, getExt
       state: stateRes && stateRes.success ? stateRes.data : null,
       messages: history.messages,
       history: {
+        revision: history.revision,
         cursor: history.cursor,
         hasMore: history.hasMore,
         total: history.total,

@@ -106,7 +106,7 @@ const CommandPalette = (() => {
       { group: "设置", label: "主题与外观", keys: "theme appearance wallpaper zhuti", run: click("btn-theme") },
       { group: "设置", label: "供应商与模型", keys: "provider model api key gongyingshang", run: click("btn-provider-manager") },
       { group: "设置", label: "扩展与插件", keys: "extensions plugins skills kuozhan", run: click("btn-extensions") },
-      { group: "设置", label: "手机远程控制", keys: "remote mobile phone shouji", run: click("btn-remote-control") },
+      { group: "设置", label: "远程连接与设备", keys: "remote mobile phone shouji codex 远程控制 手机", run: click("btn-remote-control") },
       { group: "设置", label: "会话存储与备份", keys: "session manager backup zip beifen", run: click("btn-session-manager") },
       { group: "设置", label: "快捷键速查", keys: "shortcuts keyboard kuaijiejian", kbd: "Ctrl+/", run: () => openShortcutsDialog() },
       { group: "设置", label: "关于与更新", keys: "about update version guanyu", run: click("btn-about") },
@@ -136,24 +136,32 @@ const CommandPalette = (() => {
       keys: cwd,
       run: () => switchProject(cwd),
     }));
-    const sessions = [...state.sessions]
-      .sort((a, b) => Number(state.archived?.has(a.file)) - Number(state.archived?.has(b.file)) || (b.mtime || 0) - (a.mtime || 0))
-      .map((session) => ({
-        group: "会话",
-        label: session.title || "未命名会话",
-        detail: session.cwd && !isEmptyProjectCwd(session.cwd) ? projectName(session.cwd) : "无项目",
-        hint: session.file === state.activeFile ? "当前" : (state.archived?.has(session.file) ? "已归档" : ""),
-        keys: [session.cwd || "", state.archived?.has(session.file) ? "archived guidang 已归档" : ""].filter(Boolean).join(" "),
-        run: () => switchToSession(session.file),
-      }));
-    return { projects, sessions };
+    // 侧栏数据本身按最近活动排列。保留同组内的顺序，把归档排在普通会话之后。
+    const sessions = [], archived = [];
+    for (const session of state.sessions) {
+      (state.archived.has(session.file) ? archived : sessions).push(session);
+    }
+    return { projects, sessions: sessions.concat(archived) };
+  }
+
+  function sessionCommand(session) {
+    const archived = state.archived.has(session.file);
+    return {
+      group: "会话",
+      label: session.title || "未命名会话",
+      detail: session.cwd && !isEmptyProjectCwd(session.cwd) ? projectName(session.cwd) : "无项目",
+      hint: session.file === state.activeFile ? "当前" : (archived ? "已归档" : ""),
+      keys: (session.cwd || "") + (archived ? " archived guidang 已归档" : ""),
+      run: () => WorkspaceTabs.openSession(session.file),
+    };
   }
 
   /** 子序列匹配打分：连续命中、词首命中加分；不匹配返回 -1 */
-  function scoreLower(haystack, query) {
+  function scoreLower(haystack, query, substringOnly = false) {
     if (!haystack) return -1;
     const index = haystack.indexOf(query);
     if (index >= 0) return Math.max(SUBSTRING_SCORE, 10000 - index * 2 - (haystack.length - query.length) * 0.1);
+    if (substringOnly) return -1;
     let position = -1;
     let total = 0;
     for (const char of query) {
@@ -170,19 +178,27 @@ const CommandPalette = (() => {
   }
 
   /** 按分数排序；substringOnly 时只接受连续子串（长标题做子序列匹配几乎全中） */
-  function ranked(rows, q, substringOnly) {
+  function ranked(rows, q, substringOnly, limit = Infinity) {
     const matched = [];
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
-      const s0 = scoreLower(row._label, q);
-      const s1 = scoreLower(row._keys, q);
-      const s2 = scoreLower(row._detail, q);
-      if (substringOnly && s0 < SUBSTRING_SCORE && s1 < SUBSTRING_SCORE && s2 < SUBSTRING_SCORE) continue;
+      const s0 = scoreLower(row._label, q, substringOnly);
+      const s1 = scoreLower(row._keys, q, substringOnly);
+      const s2 = scoreLower(row._detail, q, substringOnly);
       // 标题命中优先，其次关键词，再次附加说明
       const value = Math.max(s0, s1 >= 0 ? s1 - 500 : -1, s2 >= 0 ? s2 - 800 : -1);
-      if (value >= 0) matched.push({ row, value });
+      if (value < 0) continue;
+      if (limit === Infinity) matched.push({ row, value });
+      else {
+        // 会话只展示前八名，分数相同保留最近活动的优先级。
+        if (matched.length === limit && value <= matched[limit - 1].value) continue;
+        let at = matched.length;
+        while (at && matched[at - 1].value < value) at--;
+        matched.splice(at, 0, { row, value });
+        if (matched.length > limit) matched.pop();
+      }
     }
-    matched.sort((a, b) => b.value - a.value);
+    if (limit === Infinity) matched.sort((a, b) => b.value - a.value);
     return matched.map((entry) => entry.row);
   }
 
@@ -202,19 +218,38 @@ const CommandPalette = (() => {
     return {
       commands,
       projects: projects.map(prepRow),
-      sessions: sessions.map(prepRow),
+      sessions,
     };
+  }
+
+  // 搜索索引只存比较所需的字符串，同一工作区的名称和路径只计算一次。
+  // 命中后再创建用于显示与执行的命令对象。
+  function indexSessions(sessions) {
+    const projects = new Map();
+    return sessions.map(session => {
+      const cwd = session.cwd || "";
+      let project = projects.get(cwd);
+      if (!project) {
+        const keys = cwd.toLowerCase();
+        const detail = cwd && !isEmptyProjectCwd(cwd) ? projectName(cwd).toLowerCase() : "无项目";
+        project = { keys, archived: keys + " archived guidang 已归档", detail };
+        projects.set(cwd, project);
+      }
+      return { session, _label: (session.title || "未命名会话").toLowerCase(),
+        _keys: state.archived.has(session.file) ? project.archived : project.keys, _detail: project.detail };
+    });
   }
 
   function filtered(query) {
     const q = query.trim().toLowerCase();
     const snapshot = openCache || buildOpenCache();
     const { commands, projects, sessions } = snapshot;
-    if (!q) return [...commands, ...sessions.slice(0, 5)];
+    if (!q) return [...commands, ...sessions.slice(0, 5).map(sessionCommand)];
+    snapshot.searchRows ||= indexSessions(sessions);
     return [
       ...groupInOrder(ranked(commands, q, false)),
       ...ranked(projects, q, true),
-      ...ranked(sessions, q, true).slice(0, MAX_SESSIONS),
+      ...ranked(snapshot.searchRows, q, true, MAX_SESSIONS).map(row => sessionCommand(row.session)),
     ];
   }
 
@@ -284,15 +319,19 @@ const CommandPalette = (() => {
     document.body.appendChild(overlay);
     input = overlay.querySelector("#command-palette-input");
     list = overlay.querySelector("#command-palette-list");
-    input.addEventListener("input", () => { activeIndex = 0; render(); });
-    input.addEventListener("keydown", (event) => {
+    input.addEventListener("input", event => {
       if (event.isComposing) return;
+      activeIndex = 0;
+      render();
+    });
+    input.addEventListener("keydown", (event) => {
+      if (PiPlatform.isImeKey(event)) return;
       if (event.key === "ArrowDown") { event.preventDefault(); setActive(activeIndex + 1); }
       else if (event.key === "ArrowUp") { event.preventDefault(); setActive(activeIndex - 1); }
       else if (event.key === "Enter") { event.preventDefault(); execute(activeIndex); }
     });
     overlay.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); }
+      if (event.key === "Escape" && !PiPlatform.isImeKey(event)) { event.preventDefault(); event.stopPropagation(); close(); }
     });
     overlay.addEventListener("mousedown", (event) => { if (event.target === overlay) close(); });
     list.addEventListener("mousemove", (event) => {
@@ -326,6 +365,8 @@ const CommandPalette = (() => {
     if (!isOpen()) return;
     overlay.classList.add("hidden");
     openCache = null;
+    items = [];
+    list.replaceChildren();
     if (restoreFocus && previousFocus && document.contains(previousFocus)) previousFocus.focus();
     previousFocus = null;
   }

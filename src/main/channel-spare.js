@@ -6,8 +6,6 @@ function createChannelSpares(ctx) {
   const {
     pool,
     spareInflight,
-    state,
-    emptyProjectCwd,
     isChannelBusy,
     isChannelIdle,
     activeChannel,
@@ -70,7 +68,7 @@ function createChannelSpares(ctx) {
     const targetBackend = preferredBackend();
     const key = spareKey(cwd, targetBackend);
     if (!cwd || !projectNeedsSpare(cwd) || findSpare(cwd, targetBackend) || spareInflight.has(key)) return;
-    // 已有空闲频道时不必再热一个：newSession 直接接管它（例如空项目的常驻备胎）。
+    // 已有空闲频道时不必再热一个：newSession 直接接管它。
     if (getFindIdleProjectChannel()(cwd, targetBackend)) return;
     if (!ensureChannelCapacity({ prewarm: true })) return;
 
@@ -118,69 +116,10 @@ function createChannelSpares(ctx) {
     return channel;
   }
 
-  // 常驻空项目备用频道：Ctrl+N 会先切到空项目，始终养着一个停在空项目的空闲进程。
-  let persistentSparePending = null;
-
-  function parkedEmptyProjectChannel(backend = null) {
-    if (!emptyProjectCwd) return null;
-    for (const channel of pool.values()) {
-      if (channel.dead || !channel.client.running) continue;
-      if (channel.cwd !== emptyProjectCwd || channel.sessionFile === state.activeKey) continue;
-      if (backend && (channel.backend || "pi") !== backend) continue;
-      if (!isChannelIdle(channel)) continue;
-      return channel;
-    }
-    return null;
-  }
-
-  function releaseParkedSpare(reason) {
-    const parked = [...pool.values()].find(
-      (channel) => channel.persistent && channel.sessionFile !== state.activeKey && isChannelIdle(channel),
-    );
-    return parked ? disposeChannel(parked, reason) : false;
-  }
-
-  function ensurePersistentSpare() {
-    if (!emptyProjectCwd) return;
-    const targetBackend = preferredBackend();
-    const active = activeChannel();
-    if (active && active.cwd === emptyProjectCwd && (active.backend || "pi") === targetBackend) return;
-    // 若先前常驻的备胎属于另一个后端，先释放以免占槽位。
-    for (const channel of [...pool.values()]) {
-      if (channel.persistent && (channel.backend || "pi") !== targetBackend && channel.sessionFile !== state.activeKey && isChannelIdle(channel)) {
-        channel.persistent = false;
-        disposeChannel(channel, "persistent spare backend switched");
-      }
-    }
-    const parked = parkedEmptyProjectChannel(targetBackend);
-    if (parked) {
-      parked.persistent = true;
-      return;
-    }
-    if (persistentSparePending === targetBackend) return;
-    persistentSparePending = targetBackend;
-    spawnChannel(emptyProjectCwd, { prewarm: true, backend: targetBackend })
-      .then(async (channel) => {
-        if (!channel) return;
-        channel.persistent = true;
-        await prewarmSpareBundle(channel);
-        smokeLog(`empty-project spare ready cwd=${channel.cwd} backend=${targetBackend}`);
-        reapPool();
-      })
-      .catch((error) => {
-        smokeLog(`empty-project spare failed: ${errorText(error)}`);
-      })
-      .finally(() => {
-        if (persistentSparePending === targetBackend) persistentSparePending = null;
-      });
-  }
-
   return {
     releaseSpareIfRedundant,
     ensureSpare,
     takeSpare,
-    releaseParkedSpare,
-    ensurePersistentSpare,
   };
 }
 

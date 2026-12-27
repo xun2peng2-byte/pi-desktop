@@ -32,6 +32,7 @@ globalThis.PiRendererScriptManifest = Object.freeze([
   "notifications.js",
   "db-agent-approval.js",
   "chat-blocks.js",
+  "tool-visibility.js",
   "tool-activity.js",
   "session-inspector.js",
   "chat-history.js",

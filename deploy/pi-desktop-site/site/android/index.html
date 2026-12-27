@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="下载 PI Remote 安卓版。在手机上接着处理 PI Desktop 的 Codex、Google 和 Pi 会话，查看进度、发送指令、确认操作。">
+  <meta name="theme-color" content="#fafbf9">
+  <meta name="referrer" content="no-referrer">
+  <title>PI Remote 安卓版 · PI Desktop</title>
+  <link rel="icon" href="mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="page.css">
+  <script defer src="previews.js"></script>
+</head>
+<body>
+  <header class="wrap">
+    <a class="identity" href="../"><img src="mark.svg" width="32" height="32" alt="">PI Desktop</a>
+    <nav aria-label="下载导航">
+      <a href="#connect">连接指南</a>
+      <a href="../">桌面版 <span aria-hidden="true">↗</span></a>
+    </nav>
+  </header>
+  <main class="wrap">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="intro">
+        <div class="eyebrow"><span class="dot"></span> PI Remote <span class="slash">/</span> Android</div>
+        <h1 id="hero-title">电脑上的会话，<br><em>手机上继续。</em></h1>
+        <p class="lead">离开工位，也能和电脑上的 Codex、Google 或 Pi 接着聊。查看任务进度、发一张截图，或确认下一步操作。</p>
+        <div class="install">
+          <div>
+            <a class="button" href="../downloads/pi-remote-android-1.0.4.apk" download="pi-remote-android-1.0.4.apk">
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
+              下载安卓 APK
+            </a>
+            <p class="version">v1.0.4 <span>·</span> Android 8.0+ <span>·</span> 585 KB</p>
+          </div>
+          <figure class="code">
+            <img src="download.png" width="112" height="112" alt="使用手机浏览器扫码打开本下载页">
+            <figcaption>手机扫码下载</figcaption>
+          </figure>
+        </div>
+        <p class="standalone">需配合运行中的 PI Desktop 使用。<a href="#connect">如何连接</a></p>
+      </div>
+      <div class="demo">
+        <div class="stage">
+          <div class="rings" aria-hidden="true"></div>
+          <div class="phone">
+            <img id="preview" src="chat.png" width="1080" height="2400" alt="在手机上继续 Codex 会话，示例为阅读排版项目">
+          </div>
+        </div>
+        <div class="tabs" role="group" aria-label="切换应用预览">
+          <button aria-pressed="true" aria-controls="preview" data-image="chat.png" data-alt="在手机上继续 Codex 会话，示例为阅读排版项目">对话</button>
+          <button aria-pressed="false" aria-controls="preview" data-image="sessions.png" data-alt="按项目浏览会话，查看正在运行和等待确认的任务">会话</button>
+          <button aria-pressed="false" aria-controls="preview" data-image="night.png" data-alt="深色模式下的会话和模型选择">深色</button>
+          <button aria-pressed="false" aria-controls="preview" data-image="pair.png" data-alt="扫码或粘贴 PI Desktop 配对链接">配对</button>
+        </div>
+      </div>
+    </section>
+    <section id="connect" class="guide" aria-labelledby="manual">
+      <h2 id="manual">第一次连接</h2>
+      <ol class="steps">
+        <li><h3>安装 PI Remote</h3><p>用安卓手机打开本页，下载安装包。根据系统提示完成安装，打开 PI Remote。</p></li>
+        <li><h3>在电脑上生成配对码</h3><p>打开 PI Desktop 的「设置 → 模型与连接 → 远程连接」，在「PI 手机端」点「生成配对二维码」。</p></li>
+        <li><h3>用手机扫码</h3><p>在 PI Remote 点「扫描二维码」，确认电脑名称后就能进入会话。也可以粘贴电脑端复制的配对链接。</p></li>
+      </ol>
+      <div class="note">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>
+        <p>任务和模型登录都在电脑上。配对链接内含密钥，请勿转发。会话消息经过端到端加密，停止电脑端的远程控制即可使旧链接失效。</p>
+      </div>
+    </section>
+    <section class="questions" aria-labelledby="tips">
+      <h2 id="tips">使用帮助</h2>
+      <details>
+        <summary>如何让电脑熄屏继续工作？</summary>
+        <p>搭配新版 Windows 桌面端，点左上角电脑名称，选择「电脑电源 → 开启熄屏在线」。手机离线后仍生效，在同一位置关闭并亮屏。电池供电时也会阻止自动睡眠，建议接通电源。键鼠操作可能短暂亮屏，熄屏不会锁定电脑。</p>
+      </details>
+      <details>
+        <summary>在哪里查看调试输出？</summary>
+        <p>点对话里的「已运行命令」，展开查看命令、输出、耗时和错误，再点一次收起。点截图记录可以打开图片。输出和截图可能包含敏感信息，请只配对可信设备。</p>
+      </details>
+      <details>
+        <summary>电脑上没有「PI 手机端」选项怎么办？</summary>
+        <p>旧版 PI Desktop 可在「手机远程控制」里手动设置地址。先停止旧的配对，保存下列配置，再生成二维码。旧版可用功能取决于桌面版本。</p>
+        <dl>
+          <dt>中继 WebSocket</dt><dd><code>wss://140.233.175.39/pi-desktop/remote-ws</code></dd>
+          <dt>手机控制页面</dt><dd><code>https://140.233.175.39/pi-desktop/remote/</code></dd>
+        </dl>
+        <p>局域网中继可以留空。也可以用手机浏览器扫描电脑生成的配对二维码。</p>
+      </details>
+      <details>
+        <summary>能用 Codex 官方配对码登录吗？</summary>
+        <p>PI Remote 是 PI Desktop 的独立安卓客户端，使用「PI 手机端」生成的二维码或链接。Codex 官方连接需要使用支持其配对方式的官方客户端。手机无需输入模型账号或 API 密钥。</p>
+      </details>
+      <details>
+        <summary>怎么接收任务提醒？</summary>
+        <p>点会话列表左上角的电脑名称，选择「开启后台同步和提醒」并允许通知。同步期间可接收审批和任务结束提醒。电脑前台静音、系统省电策略或网络中断都可能影响提醒。关闭后台同步不影响电脑上的任务。</p>
+      </details>
+      <details>
+        <summary>如何核对安装包？</summary>
+        <p>下载后核对文件的 SHA-256。更新安装时，签名证书应与已安装的应用一致。</p>
+        <dl>
+          <dt>应用包名</dt><dd><code>cn.pidesktop.remote</code></dd>
+          <dt>APK SHA-256</dt><dd><code id="apk-sha256">ff7bcf2bb01f14f9010718b9959258ce892831a84b4b47d76d513d396388bfd2</code></dd>
+          <dt>签名证书 SHA-256</dt><dd><code>e8b75f0a3b8597f150a78fd41222b82cdc5bb62483d42b198a396bf16a9d1ba9</code></dd>
+        </dl>
+        <p><a href="../downloads/pi-remote-android-1.0.4.apk.sha256" download>下载校验文件</a></p>
+      </details>
+    </section>
+  </main>
+  <footer class="wrap"><span>PI Remote · Android</span><a href="../">返回 PI Desktop 下载页 ↗</a></footer>
+</body>
+</html>

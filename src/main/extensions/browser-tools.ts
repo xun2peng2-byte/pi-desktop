@@ -48,6 +48,34 @@ async function confirmSensitiveCapture(params: { action: string; includeBody?: b
 }
 
 export default function browserToolsExtension(pi: ExtensionAPI) {
+  if (process.platform === "win32") pi.registerTool({
+    name: "window_debug",
+    ...require("./tool-policy.js").toolPolicy("window_debug"),
+    label: "项目窗口调试",
+    description: "Inspect or capture the main window of a Windows executable inside this project by PID. " +
+      "Use controls returned by inspect for invoke, select, toggle and fill. Do not use private data or password fields. " +
+      "No global keyboard or mouse input. Use only for the user's requested application testing.",
+    promptSnippet: "Debug a project Windows app by PID using its controls and window screenshots",
+    parameters: Type.Object({
+      action: StringEnum(["inspect", "screenshot", "invoke", "select", "toggle", "fill"]),
+      pid: Type.Integer({ minimum: 1 }),
+      ref: Type.Optional(Type.String({ description: "Control ref from inspect" })),
+      value: Type.Optional(Type.String({ maxLength: 2048, description: "Non-sensitive test text for fill" })),
+    }, { additionalProperties: false }),
+    async execute(_id, params, signal, _update, ctx) {
+      if (!ctx.hasUI) throw new Error("窗口调试需要用户确认");
+      const notice = "项目程序 PID " + params.pid + " · " + params.action +
+        (params.ref ? " · 控件 " + params.ref : "") +
+        "\n仅操作项目程序主窗口。控件信息或截图可能包含私人内容，截图会保存到项目并发送给模型。";
+      if (!await ctx.ui.confirm("允许调试项目窗口？", notice, { signal })) throw new Error("已取消窗口调试");
+      const { debugWindow } = require("../window-debug.js");
+      const result = await debugWindow(ctx.cwd, params, signal);
+      const content: Array<{type: "text"; text: string} | {type: "image"; data: string; mimeType: string}> =
+        [{ type: "text", text: result.text }];
+      if (result.data) content.push({ type: "image", data: result.data, mimeType: "image/png" });
+      return { content, details: { action: params.action, artifactPath: result.path } };
+    },
+  });
   pi.registerTool({
     name: "browser",
     ...require("./tool-policy.js").toolPolicy("browser"),
@@ -55,14 +83,14 @@ export default function browserToolsExtension(pi: ExtensionAPI) {
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
     outputSchema: Type.Object({}, { additionalProperties: true }),
     description:
-      "Control a visible Chromium browser with Playwright. Use snapshot for structured page elements, " +
+      "Control a Chromium browser with Playwright. New browser sessions are headless in screen-off mode. Use snapshot for structured page elements, " +
       "screenshot for visual or canvas inspection, console/network for debugging, and mouse/keyboard " +
       "actions for games or pages without accessible elements. Network lists all requests; use requestId for headers, " +
       "includeBody for a consent-gated response body. diagnostics saves JSON evidence; trace_start/trace_stop records " +
       "a consent-gated Playwright trace. Diagnostic output over 50KB or 2000 lines is saved to a file, not silently dropped.",
-    promptSnippet: "Control a visible Chromium browser with Playwright and inspect real page results",
+    promptSnippet: "Control Chromium with Playwright and inspect real page results",
     promptGuidelines: [
-      "Use this visible browser only when the user explicitly requests visible browser interaction or a demo. For routine code verification, use test_run with headless Playwright or a hidden Electron instance; do not open a browser window.",
+      "Use browser for requested browser interaction or debugging. It runs headless during screen-off mode. For routine verification use test_run with headless Playwright or a hidden Electron instance.",
       "Use browser snapshot before ref-based click, fill, or hover actions.",
       "When using the visible browser at the user's request, use screenshots if needed for visual layouts, Canvas, or games; UI changes alone do not require opening it or taking screenshots.",
       "Use browser console and network after a page fails to load or behaves incorrectly.",

@@ -10,7 +10,7 @@ const fs = require("fs");
 const path = require("path");
 const https = require("https");
 const { spawnSync } = require("child_process");
-const { ensureNode, hasLocalNode, nodeExePath, npmCliPath, resolveNodeForSpawn } = require("./node-runtime");
+const { ensureNode, npmCliPath, resolveNodeForSpawn } = require("./node-runtime");
 const runtimeHealthCache = require("./runtime-health-cache");
 const { missingUndeclaredDeps, ensureUndeclaredDeps } = require("./pi-missing-deps");
 const { SUPPORTED_PI_VERSION, validatePiRuntime } = require("./pi-compatibility");
@@ -403,24 +403,30 @@ async function doInstallOrUpdatePi(force) {
  *  冒烟与实际运行统一使用打包的便携 Node（缺失时先下载），全程不碰用户系统环境。
  *  PI_CLI_PATH 显式指定时不管理 vendor（开发调试出口）。 */
 function healthFingerprintFiles(nodeExe, cli = vendoredCli()) {
-  const activeDir = cli && cli.startsWith(BUNDLED_PI_DIR) ? BUNDLED_PI_DIR : PI_DIR;
-  return [nodeExe, cli, path.join(activeDir, "package.json")];
+  const activeDir = path.dirname(path.dirname(cli));
+  const files = [nodeExe, cli, path.join(activeDir, "package.json"), path.join(__dirname, "pi-candidate-check.mjs")];
+  // 发布态校验涵盖实际加载的 Pi 模块、补丁及桌面扩展，升级、替换或丢文件后重新自检。
+  if (process.env.PI_DESKTOP_BUNDLED_ROOT) {
+    files.push(path.join(activeDir, "dist"), path.join(activeDir, "node_modules"),
+      path.join(BUNDLED_ROOT, "src", "main"), path.join(BUNDLED_ROOT, "tools"),
+      path.join(BUNDLED_ROOT, "runtime", "bundle.json"));
+  }
+  return files;
 }
 
-async function ensureHealthyVendored({ useCachedCheck = false, cacheMaxAgeMs = HEALTH_CACHE_MAX_AGE_MS } = {}) {
+async function ensureHealthyVendored({ useCachedCheck = false, cacheMaxAgeMs = HEALTH_CACHE_MAX_AGE_MS, preparedNode } = {}) {
   const cli = vendoredCli();
-  if (useCachedCheck && cli && vendoredVersion() === SUPPORTED_PI_VERSION && hasLocalNode()) {
-    const cachedNode = nodeExePath();
+  const nodeExe = preparedNode || resolveNodeForSpawn() || (await ensureNode());
+  if (useCachedCheck && cli && vendoredVersion() === SUPPORTED_PI_VERSION) {
     if (runtimeHealthCache.isFresh(
       HEALTH_STAMP_FILE,
-      healthFingerprintFiles(cachedNode, cli),
+      healthFingerprintFiles(nodeExe, cli),
       cacheMaxAgeMs,
     )) {
       return { action: "none", cached: true };
     }
   }
 
-  const nodeExe = resolveNodeForSpawn() || (await ensureNode());
   if (cli) {
     if (smokeCheckVendored(nodeExe)) {
       runtimeHealthCache.write(HEALTH_STAMP_FILE, healthFingerprintFiles(nodeExe, cli));

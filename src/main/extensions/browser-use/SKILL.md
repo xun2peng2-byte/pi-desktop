@@ -1,11 +1,11 @@
 ---
 name: browser-use
-description: Use the visible Playwright browser to build, inspect, debug, and verify web projects.
+description: Use the Playwright browser to build, inspect, debug, and verify web projects.
 ---
 
 # Browser Use
 
-Use the visible `browser` tool only when the user explicitly requests visible browser interaction or a demo. Routine code verification must stay in the background: run the smallest relevant check through `test_run`, with Playwright `headless: true` for web pages or `ui=true` for an isolated hidden Electron instance. Save screenshots there if needed; UI changes alone do not require opening this browser.
+Use the `browser` tool for requested browser interaction or debugging. New sessions run headless in remote screen-off mode. For routine code verification, use `test_run` with headless Playwright for web pages or `ui=true` for an isolated hidden Electron instance. Save screenshots there when needed.
 
 ## Workflow
 

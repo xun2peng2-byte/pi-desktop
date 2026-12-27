@@ -89,6 +89,22 @@ contextBridge.exposeInMainWorld("piDesktop", {
   },
 
   // 手机远程控制
+  codexRemoteStatus: () => ipcRenderer.invoke("codexRemote:status"),
+  codexRemoteEnable: () => ipcRenderer.invoke("codexRemote:enable"),
+  codexRemoteDisable: () => ipcRenderer.invoke("codexRemote:disable"),
+  codexRemotePair: () => ipcRenderer.invoke("codexRemote:pair"),
+  codexRemotePoll: () => ipcRenderer.invoke("codexRemote:poll"),
+  codexRemoteDismiss: () => ipcRenderer.invoke("codexRemote:dismiss"),
+  codexRemoteKeepAwake: value => ipcRenderer.invoke("codexRemote:keepAwake", value === true),
+  codexRemoteRevoke: id => ipcRenderer.invoke("codexRemote:revoke", id),
+  codexRemoteSettings: page => ipcRenderer.invoke("codexRemote:settings", page),
+  codexProjectThreads: () => ipcRenderer.invoke("codexRemote:projectThreads"),
+  openCodexThread: id => ipcRenderer.invoke("codexRemote:openThread", id),
+  onCodexRemoteChanged: callback => {
+    const listener = (_event, value) => callback(value);
+    ipcRenderer.on("codexRemote:changed", listener);
+    return () => ipcRenderer.removeListener("codexRemote:changed", listener);
+  },
   remoteControlStatus: () => ipcRenderer.invoke("remoteControl:status"),
   remoteControlConfigure: (config) => ipcRenderer.invoke("remoteControl:configure", config),
   remoteControlStart: () => ipcRenderer.invoke("remoteControl:start"),
@@ -97,6 +113,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   remoteControlRestoreDevice: (id) => ipcRenderer.invoke("remoteControl:restoreDevice", id),
   remoteControlRemoveDevice: (id) => ipcRenderer.invoke("remoteControl:removeDevice", id),
   remoteControlSetMute: (value) => ipcRenderer.invoke("remoteControl:setMute", value),
+  remoteControlKeepAwake: (value) => ipcRenderer.invoke("remoteControl:keepAwake", value),
   onRemoteControlStatus: (callback) => {
     const listener = (_event, status) => callback(status);
     ipcRenderer.on("remote-control:status", listener);
@@ -211,6 +228,9 @@ contextBridge.exposeInMainWorld("piDesktop", {
   // 自定义供应商与模型（models.json）
   readModelsConfig: () => ipcRenderer.invoke("modelsConfig:read"),
   getChatGPTStatus: () => ipcRenderer.invoke("chatgpt:status"),
+  getCodexKernelStatus: (refresh = false) => ipcRenderer.invoke("codexKernel:status", refresh === true),
+  loginCodexKernel: () => ipcRenderer.invoke("codexKernel:login"),
+  cancelCodexKernelLogin: () => ipcRenderer.invoke("codexKernel:cancel"),
   getChatGPTModels: (sessionFile) => ipcRenderer.invoke("chatgpt:models", sessionFile),
   refreshChatGPTModels: () => ipcRenderer.invoke("chatgpt:refresh"),
   loginChatGPT: (accountId) => ipcRenderer.invoke("chatgpt:login", accountId),

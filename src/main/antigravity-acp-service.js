@@ -1,5 +1,5 @@
 // AntigravityAcpService: manages official Google Antigravity CLI (`agy acp`)
-// discovery, login (`agy acp --login`), logout (ACP `auth/logout`), model
+// discovery, login (ACP `authenticate`), logout (ACP `auth/logout`), model
 // catalog caching, and permission mode preferences. Never reads or handles raw
 // Google OAuth tokens.
 "use strict";
@@ -92,6 +92,7 @@ function runAcpProbe(binaryPath, {
   clientVersion = "1.0.0",
   action = "status",
   timeoutMs = PROBE_TIMEOUT_MS,
+  onSpawn = null,
 } = {}) {
   return new Promise((resolve, reject) => {
     const proc = spawnAgyBinary(spawnFn, binaryPath, ["acp"], {
@@ -101,6 +102,7 @@ function runAcpProbe(binaryPath, {
       windowsHide: true,
     });
     proc.stdin?.on?.("error", () => {});
+    onSpawn?.(proc);
 
     const decoder = new StringDecoder("utf8");
     let buffer = "";
@@ -178,7 +180,7 @@ function runAcpProbe(binaryPath, {
     proc.on("error", (err) => finish(err));
     proc.on("exit", (code, signal) => {
       if (!settled) {
-        finish(new Error(`agy acp 异常退出（code=${code}, signal=${signal}）${stderr ? `：${stderr.trim()}` : ""}`));
+        finish(new Error(`agy acp 异常退出（code=${code}, signal=${signal}）${stderr && action !== "login" ? `：${stderr.trim()}` : ""}`));
       }
     });
 
@@ -197,6 +199,14 @@ function runAcpProbe(binaryPath, {
         await request("auth/logout", {});
         finish(null, { version, authMethods, loggedOut: true });
         return;
+      }
+      if (action === "login") {
+        // --login expects an interactive terminal and a pasted code. The ACP
+        // browser method works in Electron and keeps OAuth inside Google CLI.
+        if (!authMethods.some(method => method.id === "oauth-personal")) {
+          throw new Error("此版本不支持浏览器登录，请更新 Antigravity CLI 或在终端运行 agy 登录。");
+        }
+        await request("authenticate", { methodId: "oauth-personal" });
       }
 
       try {
@@ -872,52 +882,22 @@ function createAntigravityAcpService({
     }
 
     loginCancelled = false;
-    await new Promise((resolve, reject) => {
-      const proc = spawnAgyBinary(spawnFn, bin, ["acp", "--login"], {
-        env: { ...process.env, ...(getEnv() || {}) },
-        stdio: ["ignore", "pipe", "pipe"],
-        windowsHide: true,
+    const probeCwd = getProbeCwd();
+    let result;
+    try {
+      result = await runAcpProbe(bin, {
+        cwd: probeCwd && existsSync(probeCwd) ? probeCwd : os.tmpdir(),
+        env: getEnv(), spawnFn, clientVersion, action: "login", timeoutMs: LOGIN_TIMEOUT_MS,
+        onSpawn: proc => { loginProc = proc; },
       });
-      loginProc = proc;
-      let output = "";
-      const collect = (chunk) => {
-        output += chunk.toString();
-        if (output.length > 4096) output = output.slice(-4096);
-      };
-      proc.stdout?.on("data", collect);
-      proc.stderr?.on("data", collect);
-
-      const timer = setTimeout(() => {
-        try { proc.kill(); } catch { /* ignore */ }
-        reject(new Error("Google Antigravity 登录超时，请重试"));
-      }, LOGIN_TIMEOUT_MS);
-
-      proc.on("error", (err) => {
-        clearTimeout(timer);
-        if (loginProc === proc) loginProc = null;
-        reject(err);
-      });
-
-      proc.on("exit", (code, signal) => {
-        clearTimeout(timer);
-        if (loginProc === proc) loginProc = null;
-        if (loginCancelled) {
-          reject(new Error("已取消 Google Antigravity 登录"));
-          return;
-        }
-        if (code === 0) {
-          resolve();
-          return;
-        }
-        const detail = output.trim();
-        reject(new Error(detail || `Google Antigravity 登录失败（code=${code}, signal=${signal || "none"}）`));
-      });
-    });
-
-    const next = await status({ refresh: true });
-    if (!next.connected) {
-      throw new Error(next.error || "已完成登录流程，但仍未检测到有效的 Antigravity 会话状态，请重试");
-    }
+    } catch (error) {
+      if (loginCancelled) throw new Error("已取消 Google Antigravity 登录");
+      if (/不支持浏览器登录|超时/.test(error.message)) throw error;
+      throw new Error("Google 授权失败，请检查浏览器和网络，或在终端运行 agy 登录后刷新。");
+    } finally { loginProc = null; }
+    if (loginCancelled) throw new Error("已取消 Google Antigravity 登录");
+    if (!result.connected) throw new Error("尚未检测到有效的 Antigravity 会话，请重试。");
+    const next = recordRuntimeSnapshot(result);
     cachedUsage = null;
     cachedUsageAt = 0;
     persistUsage(null);
@@ -929,7 +909,6 @@ function createAntigravityAcpService({
     if (!loginProc) return { cancelled: false };
     loginCancelled = true;
     const proc = loginProc;
-    loginProc = null;
     try { proc.kill(); } catch { /* ignore */ }
     return { cancelled: true };
   }
@@ -1023,6 +1002,7 @@ function createAntigravityAcpService({
 
   function dispose() {
     clearScheduledUsageTimer();
+    cancelLogin();
   }
 
   return {

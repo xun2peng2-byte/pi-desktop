@@ -695,7 +695,8 @@ function handleEvent(raw) {
   if (event.type === "__models_updated__") {
     const incoming = Array.isArray(event.models) ? event.models : [];
     const providerId = typeof event.providerId === "string" ? event.providerId : "";
-    const beforeSig = JSON.stringify([state.models, state.providerNames, state.providerMeta]);
+    const beforeSig = JSON.stringify([state.models, state.providerNames, state.providerMeta, state.kernels]);
+    if (event.kernels) state.kernels = event.kernels;
     if (event.providerNames && typeof event.providerNames === "object") {
       state.providerNames = { ...state.providerNames, ...event.providerNames };
     }
@@ -714,7 +715,7 @@ function handleEvent(raw) {
       retained.push(model);
     }
     state.models = retained;
-    const afterSig = JSON.stringify([state.models, state.providerNames, state.providerMeta]);
+    const afterSig = JSON.stringify([state.models, state.providerNames, state.providerMeta, state.kernels]);
     if (afterSig !== beforeSig && typeof rebuildModelPicker === "function") rebuildModelPicker();
     return;
   }
@@ -751,6 +752,14 @@ function handleEvent(raw) {
   const meta = { runId: __runId || null, clientMessageId: __clientMessageId || null, sources: __sources || null };
 
   switch (event.type) {
+    case "__remote_settings__":
+      if (__sf === state.activeFile) {
+        state.session = { ...state.session, model: event.model, thinkingLevel: event.thinkingLevel, selectionError: null };
+        if (Array.isArray(event.levels)) state.thinkingLevels = event.levels;
+        state.autoThinking = false;
+        rebuildModelPicker();
+      }
+      return;
     case "__openai_device_code__":
       toast("登录需要设备代码 " + (event.userCode || "未知") + "，已打开验证页面", "info", 120000);
       return;

@@ -4,7 +4,7 @@
 // 会话控制：模型（按供应商分组）与思考强度选择器、顶栏「更多」菜单
 // ---------------------------------------------------------------------------
 
-const LEVEL_LABELS = { default: "默认", off: "关闭", auto: "自动", minimal: "最少", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最大" };
+const LEVEL_LABELS = { default: "默认", off: "关闭", auto: "自动", minimal: "最少", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最大", ultra: "超高", persistent: "持续" };
 const LEVEL_DESCS = {
   off: "不思考，直接回答",
   minimal: "极少量推理",
@@ -13,10 +13,14 @@ const LEVEL_DESCS = {
   high: "适合复杂任务",
   xhigh: "更深入的推理",
   max: "最深的推理强度",
+  ultra: "超高推理强度",
+  persistent: "持续模式，适合长时间任务",
 };
 
 let openPopoverEl = null;
 let openPopoverTrigger = null;
+let pendingPickerMode = null;
+let kernelProbe = null;
 
 function closeAllPopovers({ restoreFocus = false } = {}) {
   const trigger = openPopoverTrigger;
@@ -36,6 +40,8 @@ function closeAllPopovers({ restoreFocus = false } = {}) {
   }
   openPopoverEl = null;
   openPopoverTrigger = null;
+  pendingPickerMode = null;
+  kernelProbe = null;
   if (restoreFocus) trigger?.focus();
 }
 
@@ -71,8 +77,124 @@ function currentProviderId() {
 
 const BUILTIN_PROVIDER_NAMES = {
   "pi-chatgpt": "ChatGPT · 订阅",
+  "codex-app-server": "ChatGPT · Codex",
+  "antigravity-acp": "Google Antigravity",
   "google-ai-ultra": "Google AI Ultra",
 };
+
+const CHAT_KERNEL_LABELS = { auto: "自动", pi: "Pi", codex: "Codex", "antigravity-acp": "Google" };
+
+function modelKernel(model) {
+  if (model?.provider === "codex-app-server") return "codex";
+  if (model?.provider === "antigravity-acp") return "antigravity-acp";
+  return "pi";
+}
+
+function activeKernel() {
+  return state.session?.backend || modelKernel(state.session?.model);
+}
+
+function kernelModels(mode) {
+  if (mode !== "auto") return state.models.filter(model => modelKernel(model) === mode);
+  // Both subscription logins can offer the same model. In automatic mode
+  // show its actual destination once. Pi's own catalog remains selectable.
+  const native = new Set(state.models.map(model => model.provider + "/" + model.id));
+  return state.models.filter(model => {
+    if (model.provider === "pi-chatgpt" && state.kernels?.codex?.sameAccount) return !native.has("codex-app-server/" + model.id);
+    if (model.provider === "google-ai-ultra") return !native.has("antigravity-acp/" + model.id);
+    return true;
+  });
+}
+
+function kernelPickerHtml() {
+  const mode = pendingPickerMode || state.kernels?.mode || "auto";
+  const current = CHAT_KERNEL_LABELS[activeKernel()];
+  const labels = {
+    auto: "按登录来源匹配，API 模型使用 Pi",
+    pi: "使用 Pi 的订阅和 API 模型",
+    codex: "使用本机 Codex CLI 的 ChatGPT 账号",
+    "antigravity-acp": "使用本机 Google Antigravity 账号",
+  };
+  const buttons = Object.entries(CHAT_KERNEL_LABELS).map(([id, label]) =>
+    `<button type="button" data-kernel="${id}" aria-pressed="${mode === id}" data-tip="${labels[id]}">${label}</button>`).join("");
+  let hint = mode === "auto" ? "按登录来源自动选择" : "已固定为 " + CHAT_KERNEL_LABELS[mode];
+  if (state.activeMsgCount && mode !== "auto" && mode !== activeKernel()) hint = "历史会话保留原内核";
+  const model = state.session?.model;
+  if (mode === "auto" && activeKernel() === "pi" && model?.provider === "pi-chatgpt") {
+    const status = state.kernels?.codex;
+    hint = status?.sameAccount && state.models.some(m => m.provider === "codex-app-server" && m.id === model.id)
+      ? "选「自动」可用 Codex 新开会话" : status?.connected && !status.sameAccount ? "Codex 账号不同，使用 Pi" : "Codex 暂不可用，使用 Pi";
+  }
+  if (mode === "auto" && activeKernel() === "pi" && model?.provider === "google-ai-ultra") {
+    hint = state.models.some(m => m.provider === "antigravity-acp" && m.id === model.id)
+      ? "选「自动」可用 Google 新开会话" : "Google 内核无匹配模型，使用 Pi";
+  }
+  if (pendingPickerMode) hint = "请选择要使用的模型";
+  if (kernelProbe) hint = `正在读取 ${CHAT_KERNEL_LABELS[kernelProbe.mode]} 模型…`;
+  return '<div class="kernel-picker"><div class="kernel-picker-heading"><strong>会话内核</strong>' +
+    '<span role="status">' + escapeHtml(hint) + ' · ' + escapeHtml(current) + '</span></div>' +
+    '<div class="ui-seg" role="group" aria-label="会话内核">' + buttons + '</div></div>';
+}
+
+function applyCodexCatalog(status) {
+  if (!status?.ok || !Array.isArray(status.models)) return;
+  const { installed, connected, version, sameAccount, error } = status;
+  const codex = { installed, connected, version, sameAccount, error };
+  const current = state.models.filter(m => m.provider === "codex-app-server");
+  if (JSON.stringify(current) === JSON.stringify(status.models) && JSON.stringify(state.kernels?.codex) === JSON.stringify(codex)) return;
+  state.kernels = { ...state.kernels, codex };
+  state.models = [...state.models.filter(m => m.provider !== "codex-app-server"), ...status.models];
+  rebuildModelPicker();
+}
+
+async function refreshKernelCatalog(refresh = false) {
+  if (typeof api.getCodexKernelStatus !== "function") return;
+  const file = state.activeFile;
+  const status = await api.getCodexKernelStatus(refresh).catch(() => null);
+  if (state.activeFile === file) applyCodexCatalog(status);
+  return status;
+}
+
+async function chooseKernelMode(mode) {
+  if (state.switchingKernel || !Object.hasOwn(CHAT_KERNEL_LABELS, mode)) return;
+  if (state.isStreaming || state.sendPreparing) return toast("请等本轮完成后再切换内核", "info");
+  const file = state.activeFile;
+  const current = state.session?.model;
+  kernelProbe = null;
+  if ((mode === "codex" || mode === "antigravity-acp") && !kernelModels(mode).length) {
+    const probe = { mode };
+    kernelProbe = probe;
+    renderModelPopover();
+    const result = mode === "codex" ? await refreshKernelCatalog(true)
+      : await api.getAntigravityAcpStatus({ allowStale: false }).catch(() => null);
+    if (kernelProbe !== probe) return;
+    kernelProbe = null;
+    if (file !== state.activeFile || state.isStreaming || state.sendPreparing) {
+      rebuildModelPicker();
+      return;
+    }
+    if (mode === "antigravity-acp" && result?.ok && result.connected) {
+      handleEvent({ type: "__models_updated__", providerId: mode, models: result.models });
+    }
+  }
+  const models = kernelModels(mode);
+  const fromCurrent = models.find(m => m.provider === current?.provider && m.id === current?.id);
+  const counterpart = activeKernel() === "codex" ? "pi-chatgpt" : "google-ai-ultra";
+  const matching = models.find(m => m.id === current?.id && (mode !== "pi" || m.provider === counterpart));
+  if (mode === "pi" && !fromCurrent && !matching && models.length) {
+    pendingPickerMode = mode;
+    renderModelPopover();
+    els.modelPopover.querySelector(".picker-search")?.focus();
+    return;
+  }
+  const target = mode === "auto" && current ? current : fromCurrent || matching || models.find(m => m.isDefault) || models[0];
+  if (!target) {
+    closeAllPopovers();
+    toast("请先连接 " + CHAT_KERNEL_LABELS[mode] + " 可用的账号或模型", "info");
+    return openProviderManager({ page: "accounts" });
+  }
+  return chooseModel(target.provider, target.id, { kernelMode: mode, status: "正在切换会话内核…" });
+}
 
 function providerDisplayName(provider) {
   return state.providerNames[provider] || BUILTIN_PROVIDER_NAMES[provider] || provider;
@@ -124,8 +246,8 @@ function updateSessionIdentity() {
   els.sessionProjectLabel.textContent = projectName(state.cwd || "");
   PiTooltip.setText(els.sessionProjectLabel, projectLocationLabel(state.cwd || ""));
   els.sessionProjectPicker.setAttribute("aria-label", `切换项目（当前：${projectName(state.cwd || "")}）`);
-  const entry = state.sessions.find((session) => session.file === state.activeFile);
-  els.sessionName.placeholder = entry && entry.title ? entry.title : "未命名会话";
+  const entry = findSessionByFile(state.activeFile);
+  els.sessionName.placeholder = entry?.title || (state.activeMsgCount ? "未命名会话" : "新会话");
 }
 
 /** 只刷新选择器标签（轻量）；弹层 DOM 在打开时才重建 */
@@ -134,6 +256,12 @@ function updatePickerLabels() {
   window.SideChat?.sync();
   syncModelSetup();
   const modelLabel = currentModelLabel();
+  const badge = document.getElementById("model-picker-kernel");
+  if (badge) {
+    badge.hidden = !state.session?.model;
+    badge.textContent = CHAT_KERNEL_LABELS[activeKernel()];
+    badge.dataset.kernel = activeKernel();
+  }
   const routed = state.session?.integration?.routedModel;
   const collab = window.AcpOrchestrator && typeof AcpOrchestrator.getToolbarState === "function"
     ? AcpOrchestrator.getToolbarState()
@@ -167,7 +295,7 @@ function updatePickerLabels() {
   const level = currentThinkingLevel();
   const levelLabel = supportsThinking() ? LEVEL_LABELS[level] || level : "";
   els.modelPickerEffort.textContent = levelLabel;
-  const currentText = [providerName, modelLabel ? `${modelLabel}${idSuffix}` : modelIdText, levelLabel].filter(Boolean).join(" · ");
+  const currentText = [CHAT_KERNEL_LABELS[activeKernel()] + " 内核", providerName, modelLabel ? `${modelLabel}${idSuffix}` : modelIdText, levelLabel].filter(Boolean).join(" · ");
   const collabTip = collabOn
     ? ` · 协作执行：${collab.modelName || "未选择"}${running ? `（${running} 个任务运行中）` : ""}`
     : "";
@@ -191,7 +319,7 @@ const MANAGE_ICON =
 function modelPickerGroups() {
   const current = currentProviderId();
   const groups = new Map();
-  for (const model of state.models) {
+  for (const model of kernelModels(pendingPickerMode || state.kernels?.mode || "auto")) {
     if (!groups.has(model.provider)) groups.set(model.provider, []);
     groups.get(model.provider).push(model);
   }
@@ -201,8 +329,10 @@ function modelPickerGroups() {
 function modelRowHtml(model, key) {
   const k = `${model.provider}/${model.id}`;
   const ctx = model.contextWindow ? fmtTokens(model.contextWindow) : "";
-  const searchName = `${model.name || ""} ${model.id} ${providerSwitchLabel(model.provider)} ${model.provider}`.trim().toLowerCase();
-  const showSubId = !!(model.name && model.id && model.name.trim() !== model.id.trim());
+  const aliases = model.provider === "codex-app-server" ? "ChatGPT 订阅" : model.provider === "antigravity-acp" ? "Google AI Ultra" : "";
+  const searchName = `${model.name || ""} ${model.id} ${providerSwitchLabel(model.provider)} ${model.provider} ${aliases} ${CHAT_KERNEL_LABELS[modelKernel(model)]}`.trim().toLowerCase();
+  const equivalentName = value => String(value || "").trim().toLowerCase().replace(/[-_\s]+/g, "-");
+  const showSubId = !!(model.name && model.id && equivalentName(model.name) !== equivalentName(model.id));
   return (
     `<button type="button" class="picker-row${k === key ? " active" : ""}" role="option" aria-selected="${k === key}" data-provider="${escapeHtml(model.provider)}" data-id="${escapeHtml(model.id)}" data-name="${escapeHtml(searchName)}">` +
     `<span class="row-main"><span class="row-title">${escapeHtml(model.name || model.id)}${model.reasoning ? REASONING_MARK : ""}</span>` +
@@ -236,14 +366,15 @@ function modelPopoverHtml() {
       models.map((model) => modelRowHtml(model, key)).join("") +
       "</div>";
   }
-  const empty = state.models.length ? "没有匹配的模型" : "还没有可用模型，先添加一个账号或 API 供应商";
+  const empty = list ? "没有匹配的模型" : "当前内核没有可用模型，请连接账号或切回自动";
   const collabSection = window.AcpOrchestrator && typeof AcpOrchestrator.renderModelPopoverSectionHtml === "function"
     ? AcpOrchestrator.renderModelPopoverSectionHtml()
     : "";
   return (
+    kernelPickerHtml() +
     '<input class="picker-search" type="text" aria-label="搜索模型或供应商" placeholder="搜索模型或供应商…" spellcheck="false" autocomplete="off">' +
     `<div class="model-list" role="listbox" aria-label="模型">${list}` +
-    `<div class="model-popover-empty" data-picker-search-empty${state.models.length ? " hidden" : ""}>${empty}</div></div>` +
+    `<div class="model-popover-empty" data-picker-search-empty${list ? " hidden" : ""}>${empty}</div></div>` +
     effortSegmentHtml() +
     collabSection +
     `<button type="button" class="model-popover-manage" data-act="manage">${MANAGE_ICON}<span>管理模型与供应商</span></button>`
@@ -331,8 +462,10 @@ els.modelPopover.addEventListener("input", (event) => {
 els.modelPopover.addEventListener("click", (event) => {
   event.stopPropagation();
   if (window.AcpOrchestrator && AcpOrchestrator.handlePopoverClick(event)) return;
+  const kernel = event.target.closest("[data-kernel]");
+  if (kernel) return chooseKernelMode(kernel.dataset.kernel);
   const row = event.target.closest(".picker-row[data-provider][data-id]");
-  if (row) return chooseModel(row.dataset.provider, row.dataset.id);
+  if (row) return chooseModel(row.dataset.provider, row.dataset.id, { kernelMode: pendingPickerMode });
   const level = event.target.closest("[data-level]");
   if (level) return chooseThinkingLevel(level.dataset.level, { keepOpen: true });
   if (event.target.closest('[data-act="manage"]')) {
@@ -388,8 +521,13 @@ function rebuildModelPicker() {
 /** 面板向上弹出：高度不超过触发器上方到顶栏之间的空间（首页输入框居中时也不被裁掉） */
 function fitModelPopover() {
   const top = document.getElementById("topbar")?.getBoundingClientRect().bottom || 0;
-  const room = els.modelPicker.getBoundingClientRect().top - top - 16;
-  els.modelPopover.style.maxHeight = `${Math.max(240, Math.min(560, room))}px`;
+  const anchor = els.modelPicker.getBoundingClientRect();
+  const room = anchor.top - top - 16;
+  const shift = Math.min(Math.max(0, 330 - room), Math.max(0, window.innerHeight - anchor.bottom - 14));
+  els.modelPopover.style.maxHeight = `${Math.max(150, Math.min(580, room + shift))}px`;
+  els.modelPopover.style.marginBottom = `${-shift}px`;
+  const width = Math.min(340, window.innerWidth - 32);
+  els.modelPopover.style.marginRight = `${Math.min(0, anchor.right - width - 10)}px`;
 }
 
 async function refreshPickerChatGPTModels() {
@@ -423,6 +561,7 @@ function openModelPicker() {
   fitModelPopover();
   togglePopover(els.modelPopover, els.modelPicker);
   void refreshPickerChatGPTModels();
+  void refreshKernelCatalog();
   els.modelPopover.querySelector(".picker-row.active")?.scrollIntoView({ block: "center" });
   if (window.AcpOrchestrator && AcpOrchestrator.getToolbarState().visible) {
     AcpOrchestrator.refresh();
@@ -430,7 +569,9 @@ function openModelPicker() {
 }
 
 async function chooseModel(provider, modelId, options = {}) {
+  if (state.switchingKernel) return;
   closeAllPopovers({ restoreFocus: true });
+  if (state.isStreaming || state.sendPreparing) return toast("请等本轮完成后再切换模型或内核", "info");
   const targetCwd = options.targetCwd !== undefined ? options.targetCwd : state.cwd;
   let targetFile = options.targetFile !== undefined ? options.targetFile : state.activeFile;
   const pendingTarget = !targetFile || String(targetFile).startsWith("ephemeral-ui-new-");
@@ -440,8 +581,8 @@ async function chooseModel(provider, modelId, options = {}) {
     ? state.models.find((item) => item && item.provider === provider && item.id === modelId)
     : null;
   const optimisticModel = matchedModel ? { ...matchedModel } : { provider, id: modelId, name: modelId };
-  state.preferredModel = optimisticModel;
   if (pendingTarget) {
+    state.preferredModel = optimisticModel;
     state.session = { ...(state.session || {}), model: optimisticModel };
     if (typeof updatePickerLabels === "function") updatePickerLabels();
   }
@@ -455,37 +596,39 @@ async function chooseModel(provider, modelId, options = {}) {
     : targetCwd === state.cwd && targetFile === state.activeFile;
   if (!sameNavigation) return;
   targetFile = state.activeFile;
-  if (
-    pendingTarget
-    && state.session?.model?.provider === provider
-    && state.session?.model?.id === modelId
-  ) {
-    rebuildModelPicker();
-    return;
-  }
   setStatusEntry("model", options.status || "正在切换模型…");
-  const res = await api.command({ type: "set_model", provider, modelId, __sessionFile: targetFile });
-  setStatusEntry("model", null);
+  state.switchingKernel = true;
+  updateSendEnabled();
+  els.modelPicker.disabled = true;
+  els.modelPicker.setAttribute("aria-busy", "true");
+  let res;
+  try {
+    res = await api.command({ type: "set_model", provider, modelId, kernelMode: options.kernelMode || state.kernels?.mode || "auto", __sessionFile: targetFile });
+  } catch (error) {
+    res = { success: false, error: errorText(error) };
+  } finally {
+    state.switchingKernel = false;
+    updateSendEnabled();
+    els.modelPicker.disabled = false;
+    els.modelPicker.removeAttribute("aria-busy");
+    setStatusEntry("model", null);
+  }
   if (targetCwd !== state.cwd || targetFile !== state.activeFile) return;
   if (res && res.success) {
+    if (res.kernels) state.kernels = res.kernels;
     if (res.switchedBackend && res.bundle) {
       const stayInPlace = !res.openedNewSession && !state.blocks.length;
       if (res.data && res.data.id) state.preferredModel = res.data;
       applyConnectData(res.bundle, { retainConversation: stayInPlace, adoptDraft: true });
       rebuildModelPicker();
       if (res.openedNewSession) {
-        toast(
-          res.backend === "antigravity-acp"
-            ? "已切换到 Google Antigravity（官方 ACP）新会话"
-            : "已切回 Pi 新会话",
-          "info",
-          3500,
-        );
+        toast(`已用 ${CHAT_KERNEL_LABELS[res.backend]} 新建会话，原对话保留在侧栏`, "info", 3500);
       }
+      if (typeof refreshSessionsDebounced === "function") refreshSessionsDebounced();
       return;
     }
     if (res.data && res.data.id) state.preferredModel = res.data;
-    state.session = { ...state.session, model: res.data };
+    state.session = { ...state.session, model: res.data, selectionError: null };
     const levels = await api.command({ type: "get_available_thinking_levels", __sessionFile: targetFile });
     if (targetCwd !== state.cwd || targetFile !== state.activeFile) return;
     if (levels && levels.success && levels.data) {
@@ -498,6 +641,7 @@ async function chooseModel(provider, modelId, options = {}) {
     rebuildModelPicker();
     if (typeof refreshStats === "function") refreshStats();
   } else if (!res || (!res.cancelled && !res.stale)) {
+    if (pendingTarget) state.preferredModel = state.session?.model || null;
     toast((res && res.error) || "模型切换失败", "error");
   }
 }
@@ -568,8 +712,9 @@ async function commitSessionName(targetFile = state.activeFile) {
   if (targetFile && targetFile !== state.activeFile) return;
   const res = await api.command({ type: "set_session_name", name, __sessionFile: state.activeFile });
   if (res && res.success) {
-    const entry = state.sessions.find((s) => s.file === state.activeFile);
+    const entry = findSessionByFile(targetFile);
     if (entry && name) entry.title = name;
+    if (targetFile === state.activeFile) updateSessionIdentity();
     renderSessionList();
     refreshSessionsDebounced();
     if (window.WorkspaceTabs) WorkspaceTabs.render(); // 标签标题即时更新
@@ -654,7 +799,7 @@ UiMenu.bind(els.btnTopbarMore, els.topbarMoreMenu, {
     if (archiveLabel) archiveLabel.textContent = archived ? "取消归档" : "归档会话";
     if (archiveHint) archiveHint.textContent = PiPlatform.shortcut("Ctrl+Alt+A");
     els.topbarMoreMenu.querySelectorAll('[data-act="branches"], [data-act="html"], [data-act="markdown"]').forEach((item) => {
-      item.disabled = !ready;
+      item.disabled = !ready || (item.dataset.act === "branches" && activeKernel() !== "pi");
     });
   },
   onSelect(act) {
@@ -936,7 +1081,8 @@ function updateChatGPTFastToggle() {
   const connected = state.chatGPTAccountConnected === true;
   const fastMode = state.chatGPTFastMode === true;
   const model = state.session?.model;
-  const available = connected && model?.provider === "pi-chatgpt" &&
+  const linkedCodex = model?.provider === "codex-app-server" && state.kernels?.codex?.sameAccount && !!model.fastTier;
+  const available = connected && (model?.provider === "pi-chatgpt" || linkedCodex) &&
     chatGPTAccountStatus.models?.some(m => m.id === model.id && m.fastTier);
 
   toggle.classList.toggle("hidden", !available);

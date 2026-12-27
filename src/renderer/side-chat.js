@@ -21,6 +21,18 @@ window.SideChat = (() => {
   const icon = toggle.querySelector("svg").outerHTML;
   const closeIcon = button("remove").innerHTML;
 
+  // The tools-free side chat is a separate Pi process. It must never try to
+  // treat an official runtime's identifier as a Pi API provider.
+  function sideModel() {
+    const model = state.session?.model;
+    if (!model) return null;
+    if (model.provider === "codex-app-server" && !state.kernels?.codex?.sameAccount) return null;
+    const provider = model.provider === "codex-app-server" ? "pi-chatgpt"
+      : model.provider === "antigravity-acp" ? "google-ai-ultra" : model.provider;
+    if (provider !== model.provider && !state.models.some(m => m.provider === provider && m.id === model.id)) return null;
+    return provider + "/" + model.id;
+  }
+
   function sync() {
     const next = groups.get(composerDraftKey()) || null;
     if (group !== next) {
@@ -29,7 +41,8 @@ window.SideChat = (() => {
       display();
     }
     const level = supportsThinking() ? LEVEL_LABELS[currentThinkingLevel()] : "";
-    panel.querySelector(".side-model").textContent = [currentModelLabel() || "默认模型", level].filter(Boolean).join(" · ");
+    panel.querySelector(".side-model").textContent = !sideModel() ? "需连接对应的 Pi 模型"
+      : ["Pi", currentModelLabel() || "默认模型", level].filter(Boolean).join(" · ");
   }
 
   function adopt(previousKey) {
@@ -253,6 +266,8 @@ window.SideChat = (() => {
   async function send(tab, question, fromInput = false) {
     if (!tab || shown !== tab || !question.trim()) return;
     if (tab.request) return toast("请等侧边回答完成后再提问", "info");
+    const model = sideModel();
+    if (!model) return toast("侧边聊天使用无工具的 Pi 会话，请先连接对应的 Pi 订阅模型。", "info");
     const id = crypto.randomUUID();
     const previous = tab.turns.filter((item) => !item.error).slice(-12);
     const history = previous.map((item) => ({ question: item.question, answer: item.answer.slice(0, 48000) }));
@@ -275,7 +290,7 @@ window.SideChat = (() => {
     log.scrollTop = log.scrollHeight;
     try {
       const result = await api.sideChatAsk({
-        id, model: currentModelKey(), thinking: state.session?.thinkingLevel,
+        id, model, thinking: state.session?.thinkingLevel,
         selection: tab.selection, history, controls: controls.length ? JSON.stringify(controls) : "",
         question: turn.question,
       });

@@ -8,6 +8,9 @@ const path = require("node:path");
 const MAX_FRAME_BYTES = 8 * 1024 * 1024;
 const MAX_SESSIONS = 4096;
 const HISTORY_LIMIT = 200;
+const HISTORY_BYTES = 4 * 1024 * 1024;
+const MAX_BUFFERED_BYTES = 2 * MAX_FRAME_BYTES;
+const MAX_PEERS = 24;
 const MAX_PUSH_SUBS = 20;
 const EMPTY_SESSION_TTL_MS = 30 * 60 * 1000;
 const SWEEP_MS = 30 * 1000;
@@ -64,7 +67,13 @@ function nextFrame(buffer) {
 }
 
 function send(client, message) {
-  if (!client.closed && !client.socket.destroyed) client.socket.write(frame(JSON.stringify(message)));
+  if (client.closed || client.socket.destroyed) return;
+  const encoded = JSON.stringify(message);
+  if (client.socket.writableLength > MAX_BUFFERED_BYTES || Buffer.byteLength(encoded) > MAX_FRAME_BYTES) {
+    client.socket.destroy();
+    return;
+  }
+  client.socket.write(frame(encoded));
 }
 
 function close(client) {
@@ -122,11 +131,12 @@ function join(client, message, sessions, options) {
   }
   let session = sessions.get(message.sessionId);
   if (!session && message.role !== "desktop") {
-    const existing = [...sessions.values()].some((candidate) => candidate.id === message.sessionId);
-    if (!existing) {
-      send(client, { type: "relay_error", error: "desktop is not connected" });
-      return close(client);
-    }
+    send(client, { type: "relay_error", error: "desktop is not connected" });
+    return close(client);
+  }
+  if (session && session.clients.size >= MAX_PEERS) {
+    send(client, { type: "relay_error", error: "too many devices" });
+    return close(client);
   }
   if (!session && sessions.size >= MAX_SESSIONS) {
     send(client, { type: "relay_error", error: "relay is full" });
@@ -152,11 +162,12 @@ function replayMissed(client, lastRelaySeq) {
   const session = client.session;
   if (!session || !Number.isFinite(lastRelaySeq) || lastRelaySeq <= 0) return;
   if (lastRelaySeq >= session.relaySeq) return;
-  if (session.relaySeq - lastRelaySeq > HISTORY_LIMIT) {
+  if (session.relaySeq - lastRelaySeq > session.history.length) {
     send(client, { type: "resync_required" });
     return;
   }
-  const items = session.history.filter((entry) => entry.relaySeq > lastRelaySeq);
+  const items = session.history.filter((entry) => entry.relaySeq > lastRelaySeq)
+    .map(({ relaySeq, data }) => ({ relaySeq, data }));
   send(client, { type: "catchup", items });
 }
 
@@ -165,8 +176,12 @@ function forward(client, message) {
   if (!session || !message || !message.data || typeof message.data !== "object") return;
   session.relaySeq += 1;
   session.updatedAt = Date.now();
-  session.history.push({ relaySeq: session.relaySeq, data: message.data });
-  if (session.history.length > HISTORY_LIMIT) session.history.splice(0, session.history.length - HISTORY_LIMIT);
+  const bytes = Buffer.byteLength(JSON.stringify(message.data));
+  session.historyBytes = (session.historyBytes || 0) + bytes;
+  session.history.push({ relaySeq: session.relaySeq, data: message.data, bytes });
+  while (session.history.length > HISTORY_LIMIT || session.historyBytes > HISTORY_BYTES) {
+    session.historyBytes -= session.history.shift().bytes;
+  }
   for (const peer of session.clients) {
     if (peer !== client && !peer.closed) send(peer, { type: "data", data: message.data, relaySeq: session.relaySeq });
   }
@@ -197,15 +212,17 @@ function fanoutNotify(client, message, options) {
 
 function handleFrame(client, message, sessions, options) {
   if (message.opcode === 8) return close(client);
-  if (message.opcode === 9) return client.socket.write(frame(message.payload, 10));
-  if (message.opcode !== 1) return close(client);
   client.lastSeen = Date.now();
+  if (message.opcode === 9) return client.socket.write(frame(message.payload, 10));
+  if (message.opcode === 10) return undefined;
+  if (message.opcode !== 1) return close(client);
   let payload;
   try {
     payload = JSON.parse(message.payload.toString("utf8"));
   } catch {
     return close(client);
   }
+  if (!payload || typeof payload !== "object") return close(client);
   if (!client.role) {
     if (payload && (payload.type === "hello" || payload.type === "join" || payload.sessionId)) return join(client, payload, sessions, options);
     return close(client);
@@ -213,7 +230,7 @@ function handleFrame(client, message, sessions, options) {
   if (payload.type === "ping") return send(client, { type: "pong" });
   if (payload.type === "pong") return undefined;
   if (payload.type === "data") return forward(client, payload);
-  if (payload.type === "push_subscribe") return subscribePush(client, payload, options);
+  if (payload.type === "push_subscribe" && options.vapidPublicKey) return subscribePush(client, payload, options);
   if (payload.type === "notify") return fanoutNotify(client, payload, options);
   return undefined;
 }
@@ -240,6 +257,7 @@ function acceptUpgrade(request, socket, head, sessions, options) {
   const accept = crypto.createHash("sha1").update(`${request.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
   socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
   const client = { socket, buffer: Buffer.alloc(0), session: null, role: null, deviceId: "", lastSeen: Date.now(), closed: false };
+  socket.setTimeout(DEAD_CLIENT_MS, () => socket.destroy());
   socket.on("data", (chunk) => consume(client, chunk, sessions, options));
   socket.on("close", () => close(client));
   socket.on("error", () => close(client));
@@ -437,7 +455,7 @@ function pushToEndpoints(session, kind, options) {
 
 if (require.main === module) {
   const { server } = createRelayServer();
-  server.listen(Number(process.env.PORT || 8080), "0.0.0.0");
+  server.listen(Number(process.env.PORT || 8080), process.env.REMOTE_RELAY_HOST || "0.0.0.0");
 }
 
 module.exports = { createRelayServer, nextFrame, encryptPushBody, vapidJwt, loadPushState, savePushState };

@@ -9,14 +9,15 @@ class ResourceReloader {
     this.afterInstall = afterInstall;
   }
 
-  stopIdleChannels() {
+  stopIdleChannels({ piOnly = false } = {}) {
     const active = this.channels.activeChannel();
-    const activeWasIdle = this.isChannelIdle(active);
-    const activeFile = activeWasIdle ? active.sessionFile : null;
+    const affected = channel => !piOnly || !channel?.backend || channel.backend === "pi";
+    const activeWasIdle = affected(active) && this.isChannelIdle(active);
+    const activeFile = activeWasIdle ? (active.freshEmpty ? "ephemeral-empty" : active.sessionFile) : null;
 
-    this.channels.stopStartingChannels();
+    this.channels.stopStartingChannels({ piOnly });
     for (const channel of [...this.channels.pool.values()]) {
-      if (!this.isChannelIdle(channel)) continue;
+      if (!affected(channel) || !this.isChannelIdle(channel)) continue;
       this.channels.pool.delete(channel.sessionFile);
       channel.client.stop();
     }
@@ -35,7 +36,12 @@ class ResourceReloader {
   }
 
   async restartIdleChannels() {
-    return this.restoreActive(this.stopIdleChannels());
+    const file = this.stopIdleChannels({ piOnly: true });
+    this.channels.invalidateAllBundles?.();
+    if (!file && this.isChannelIdle(this.channels.activeChannel())) {
+      return { restarted: false, bundle: await this.channels.getActiveBundle() };
+    }
+    return this.restoreActive(file);
   }
 
   async installPi(maintenance) {

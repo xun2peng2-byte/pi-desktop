@@ -1883,6 +1883,7 @@ button.cm-pill:focus-visible { outline: 2px solid var(--accent-border); outline-
 
 #chat-find-bar {
   position: absolute;
+  max-width: calc(100% - 28px);
   top: 10px;
   right: 18px;
   z-index: 30;
@@ -1899,6 +1900,7 @@ button.cm-pill:focus-visible { outline: 2px solid var(--accent-border); outline-
   animation: fade 0.15s var(--ease);
 }
 #chat-find-bar input {
+  min-width: 0;
   width: 200px;
   border: none;
   background: transparent;
@@ -1914,6 +1916,7 @@ button.cm-pill:focus-visible { outline: 2px solid var(--accent-border); outline-
   white-space: nowrap;
 }
 #chat-find-bar button {
+  flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1925,6 +1928,7 @@ button.cm-pill:focus-visible { outline: 2px solid var(--accent-border); outline-
   color: var(--text-dim);
   cursor: pointer;
 }
+#chat-find-bar [data-find="earlier"] { width: auto; padding: 0 6px; font-size: var(--fs-sm); }
 #chat-find-bar button:hover { background: var(--bg-elevated); color: var(--text); }
 #chat-find-bar button svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.6; }
 

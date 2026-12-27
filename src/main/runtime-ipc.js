@@ -4,6 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const { registerResultHandler } = require("./ipc-result");
 const { PROVIDER: CHATGPT_PROVIDER } = require("./chatgpt-account");
+const { CODEX } = require("./chat-kernels");
 const { filterConfiguredModels, readChannelModels } = require("./channel-bundle");
 const { OPENCODE_GO, checkOpenCodeGoKey } = require("./provider-automation");
 const { describeImages } = require("./vision-describe");
@@ -35,6 +36,7 @@ function registerRuntimeIpc({
   sendToRenderer,
   channelManager,
   chatGPTAccount,
+  codexKernel,
   antigravityAcp,
   piServices,
 }) {
@@ -121,6 +123,19 @@ function registerRuntimeIpc({
     registerResultHandler(ipcMain, "pi:experimentalStatus", () => piServices.experimentalStatus());
   }
 
+  function publishCodexStatus(status) {
+    channelManager.invalidateAllBundles();
+    sendToRenderer?.("pi:event", {
+      type: "__models_updated__", providerId: CODEX, models: status.models, kernels: channelManager.kernels.describe(),
+    });
+    return status;
+  }
+  registerResultHandler(ipcMain, "codexKernel:status", async (_event, refresh) => {
+    const status = await codexKernel.status({ refresh: refresh === true });
+    return refresh ? publishCodexStatus(status) : status;
+  });
+  registerResultHandler(ipcMain, "codexKernel:login", async () => publishCodexStatus(await codexKernel.login()));
+  registerResultHandler(ipcMain, "codexKernel:cancel", () => codexKernel.cancelLogin());
   registerResultHandler(ipcMain, "chatgpt:status", () => chatGPTAccount.status());
   registerResultHandler(ipcMain, "chatgpt:fast", (_event, enabled) => chatGPTAccount.setFastMode(enabled === true));
   registerResultHandler(ipcMain, "chatgpt:cancel", () => chatGPTAccount.cancelLogin());
@@ -128,7 +143,7 @@ function registerRuntimeIpc({
     const status = chatGPTAccount.status();
     if (!status.connected) return { models: [] };
     const channel = sessionFile && channelManager.pool.get(sessionFile);
-    const list = channel && channel.backend !== "antigravity-acp"
+    const list = channel && (!channel.backend || channel.backend === "pi")
       ? await readChannelModels(channel) : await piServices.availableModels(CHATGPT_PROVIDER);
     const allowed = new Set(status.models.map(m => m.id));
     return { models: list.filter(m => m.provider === CHATGPT_PROVIDER && allowed.has(m.id)) };
@@ -142,6 +157,7 @@ function registerRuntimeIpc({
       }
     }
     const models = await syncPiModelsCache();
+    if (codexKernel) publishCodexStatus(await codexKernel.status({ refresh: true }));
     sendToRenderer?.("pi:event", {
       type: "__models_updated__", providerId: CHATGPT_PROVIDER,
       models: (models || []).filter(m => m.provider === CHATGPT_PROVIDER),

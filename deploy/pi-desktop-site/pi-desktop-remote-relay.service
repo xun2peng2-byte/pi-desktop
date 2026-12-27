@@ -1,0 +1,28 @@
+[Unit]
+Description=PI Desktop mobile WebSocket relay
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=/opt/pi-desktop-remote
+Environment=REMOTE_RELAY_HOST=127.0.0.1
+Environment=PORT=18789
+ExecStart=/opt/pi-desktop-remote/node --max-old-space-size=192 /opt/pi-desktop-remote/server.js
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+MemoryMax=384M
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

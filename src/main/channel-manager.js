@@ -6,7 +6,10 @@ const { BUILTIN_PROVIDER_NAMES, createChannelBundleBuilder } = require("./channe
 const { createChannelRuntime } = require("./channel-runtime");
 const { createChannelSpares } = require("./channel-spare");
 const { createChannelNavigation } = require("./channel-navigation");
+const { createRemoteChannels } = require("./remote-channels");
 const { resolveAntigravityModelPricing } = require("./antigravity-acp-client");
+const { CodexAdapter } = require("./codex-adapter");
+const { CODEX, GOOGLE, CHATGPT, providerBackend, createKernelRouter } = require("./chat-kernels");
 const { errorText } = require("./error-text");
 
 const DEFAULT_MAX_IDLE_CHANNELS = 2;
@@ -23,6 +26,8 @@ function createChannelManager(deps) {
     fs,
     resolvePiCli,
     PiRpcClient,
+    codexKernel = null,
+    getKernelMode = null,
     AntigravityAcpClient = null,
     antigravityAcp = null,
     getAcpSessionConfig = null,
@@ -41,6 +46,7 @@ function createChannelManager(deps) {
     getLastSelectedThinkingLevel = null,
     rememberLastSelectedThinkingLevel = null,
     loadPiModelsCache = null,
+    getChatGPTModels = null,
     savePiModelsCache = null,
     saveLastThinkingLevels = null,
     rememberCwd,
@@ -57,7 +63,6 @@ function createChannelManager(deps) {
     onUserMessageSent = null,
     dev,
     historyCacheDir,
-    emptyProjectCwd,
     workspaceCheckpoints,
     maxChannels,
     maxIdleChannels,
@@ -102,6 +107,7 @@ function createChannelManager(deps) {
   ensureIdleReaper();
 
   const historyStore = new SessionHistoryStore({ cacheDir: historyCacheDir });
+  const kernels = createKernelRouter({ codexKernel, antigravityAcp, getKernelMode, getLastSelectedModel, getChatGPTModels });
   let cachedPiModels = typeof loadPiModelsCache === "function" ? (loadPiModelsCache() || []) : [];
 
   function fallbackConfiguredPiModels() {
@@ -125,30 +131,14 @@ function createChannelManager(deps) {
 
   function getExtraModels(channel, channelModels) {
     const backend = (channel && channel.backend) || "pi";
-    const acpModels = antigravityAcp && typeof antigravityAcp.cachedModels === "function"
-      ? antigravityAcp.cachedModels()
-      : [];
-    const acpProviderNames = { "antigravity-acp": "Google Antigravity (ACP)" };
-    const acpProviderMeta = { "antigravity-acp": { family: "antigravity-acp", keyLabel: "官方 ACP" } };
-    if (backend === "antigravity-acp") {
-      const piModels = cachedPiModels.length ? cachedPiModels : fallbackConfiguredPiModels();
-      return {
-        models: piModels,
-        providerNames: acpProviderNames,
-        providerMeta: acpProviderMeta,
-      };
-    }
-    if (Array.isArray(channelModels) && channelModels.length) {
-      cachedPiModels = channelModels.filter((model) => model && model.provider !== "antigravity-acp");
-      if (typeof savePiModelsCache === "function") {
-        try { savePiModelsCache(cachedPiModels); } catch { /* 缓存持久化失败不阻断 */ }
-      }
-    }
-    if (!acpModels.length) return null;
+    if (backend === "pi" && Array.isArray(channelModels) && channelModels.length) setCachedPiModels(channelModels);
+    const models = backend === "pi" ? [] : listPiModels();
+    if (backend !== GOOGLE) models.push(...kernels.googleModels());
+    if (backend !== "codex") models.push(...kernels.codex().models);
     return {
-      models: acpModels,
-      providerNames: acpProviderNames,
-      providerMeta: acpProviderMeta,
+      models,
+      providerNames: { [GOOGLE]: "Google Antigravity", [CODEX]: BUILTIN_PROVIDER_NAMES[CODEX] },
+      providerMeta: { [GOOGLE]: { family: GOOGLE, keyLabel: "官方 ACP" }, [CODEX]: { family: CODEX } },
     };
   }
 
@@ -159,9 +149,10 @@ function createChannelManager(deps) {
   }
 
   function getPreferredBackend() {
-    if (!canUseAntigravityAcp()) return "pi";
-    const remembered = getLastSelectedModel();
-    return remembered && remembered.provider === "antigravity-acp" ? "antigravity-acp" : "pi";
+    const selected = kernels.resolve();
+    if (selected?.provider === CODEX && kernels.codex().models.some(m => m.id === selected.modelId)) return "codex";
+    if (selected?.provider === GOOGLE && canUseAntigravityAcp()) return GOOGLE;
+    return "pi";
   }
 
   const { buildChannelBundle } = createChannelBundleBuilder({
@@ -278,7 +269,7 @@ function createChannelManager(deps) {
 
   const sessionSettingsApi = createChannelSettings({
     sessionSettings,
-    getLastSelectedModel,
+    getLastSelectedModel: () => kernels.resolve(),
     getLastSelectedThinkingLevel,
     smokeLog,
     assertCurrentNavigation,
@@ -289,6 +280,8 @@ function createChannelManager(deps) {
   const runtime = createChannelRuntime({
     pool,
     state,
+    kernels,
+    readSessionHeader,
     usageStore,
     isChannelBusy,
     isChannelIdle,
@@ -320,7 +313,6 @@ function createChannelManager(deps) {
     clearPendingUi,
     getReapPool: () => reapPool,
     getEnsureSpare: () => spares.ensureSpare,
-    getEnsurePersistentSpare: () => spares.ensurePersistentSpare,
     getReleaseSpareIfRedundant: () => spares.releaseSpareIfRedundant,
     getChannelBundle: () => channelBundle,
     getSpawnChannel: () => spawnChannel,
@@ -383,7 +375,6 @@ function createChannelManager(deps) {
     }
     reapPool({ reserveSlots: 1 });
     if (channelCount() < MAX_POOL) return true;
-    if (spares.releaseParkedSpare("yielded to foreground navigation") && channelCount() < MAX_POOL) return true;
     throw channelCapacityError();
   }
 
@@ -394,20 +385,24 @@ function createChannelManager(deps) {
     backend = null,
     initialModelId = null,
     resumeSessionFile = null,
+    remoteOnly = false,
   } = {}) {
     await getRuntimeReady();
     if (state.maintenanceActive) throw new Error("Pi 正在更新，暂时不能启动新频道");
     ensureIdleReaper();
     if (!ensureChannelCapacity({ prewarm, reserveSlots })) return null;
     const targetBackend = backend || (!forkFrom ? getPreferredBackend() : "pi");
-    const isAcp = targetBackend === "antigravity-acp";
-    const cliPath = isAcp ? null : resolvePiCli();
-    if (!isAcp && !cliPath) throw new Error("内置 Pi 运行时不可用，请检查应用更新或查看启动错误。");
+    const isAcp = targetBackend === GOOGLE;
+    const isCodex = targetBackend === "codex";
+    const cliPath = targetBackend === "pi" ? resolvePiCli() : null;
+    if (targetBackend === "pi" && !cliPath) throw new Error("内置 Pi 运行时不可用，请检查应用更新或查看启动错误。");
     if (isAcp && !AntigravityAcpClient) throw new Error("Antigravity ACP 客户端未启用");
-    const agentEnvironment = getRpcEnvironment();
-    const remembered = !initialModelId && isAcp && !resumeSessionFile ? getLastSelectedModel() : null;
-    const resolvedInitialModelId = initialModelId || (remembered && remembered.provider === "antigravity-acp" ? remembered.modelId : null);
-    const resolvedInitialThinkingLevel = isAcp && !resumeSessionFile && typeof getLastSelectedThinkingLevel === "function"
+    if (isCodex && !codexKernel) throw new Error("Codex 内核未启用");
+    const agentEnvironment = isCodex ? undefined : isAcp && deps.getExternalEnvironment
+      ? deps.getExternalEnvironment() : getRpcEnvironment();
+    const remembered = !initialModelId && !resumeSessionFile ? kernels.resolve() : null;
+    const resolvedInitialModelId = initialModelId || (remembered && providerBackend(remembered.provider) === targetBackend ? remembered.modelId : null);
+    const resolvedInitialThinkingLevel = (isAcp || isCodex) && !resumeSessionFile && typeof getLastSelectedThinkingLevel === "function"
       ? getLastSelectedThinkingLevel()
       : null;
     const client = isAcp
@@ -417,9 +412,10 @@ function createChannelManager(deps) {
         permissionMode: antigravityAcp && typeof antigravityAcp.getPermissionMode === "function" ? antigravityAcp.getPermissionMode() : "inherit",
         getSessionConfig: getAcpSessionConfig,
       })
-      : new PiRpcClient();
+      : isCodex ? new CodexAdapter({ sessionsRoot: getSessionsRoot(), codexKernel }) : new PiRpcClient();
     const channel = {
       client,
+      remoteOnly,
       backend: targetBackend,
       cwd,
       sessionFile: null,
@@ -445,7 +441,7 @@ function createChannelManager(deps) {
       channel.bundleCache.invalidate();
       channel.thinkingLevelsPromise = null;
       channel.extrasPromise = null;
-      if (isAcp) channel.staticExtrasPromise = null;
+      if (isAcp || isCodex) channel.staticExtrasPromise = null;
     });
     client.on("exit", (info) => {
       startingChannels.delete(channel);
@@ -474,7 +470,7 @@ function createChannelManager(deps) {
     startingChannels.add(channel);
     let startupError = null;
     try {
-      if (isAcp) {
+      if (isAcp || isCodex) {
         client.start({
           cwd,
           env: agentEnvironment,
@@ -482,7 +478,7 @@ function createChannelManager(deps) {
           initialThinkingLevel: resolvedInitialThinkingLevel,
           resumeSessionFile,
         });
-        smokeLog(`antigravity acp started cwd=${cwd}`);
+        smokeLog(`${targetBackend} started cwd=${cwd}`);
       } else {
         client.start({ cwd, cliPath, env: agentEnvironment, forkFrom });
         smokeLog(`rpc started cwd=${cwd}`);
@@ -505,7 +501,7 @@ function createChannelManager(deps) {
       channel.initialStateResponse = stateRes;
       sessionSettingsApi.replaceSessionSettings(channel, stateRes.data);
       try {
-        if (await sessionSettingsApi.applyRememberedModelIfEmpty(channel)) {
+        if (!initialModelId && await sessionSettingsApi.applyRememberedModelIfEmpty(channel)) {
           channel.initialStateResponse = {
             ...stateRes,
             data: {
@@ -523,6 +519,7 @@ function createChannelManager(deps) {
         stopped.cancelled = true;
         throw stopped;
       }
+      if (channel.freshEmpty && !initialModelId) channel.selectionError = kernels.selectionError(channel.settings?.model);
       pool.set(channel.sessionFile, channel);
       return channel;
     } catch (err) {
@@ -540,15 +537,14 @@ function createChannelManager(deps) {
 
   function setActive(channel) {
     const previous = activeChannel();
+    channel.remoteOnly = false;
     channel.spare = false;
-    channel.persistent = false;
     state.activeKey = channel.sessionFile;
     state.currentCwd = channel.cwd;
     channel.lastActive = now();
     lastByProject.set(channel.cwd, channel.sessionFile);
     if (previous && previous !== channel) spares.releaseSpareIfRedundant(previous.cwd);
     spares.releaseSpareIfRedundant(channel.cwd);
-    spares.ensurePersistentSpare();
     if (channel.backend === "antigravity-acp" && typeof onAcpChannelActive === "function") {
       try { onAcpChannelActive(channel.cwd); } catch { /* ignore prewarm hook error */ }
     }
@@ -568,7 +564,7 @@ function createChannelManager(deps) {
     }
     if (staleRemoved) runtime.pushPoolStatus();
     const idle = [...pool.values()].filter(
-      (channel) => channel.sessionFile !== state.activeKey && !channel.persistent && isChannelIdle(channel),
+      (channel) => channel.sessionFile !== state.activeKey && isChannelIdle(channel),
     );
     idle.sort((a, b) => a.lastActive - b.lastActive);
     let retainedIdle = idle.length;
@@ -576,15 +572,25 @@ function createChannelManager(deps) {
     for (const victim of idle) {
       const expired = now() - victim.lastActive >= IDLE_CHANNEL_TTL_MS;
       const overCapacity = channelCount() > targetSize;
+      if (victim.remoteOnly && victim.freshEmpty && !overCapacity && !expired) continue;
       const overIdleBudget = retainedIdle > MAX_IDLE_CHANNELS;
       if (!expired && (expiredOnly || (!overCapacity && !overIdleBudget))) continue;
       if (disposeChannel(victim, expired ? "expired idle" : "reaped")) retainedIdle -= 1;
     }
   }
 
-  function stopStartingChannels() {
-    for (const channel of startingChannels) channel.client.stop();
-    startingChannels.clear();
+  function stopStartingChannels({ piOnly = false } = {}) {
+    for (const channel of startingChannels) {
+      if (piOnly && channel.backend !== "pi") continue;
+      channel.client.stop();
+      startingChannels.delete(channel);
+    }
+    if (piOnly) {
+      for (const [cwd, launch] of projectStartInflight) {
+        if (launch.backend === "pi") projectStartInflight.delete(cwd);
+      }
+      return;
+    }
     projectStartInflight.clear();
     projectPrewarmRequests.clear();
   }
@@ -641,7 +647,10 @@ function createChannelManager(deps) {
       return {
         ...bundle,
         // RPC 快照不包含桌面端自动续跑的等待期，重挂时以频道的实时状态为准。
-        state: bundle.state && { ...bundle.state, isStreaming: channel.streaming },
+        state: bundle.state && { ...bundle.state, backend: channel.backend, isStreaming: channel.streaming,
+          ...(channel.selectionError ? { model: null, selectionError: channel.selectionError } : {}) },
+        errors: channel.selectionError ? [...bundle.errors, channel.selectionError] : bundle.errors,
+        kernels: kernels.describe(),
         runId: channel.activeRunId || null,
         pendingUi: [...channel.pendingUi.values()],
         backgroundTasks: channel.backgroundTasks || [],
@@ -652,8 +661,6 @@ function createChannelManager(deps) {
   const spares = createChannelSpares({
     pool,
     spareInflight,
-    state,
-    emptyProjectCwd,
     isChannelBusy,
     isChannelIdle,
     activeChannel,
@@ -667,11 +674,11 @@ function createChannelManager(deps) {
     channelBundle,
   });
 
-  async function switchChannelBackend(channel, { backend, provider, modelId }) {
-    if (!channel || channel.dead) {
+  async function switchChannelBackend(channel, { backend, provider, modelId, selection, mode }) {
+    if (!channel || channel.dead || channel !== activeChannel()) {
       return { type: "response", command: "set_model", success: false, error: "当前会话已失效" };
     }
-    if (isChannelBusy(channel)) {
+    if (isChannelBusy(channel) || channel.pendingUi?.size) {
       return { type: "response", command: "set_model", success: false, error: "当前会话正在运行，请等待完成后再切换模型后端" };
     }
     if (backend === "antigravity-acp" && !canUseAntigravityAcp()) {
@@ -684,25 +691,15 @@ function createChannelManager(deps) {
     }
 
     const requestSeq = ++state.navigationSeq;
-    const hasKnownCount = !!(channel.settings && typeof channel.settings.messageCount === "number");
-    const hadMessages = hasKnownCount
-      ? channel.settings.messageCount > 0
-      : !!(channel.sessionFile && channel.sessionFile.endsWith(".jsonl") && fs.existsSync(channel.sessionFile));
-    rememberLastSelectedModel(provider, modelId);
-
-    const reusable = navigation.findIdleProjectChannel(channel.cwd, backend);
-    let nextChannel = null;
-    if (reusable && reusable !== channel && (!reusable.settings || !reusable.settings.messageCount)) {
-      reusable.spare = false;
-      nextChannel = reusable;
-    } else if (backend === "pi") {
-      nextChannel = (await spares.takeSpare(channel.cwd, "pi")) || (await spawnChannel(channel.cwd, { backend: "pi" }));
-    } else {
-      nextChannel = (await spares.takeSpare(channel.cwd, "antigravity-acp"))
-        || (await spawnChannel(channel.cwd, { backend: "antigravity-acp", initialModelId: modelId }));
-    }
-
+    // messageCount is a cached snapshot. A completed turn may already be on
+    // disk while it still reads zero. Never adopt another conversation as a spare.
+    const hadMessages = !!(channel.settings?.messageCount || (!channel.freshEmpty && fs.existsSync(channel.sessionFile)));
+    let nextChannel;
     try {
+      const reusable = navigation.findIdleProjectChannel(channel.cwd, backend);
+      nextChannel = reusable?.freshEmpty && !reusable.settings?.messageCount ? reusable
+        : (await spares.takeSpare(channel.cwd, backend)) || (await spawnChannel(channel.cwd, { backend, initialModelId: modelId }));
+      nextChannel.spare = false;
       assertCurrentNavigation(requestSeq, "模型后端切换请求已过期");
       const currentModel = nextChannel.settings && nextChannel.settings.model;
       let setRes = null;
@@ -712,22 +709,19 @@ function createChannelManager(deps) {
         setRes = await runChannelOperation(nextChannel, () =>
           nextChannel.client.sendCommand({ type: "set_model", provider, modelId }, { timeoutMs: 30000 }));
       }
-      if (!setRes || !setRes.success) {
-        return {
-          type: "response",
-          command: "set_model",
-          success: false,
-          error: (setRes && setRes.error) || "切换模型失败",
-        };
-      }
-      const appliedModel = setRes.data || { provider, id: modelId };
-      if (appliedModel && appliedModel.provider && appliedModel.id) {
-        rememberLastSelectedModel(appliedModel.provider, appliedModel.id);
-      }
+      if (!setRes?.success) throw new Error(setRes?.error || "切换模型失败");
+      nextChannel.thinkingLevelsPromise = nextChannel.extrasPromise = null;
       const synced = await runChannelOperation(nextChannel, () =>
         sessionSettingsApi.syncSessionSettings(nextChannel, { clearOnFailure: false }));
       if (!synced.ok) throw new Error("切换后会话状态同步失败");
+      const effective = synced.settings?.model;
+      if (effective?.provider !== provider || effective?.id !== modelId) throw new Error("新内核未能启用所选模型，已保留原会话。");
+      nextChannel.selectionError = null;
+      nextChannel.initialStateResponse = synced.stateResponse;
+      const bundle = await channelBundle(nextChannel, { stateResponse: synced.stateResponse });
       assertCurrentNavigation(requestSeq, "模型后端切换请求已过期");
+      rememberLastSelectedModel(selection.provider, selection.modelId, mode);
+      bundle.kernels = kernels.describe();
       setActive(nextChannel);
       if (!hadMessages && channel !== nextChannel) {
         if (channel.sessionFile && pool.get(channel.sessionFile) === channel) pool.delete(channel.sessionFile);
@@ -737,19 +731,18 @@ function createChannelManager(deps) {
         smokeLog(`backend switched channel ${channel.sessionFile || channel.id}`);
       }
       reapPool();
-      const bundle = await channelBundle(nextChannel, { stateResponse: synced.stateResponse });
-      assertCurrentNavigation(requestSeq, "模型后端切换请求已过期");
       return {
         type: "response",
         command: "set_model",
         success: true,
-        data: setRes.data || (nextChannel.settings && nextChannel.settings.model) || { provider, id: modelId },
+        data: effective,
         switchedBackend: true,
         openedNewSession: !!hadMessages,
         backend,
         bundle,
       };
     } catch (error) {
+      if (nextChannel && !error.stale && nextChannel !== activeChannel()) disposeChannel(nextChannel, "kernel switch failed");
       return {
         type: "response",
         command: "set_model",
@@ -763,6 +756,7 @@ function createChannelManager(deps) {
   function invalidateAllBundles() {
     for (const channel of pool.values()) {
       if (!channel || channel.dead) continue;
+      if (channel.backend === "codex") channel.staticExtrasPromise = channel.extrasPromise = null;
       channel.bundleCache.invalidate();
     }
   }
@@ -791,13 +785,18 @@ function createChannelManager(deps) {
   }
 
   function listPiModels() {
-    if (cachedPiModels.length) return cachedPiModels.map((item) => ({ ...item }));
-    return fallbackConfiguredPiModels();
+    const models = cachedPiModels.length ? cachedPiModels.map(item => ({ ...item })) : fallbackConfiguredPiModels();
+    if (!getChatGPTModels) return models;
+    // An official kernel can be the very first channel. Do not depend on
+    // having opened a Pi channel first, or reuse a logged-out catalog.
+    const others = models.filter(model => model.provider !== CHATGPT);
+    try { return [...getChatGPTModels(), ...others]; }
+    catch { return others; }
   }
 
   function setCachedPiModels(models) {
     if (!Array.isArray(models)) return;
-    cachedPiModels = models.filter((model) => model && model.provider && model.provider !== "antigravity-acp" && model.id);
+    cachedPiModels = models.filter((model) => model && model.provider && providerBackend(model.provider) === "pi" && model.id);
     if (typeof savePiModelsCache === "function") {
       try { savePiModelsCache(cachedPiModels); } catch { /* 缓存持久化失败不阻断 */ }
     }
@@ -805,6 +804,8 @@ function createChannelManager(deps) {
 
   const navigation = createChannelNavigation({
     fs,
+    preparePreferredKernel: () => kernels.prepare(),
+    selectionError: kernels.selectionError,
     pool,
     state,
     lastByProject,
@@ -838,13 +839,22 @@ function createChannelManager(deps) {
     sessionSettingsApi,
   });
 
+  const remoteChannels = createRemoteChannels({
+    pool, state, kernels, isChannelBusy, spawnChannel, disposeChannel, getPreferredBackend,
+    mountSessionHeadless: navigation.mountSessionHeadless, runChannelOperation,
+    syncSessionSettings: sessionSettingsApi.syncSessionSettings, channelBundle, sendToRenderer, now,
+  });
+
   function channelStates() {
     const states = [];
     for (const channel of pool.values()) {
-      if (!channel || !channel.sessionFile) continue;
+      if (!channel || !channel.sessionFile || channel.dead || channel.spare) continue;
+      if (channel.freshEmpty && !channel.remoteOnly && channel.sessionFile !== state.activeKey) continue;
       states.push({
         file: channel.sessionFile,
         cwd: channel.cwd || "",
+        backend: channel.backend || "pi",
+        remoteDraft: !!channel.remoteOnly,
         busy: isChannelBusy(channel),
         pendingUi: !!(channel.pendingUi && channel.pendingUi.size),
         dead: !!channel.dead,
@@ -876,6 +886,7 @@ function createChannelManager(deps) {
 
   return {
     activeChannel,
+    kernels,
     clearPromptPending: runtime.clearPromptPending,
     clearPendingUi,
     markPromptPending: runtime.markPromptPending,
@@ -920,6 +931,7 @@ function createChannelManager(deps) {
       return channel ? [...channel.pendingUi.values()] : [];
     },
     mountSessionHeadless: navigation.mountSessionHeadless,
+    ...remoteChannels,
     getSessionBundle,
     getSessionPendingUi,
     channelStates,

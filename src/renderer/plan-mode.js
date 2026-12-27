@@ -22,6 +22,7 @@ window.PlanMode = (() => {
   let defaultPlaceholder = "";
 
   const button = () => document.getElementById("plan-mode-toggle");
+  const supported = () => !state.session?.backend || state.session.backend === "pi";
   const realFile = (value) => typeof value === "string" && !!value && !value.startsWith("ephemeral");
 
   // -------------------------------------------------------------------------
@@ -31,9 +32,9 @@ window.PlanMode = (() => {
   function render() {
     const el = button();
     if (!el) return;
-    const active = on;
-    el.classList.remove("hidden");
-    el.disabled = false;
+    const active = supported() && on;
+    el.classList.toggle("hidden", !supported());
+    el.disabled = !supported();
     el.classList.toggle("active", active);
     el.setAttribute("aria-checked", active ? "true" : "false");
     el.querySelector(".picker-label").textContent = active ? "计划模式" : "计划";
@@ -63,6 +64,12 @@ window.PlanMode = (() => {
     const next = state.activeFile;
     const previous = lastSeen;
     lastSeen = next;
+    if (!supported()) {
+      request++;
+      file = pendingFor = null;
+      on = false;
+      return render();
+    }
     if (!realFile(next)) {
       if (file !== null) {
         file = null;
@@ -100,6 +107,7 @@ window.PlanMode = (() => {
   }
 
   async function toggle(force) {
+    if (!supported()) return false;
     const value = typeof force === "boolean" ? force : !on;
     if (!realFile(state.activeFile)) {
       pendingFor = value ? state.activeFile || "" : null;
@@ -123,6 +131,7 @@ window.PlanMode = (() => {
 
   /** 「/plan 要做的事」：进入计划模式并把后面的内容作为消息发出；只有 /plan 时只切换模式。返回剩下要发送的文字。 */
   async function consumeCommand(text) {
+    if (!supported()) return null;
     const match = /^\/plan(?:\s+([\s\S]*))?$/i.exec(String(text || "").trim());
     if (!match) return null;
     await toggle(true);

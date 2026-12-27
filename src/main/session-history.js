@@ -19,6 +19,7 @@ const HIDDEN_USER_PREFIXES = [NOTICE_PREFIX, RESTART_NOTICE_PREFIX, LEGACY_NOTIC
 const SCAN_BUFFER_FAST_LIMIT = 2 * 1024 * 1024;
 const COALESCE_GAP_BYTES = 64 * 1024;
 const COALESCE_MAX_CHUNK_BYTES = 2 * 1024 * 1024;
+let nextSnapshotId = 0;
 // 仅随内存索引存活，不写进磁盘索引。带有 details、嵌套调用等额外数据时仍从原文件取。
 const toolHeaders = new WeakMap();
 const TOOL_HEADER_FIELDS = new Set(["role", "toolCallId", "toolName", "timestamp", "isError"]);
@@ -44,13 +45,30 @@ class SessionHistoryStore {
    * @returns {Promise<object>} 消息页、游标和总数。
    */
   async readInitialPage(file, options = {}) {
-    let snapshot = await this.currentSnapshot(file);
-    if (options.leafId) snapshot = snapshotForBranch(snapshot, options.leafId);
+    const index = await this.currentSnapshot(file);
+    const leafId = options.leafId || index.leafId;
+    // 切换时预览 IPC 和频道加载同时读同一页。按索引、分支和工具展开方式合并，
+    // 完成后只保留弱引用，避免索引常驻整页正文或图片。
+    const revision = `${index.id}:${options.lazyTools !== false}:${leafId || ""}`;
+    if (index.initialPage?.revision === revision) {
+      const page = index.initialPage.pending || index.initialPage.result.deref();
+      if (page) return page;
+    }
+    const snapshot = snapshotForBranch(index, leafId);
     const end = snapshot.entries.length;
     const start = initialPageStart(snapshot.entries, end, this.pageSize);
-    const page = await readPage(snapshot, end, end - start, options);
-    if (snapshot.sessionMeta) page.sessionMeta = snapshot.sessionMeta;
-    return page;
+    const read = { revision, pending: readPage(snapshot, end, end - start, options) };
+    index.initialPage = read;
+    try {
+      const page = await read.pending;
+      if (snapshot.sessionMeta) page.sessionMeta = snapshot.sessionMeta;
+      page.revision = revision;
+      read.result = new WeakRef(page);
+      return page;
+    } finally {
+      read.pending = null;
+      if (!read.result && index.initialPage === read) delete index.initialPage;
+    }
   }
 
   /** 悬停只预热索引，不再读取并丢弃整页消息。 */
@@ -328,6 +346,7 @@ function snapshotFromDescriptors(file, stat, all) {
   }
   const branch = buildBranch(byId, leafId);
   return {
+    id: ++nextSnapshotId,
     file,
     size: stat.size,
     mtimeMs: stat.mtimeMs,

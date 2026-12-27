@@ -122,6 +122,7 @@ function registerInitIpc({ ipcMain, app, getStartupRecoveryResult, getStartupWar
       pinnedProjects: projectState.pinnedProjects,
       autoPin: config.autoPin === true,
       intelligentUi: config.generalSettings?.intelligentUi || "rich",
+      kernelMode: configStore?.getKernelMode?.() || "auto",
       appearance: appearanceStore.getState({ includeImageData: false }),
       home: app.getPath("home"),
       versions: { electron: process.versions.electron, node: process.versions.node },

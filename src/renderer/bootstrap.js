@@ -120,6 +120,7 @@ async function boot() {
   api.onEvent(handleEvent);
   updateSoundButton();
   const info = await api.init();
+  state.kernels.mode = info.kernelMode || "auto";
   state.systemProxyEnabled = info.systemProxyEnabled === true;
   state.systemProxyUrl = info.systemProxyUrl || null;
   renderSystemProxyButton();

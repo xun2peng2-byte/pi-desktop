@@ -1,7 +1,7 @@
 // 由 tools/sync-remote-assets.js 从 src/renderer/ 生成，请勿直接编辑。
 // Minimal, safe markdown renderer (no dependencies, offline-friendly).
 // Supports: fenced code (copy, plus run for shell blocks on desktop), inline code, bold, italic,
-// strikethrough, links, headings, lists, blockquotes, hr, tables, paragraphs.
+// strikethrough, links, chat images, headings, lists, blockquotes, hr, tables, paragraphs.
 "use strict";
 
 (function () {
@@ -42,11 +42,13 @@
   let runnableLanguages = new Set();
   // pi:// 模块链接只在桌面主窗口可点（module-links.js 负责跳转）；手机远程页与文件预览只显示文字。
   let moduleLinksEnabled = false;
+  let chatImagesEnabled = false;
 
   function configure(options = {}) {
     const family = options.runShell;
     runnableLanguages = new Set(SHELL_LANGUAGES[family] || []);
     moduleLinksEnabled = options.moduleLinks === true;
+    chatImagesEnabled = options.chatImages === true;
     renderCache.clear();
     renderCacheChars = 0;
   }
@@ -114,6 +116,18 @@
   // 本机开发服务常被写成不带协议的 localhost:3000，补上 http:// 后同样可以点开。
   const LOCAL_ADDRESS = `(?:localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0|\\[::1\\]):\\d{2,5}(?!\\d)(?:/${URL_CHAR}*)?`;
   const LOCAL_ADDRESS_RE = new RegExp(`^${LOCAL_ADDRESS}$`, "i");
+  const BARE_URL_RE = new RegExp(`(^|[\\s(（:：])(https?://${URL_CHAR}+)`, "g");
+  const BARE_LOCAL_ADDRESS_RE = new RegExp(`(^|[\\s(（：])(${LOCAL_ADDRESS})`, "gi");
+  const FENCE_CLOSE_CACHE = new Map();
+  function fenceCloseRegExp(fenceChar, fenceLen) {
+    const key = `${fenceChar}:${fenceLen}`;
+    let re = FENCE_CLOSE_CACHE.get(key);
+    if (!re) {
+      re = new RegExp(`^[ \\t]{0,3}${fenceChar}{${fenceLen},}[ \\t]*$`);
+      FENCE_CLOSE_CACHE.set(key, re);
+    }
+    return re;
+  }
 
   /** 整段 inline code 恰好是一个网址时返回可打开的地址，否则返回空串。入参已转义。 */
   function webAddress(escaped) {
@@ -172,8 +186,32 @@
     );
   }
 
-  function renderInline(escaped, editable = false) {
+  function emphasize(s) {
+    if (s.includes("*")) {
+      s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+      s = s.replace(/(^|[^*\w])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
+    }
+    if (s.includes("_")) {
+      s = s.replace(/__([^_\n]+)__/g, "<strong>$1</strong>");
+      s = s.replace(/(^|[^_\w])_([^_\n]+)_(?!_)/g, "$1<em>$2</em>");
+    }
+    return s.includes("~~") ? s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>") : s;
+  }
+
+  // 只生成惰性标记，不把模型提供的路径直接赋给 img.src。加载与释放由 chat-images.js 负责。
+  function chatImageHtml(alt, dest) {
+    const label = alt || "图片";
+    if (/^http:\/\//i.test(dest)) return externalLinkHtml(dest, label, false);
+    if (!dest || dest.includes("\x00") || /^[\\/]{2}/.test(dest) ||
+        (/^[a-z][\w+.-]*:/i.test(dest) && !/^(?:[a-z]:[\\/]|file:\/\/|https:\/\/|data:image\/(?:png|jpeg|webp|gif|avif|bmp);base64,[A-Za-z0-9+/]+={0,2}$)/i.test(dest))) {
+      return label;
+    }
+    return '<pi-chat-image data-src="' + dest + '" data-alt="' + label + '">' + label + '</pi-chat-image>';
+  }
+
+  function renderInline(escaped, editable = false, streaming = false) {
     let s = escaped;
+    if (!s) return s;
     const link = (url, label, compact) => editable ? `<a href="${url}">${label}</a>` : externalLinkHtml(url, label, compact);
     // code span / 文件 chip 先转换为占位符，避免后续裸路径匹配命中已生成标签的属性或内容
     const stash = [];
@@ -182,68 +220,78 @@
       return `\x00FC${stash.length - 1}\x00`;
     };
     // Inline code marks conservative file candidates; a bare web address stays clickable.
-    s = s.replace(/`([^`\n]+)`/g, (_m, c) => {
-      if (editable) return stashHtml("<code>" + c + "</code>");
-      const url = webAddress(c);
-      if (url) return stashHtml(`<a class="code-link" href="${url}" target="_blank" rel="noreferrer" title="${url}"><code>${c}</code></a>`);
-      return stashHtml(looksLikeFilePath(c) ? fileCandidateHtml(c, c) : "<code>" + c + "</code>");
-    });
-    // bold
-    s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
-    s = s.replace(/__([^_\n]+)__/g, "<strong>$1</strong>");
-    // italic
-    s = s.replace(/(^|[^*\w])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
-    s = s.replace(/(^|[^_\w])_([^_\n]+)_(?!_)/g, "$1<em>$2</em>");
-    // strikethrough
-    s = s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
-    const restoreStash = (html) => html.replace(/\x00FC(\d+)\x00/g, (_m, i) => stash[Number(i)]);
-    // Markdown uses <...> destinations when a local path contains spaces.
-    s = s.replace(/\[([^\]]+)\]\(&lt;([^\r\n]+?)&gt;\)/g, (_m, t, u) => {
-      if (/^pi:\/\//i.test(u)) return stashHtml(editable ? _m : moduleLinkHtml(u, restoreStash(t)));
-      if (/^https?:/i.test(u)) return link(u, t, t === u);
-      if (editable) return stashHtml(_m);
-      if (/^(?:mailto:|#)/i.test(u)) return stashHtml(_m);
-      return stashHtml(fileCandidateHtml(u, t));
-    });
-    // pi:// 模块链接（数据库表、Git 提交、SSH 目录、终端命令）。地址里允许成对括号（如 count(*)），
-    // encodeURIComponent 不编码括号，模型写出的 SQL / 过滤条件常带括号。
-    s = s.replace(/\[([^\]]+)\]\((pi:\/\/(?:[^()\s]|\([^()\s]*\))+)\)/gi, (_m, t, u) => stashHtml(editable ? _m : moduleLinkHtml(u, restoreStash(t))));
-    // links [text](url)
-    s = s.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, (_m, t, u) => link(u, t, t === u));
-    // Explicit local links are still inert until the target is confirmed to exist.
-    s = s.replace(/\[([^\]]+)\]\((?!https?:|mailto:|#)([^)\s]+)\)/g, (_m, t, u) => stashHtml(editable ? _m : fileCandidateHtml(u, t)));
-    // bare urls（跳过尚未闭合的 Markdown 链接 `[文字](https://...` 中的 URL，防止流式闪烁）
-    s = s.replace(new RegExp(`(^|[\\s(（:：])(https?://${URL_CHAR}+)`, "g"), (m, pre, raw, offset, full) => {
-      if (editable) return m;
-      if (pre === "(" && offset > 0 && full[offset - 1] === "]") return m;
-      const match = raw.match(/^(.*?)([.,!?;:，。！？；：、]*)$/);
-      const url = match[1];
-      return pre + externalLinkHtml(url, url, true) + match[2];
-    });
-    // bare local dev addresses (localhost:5173, 127.0.0.1:8000/docs)
-    s = s.replace(new RegExp(`(^|[\\s(（：])(${LOCAL_ADDRESS})`, "gi"), (_m, pre, raw) => {
-      if (editable) return _m;
-      const match = raw.match(/^(.*?)([.,!?;:，。！？；：、]*)$/);
-      return pre + externalLinkHtml(`http://${match[1]}`, match[1], true) + match[2];
-    });
-    // 裸 Windows 绝对路径（前缀不能是引号/等号，避免命中已生成 <a> 标签的属性值）
-    s = s.replace(
-      /(^|[\s(（>])(([A-Za-z]:[\\/]|\\\\)[^\s<>"'|?*]+)/g,
-      (m, pre, p) => {
-        if (editable) return m;
-        let path = p;
-        let tail = "";
-        // 剥离路径后的标点（，。；、）等），直到以「.扩展名」结尾
-        while (path && !/\.[A-Za-z0-9]{1,12}$/.test(path)) {
-          tail = path.slice(-1) + tail;
-          path = path.slice(0, -1);
+    if (s.includes("`")) {
+      s = s.replace(/`([^`\n]+)`/g, (_m, c) => {
+        if (editable) return stashHtml("<code>" + c + "</code>");
+        const url = webAddress(c);
+        if (url) return stashHtml(`<a class="code-link" href="${url}" target="_blank" rel="noreferrer" title="${url}"><code>${c}</code></a>`);
+        return stashHtml(looksLikeFilePath(c) ? fileCandidateHtml(c, c) : "<code>" + c + "</code>");
+      });
+    }
+    const restoreStash = (html) => (stash.length ? html.replace(/\x00FC(\d+)\x00/g, (_m, i) => stash[Number(i)]) : html);
+    if (s.includes("[") && s.includes("](")) {
+      // 在强调语法前保护路径中的下划线和星号，允许带空格的 <路径>、成对括号和可选标题。
+      s = s.replace(/(!?)\[([^\[\]\n]*)\]\(((?:[^()\n]|\((?:[^()\n]|\([^()\n]*\))*\))*)\)/g, (raw, image, text, dest) => {
+        const url = dest.trim().replace(/\s+(?:&quot;.*?&quot;|'[^']*')$/, "").replace(/^&lt;(.*)&gt;$/, "$1");
+        if (image) {
+          if (editable) return stashHtml(raw);
+          const alt = restoreStash(text).replace(/<[^>]*>/g, "");
+          return stashHtml(chatImagesEnabled ? chatImageHtml(alt, url) : alt);
         }
-        if (!looksLikeFilePath(path)) return m;
-        return pre + fileCandidateHtml(path, basenameOf(path)) + tail;
+        if (!url || url.includes("\x00") || /^(?:mailto:|#)/i.test(url)) return stashHtml(raw);
+        const label = emphasize(restoreStash(text).replace(/<[^>]*>/g, ""));
+        if (/^https?:\/\//i.test(url)) return stashHtml(link(url, label, text === url));
+        if (editable) return stashHtml(raw);
+        if (/^pi:\/\//i.test(url)) return stashHtml(moduleLinkHtml(url, label));
+        return stashHtml(fileCandidateHtml(url, label));
+      });
+      // 最后一个分片可能停在图片路径中间，先显示说明，避免展示半截路径或大段 Base64。
+      if (streaming && chatImagesEnabled && s.includes("![")) {
+        s = s.replace(/!\[([^\[\]\n]*)\]\([^)\n]*$/, (_raw, alt) => alt || "图片");
       }
-    );
+    }
+    s = emphasize(s);
+    if (!editable) {
+      // bare urls（跳过尚未闭合的 Markdown 链接 `[文字](https://...` 中的 URL，防止流式闪烁）
+      if (s.includes("://")) {
+        BARE_URL_RE.lastIndex = 0;
+        s = s.replace(BARE_URL_RE, (m, pre, raw, offset, full) => {
+          if (pre === "(" && offset > 0 && full[offset - 1] === "]") return m;
+          const match = raw.match(/^(.*?)([.,!?;:，。！？；：、]*)$/);
+          const url = match[1];
+          return pre + externalLinkHtml(url, url, true) + match[2];
+        });
+      }
+      // bare local dev addresses (localhost:5173, 127.0.0.1:8000/docs)
+      if (s.includes(":")) {
+        BARE_LOCAL_ADDRESS_RE.lastIndex = 0;
+        s = s.replace(BARE_LOCAL_ADDRESS_RE, (_m, pre, raw) => {
+          const match = raw.match(/^(.*?)([.,!?;:，。！？；：、]*)$/);
+          return pre + externalLinkHtml(`http://${match[1]}`, match[1], true) + match[2];
+        });
+      }
+      // 裸 Windows 绝对路径（前缀不能是引号/等号，避免命中已生成 <a> 标签的属性值）
+      if (s.includes("\\") || s.includes(":/")) {
+        s = s.replace(
+          /(^|[\s(（>：:“‘【《「])(([A-Za-z]:[\\/]|\\\\)[^\s<>"'|?*]+)/g,
+          (m, pre, p) => {
+            let path = p;
+            let tail = "";
+            // 剥离路径后的标点（，。；、）等），直到以「.扩展名」结尾
+            while (path && !/\.[A-Za-z0-9]{1,12}$/.test(path)) {
+              tail = path.slice(-1) + tail;
+              path = path.slice(0, -1);
+            }
+            if (!looksLikeFilePath(path)) return m;
+            return pre + fileCandidateHtml(path, basenameOf(path)) + tail;
+          }
+        );
+      }
+    }
     // 还原 code span / chip 占位符
-    s = s.replace(/\x00FC(\d+)\x00/g, (_m, i) => stash[Number(i)]);
+    if (stash.length) {
+      s = s.replace(/\x00FC(\d+)\x00/g, (_m, i) => stash[Number(i)]);
+    }
     return s;
   }
 
@@ -260,7 +308,7 @@
         const fenceChar = open[1][0];
         const fenceLen = open[1].length;
         const lang = (open[2] || "").trim();
-        const closeRe = new RegExp(`^[ \\t]{0,3}${fenceChar}{${fenceLen},}[ \\t]*$`);
+        const closeRe = fenceCloseRegExp(fenceChar, fenceLen);
         const codeLines = [];
         let closed = false;
         i += 1;
@@ -311,17 +359,46 @@
     return cells;
   }
 
-  function renderBlocks(text, stash, editable = false) {
+  function renderBlocks(text, stash, editable = false, streaming = false) {
     const lines = text.split("\n");
     const html = [];
     let i = 0;
     let para = [];
-    const inline = (value) => renderInline(value, editable);
+    const inline = (value) => renderInline(value, editable, streaming);
 
     function flushPara() {
       if (!para.length) return;
       html.push("<p>" + para.map(inline).join("<br>") + "</p>");
       para = [];
+    }
+
+    function listItem(line) {
+      const match = /^([ \t]*)(?:[-*+]|(\d{1,9})[.)])\s+(.+)$/.exec(line);
+      if (!match) return null;
+      return {
+        indent: match[1].replace(/\t/g, "    ").length,
+        tag: match[2] ? "ol" : "ul",
+        start: Number(match[2] || 1),
+        text: match[3].trim(),
+      };
+    }
+
+    // 保留嵌套层级和起始编号，代码块或插图将步骤分段后仍能从正确的数字继续。
+    function renderList(first, depth = 0) {
+      const start = first.start === 1 ? "" : ' start="' + first.start + '"';
+      const items = [];
+      let item = first;
+      while (item && item.indent >= first.indent && item.tag === first.tag) {
+        i++;
+        let body = inline(escapeHtml(item.text));
+        item = listItem(lines[i]);
+        while (item && item.indent > first.indent && depth < 12) {
+          body += renderList(item, depth + 1);
+          item = listItem(lines[i]);
+        }
+        items.push("<li>" + body + "</li>");
+      }
+      return "<" + first.tag + start + ">" + items.join("") + "</" + first.tag + ">";
     }
 
     while (i < lines.length) {
@@ -389,7 +466,7 @@
           quote.push(lines[i].trim().replace(/^>\s?/, ""));
           i++;
         }
-        html.push(`<blockquote>${renderBlocks(quote.join("\n"), stash, editable)}</blockquote>`);
+        html.push(`<blockquote>${renderBlocks(quote.join("\n"), stash, editable, streaming)}</blockquote>`);
         continue;
       }
 
@@ -412,27 +489,10 @@
         continue;
       }
 
-      // unordered list
-      if (/^[-*+]\s+/.test(trimmed)) {
+      const item = listItem(line);
+      if (item) {
         flushPara();
-        const items = [];
-        while (i < lines.length && /^[-*+]\s+/.test(lines[i].trim())) {
-          items.push(lines[i].trim().replace(/^[-*+]\s+/, ""));
-          i++;
-        }
-        html.push("<ul>" + items.map((it) => `<li>${inline(escapeHtml(it))}</li>`).join("") + "</ul>");
-        continue;
-      }
-
-      // ordered list
-      if (/^\d+[.)]\s+/.test(trimmed)) {
-        flushPara();
-        const items = [];
-        while (i < lines.length && /^\d+[.)]\s+/.test(lines[i].trim())) {
-          items.push(lines[i].trim().replace(/^\d+[.)]\s+/, ""));
-          i++;
-        }
-        html.push("<ol>" + items.map((it) => `<li>${inline(escapeHtml(it))}</li>`).join("") + "</ol>");
+        html.push(renderList(item));
         continue;
       }
 
@@ -443,11 +503,11 @@
     return html.join("\n");
   }
 
-  function render(src, { editable = false } = {}) {
+  function render(src, { editable = false, streaming = false } = {}) {
     if (!src) return "";
     const stash = [];
     const withoutCode = extractCode(String(src), stash);
-    return renderBlocks(withoutCode, stash, editable);
+    return renderBlocks(withoutCode, stash, editable, streaming);
   }
 
   function renderCached(src) {

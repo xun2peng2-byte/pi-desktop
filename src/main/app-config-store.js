@@ -2,6 +2,7 @@
 
 const fs = require("fs");
 const { errorText } = require("./error-text");
+const { normalizeKernelMode, providerBackend } = require("./chat-kernels");
 
 // 旧版本多内核（Codex / DeepSeek Harness）遗留的配置键：会话归属表只增不减，
 // 曾占配置文件的大半体积，而每次列会话都要整份读取。
@@ -231,17 +232,22 @@ class AppConfigStore {
     if (!value || typeof value !== "object") return null;
     const provider = typeof value.provider === "string" ? value.provider : "";
     const modelId = typeof value.modelId === "string" ? value.modelId : "";
-    return provider && provider !== "antigravity-acp" && modelId ? { provider, modelId } : null;
+    return provider && providerBackend(provider) === "pi" && modelId ? { provider, modelId } : null;
   }
 
-  rememberLastSelectedModel(provider, modelId) {
+  getKernelMode() {
+    return normalizeKernelMode(this.load().chatKernelMode);
+  }
+
+  rememberLastSelectedModel(provider, modelId, mode) {
     if (typeof provider !== "string" || !provider || typeof modelId !== "string" || !modelId) {
       return false;
     }
     return this.update((config) => {
       const now = Date.now();
+      if (mode !== undefined) config.chatKernelMode = normalizeKernelMode(mode);
       config.lastSelectedModel = { provider, modelId, timestamp: now };
-      if (provider !== "antigravity-acp") {
+      if (providerBackend(provider) === "pi") {
         config.lastPiSelectedModel = { provider, modelId, timestamp: now };
       }
       return true;
@@ -305,7 +311,7 @@ class AppConfigStore {
     const seen = new Set();
     for (const item of models) {
       if (!item || typeof item !== "object" || !item.provider || !item.id) continue;
-      if (item.provider === "antigravity-acp") continue;
+      if (providerBackend(item.provider) !== "pi") continue;
       const key = `${item.provider}/${item.id}`;
       if (seen.has(key)) continue;
       seen.add(key);

@@ -11,7 +11,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { execFileSync, spawn } = require("node:child_process");
-const { devRuntime, packagedRuntime, median, seedConfig } = require("./perf-smoke");
+const { benchmarkEnvironment, devRuntime, packagedRuntime, median, seedConfig } = require("./perf-smoke");
 const { bundleRenderer } = require("./renderer-bundle");
 
 const ROOT = path.join(__dirname, "..");
@@ -85,6 +85,8 @@ function seedSampleSession(agentDir, projectDir) {
           text: `### 第 ${i} 轮分析\n\n- 检查 **长任务** 与 DOM 重排\n- 文件引用 \`src/index.js\`\n\n${fence}js\nfunction step${i}(n) { return n * ${i}; }\n${fence}\n`,
         }],
         stopReason: "stop",
+        usage: { input: 250, output: 80, cacheRead: 0, cacheWrite: 0, totalTokens: 330,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
         timestamp: Date.parse(tsA),
       },
     }));
@@ -168,6 +170,7 @@ function sampleProcessTree(rootPid) {
         pid: Number(p.ProcessId),
         name: String(p.Name || ""),
         rssMB: (Number(p.WorkingSetSize) || 0) / (1024 * 1024),
+        privateBytes: Number(p.PrivatePageCount),
         cmd: String(p.CommandLine || ""),
       })));
     }
@@ -214,6 +217,10 @@ function classifyProcesses(rootPid, list) {
       buckets.piMB += mb;
       buckets.piCount += 1;
     } else buckets.otherMB += mb;
+  }
+  // Windows 的进程树工作集会重复计入共享页。另记专用提交量，便于横向比较。
+  if (list.length && list.every(p => Number.isFinite(p.privateBytes))) {
+    buckets.privateMB = Math.round(list.reduce((bytes, p) => bytes + p.privateBytes, 0) * 10 / 1048576) / 10;
   }
   for (const key of ["mainMB", "rendererMB", "gpuMB", "utilityMB", "piMB", "otherMB", "totalMB"]) {
     buckets[key] = Math.round(buckets[key] * 10) / 10;
@@ -269,16 +276,23 @@ function benchmarkActionsSource() {
     leakCheck: { domNodes: [], heapMB: [] },
   };
 
-  // 1. Ctrl+N 冷/热新建无项目会话
+  // Ctrl+N 走当前项目。已有空白会话时实际操作只需聚焦编辑框。
   const tNew1 = performance.now();
-  await createUnscopedSession();
+  await beginNewSession();
   await nextFrames();
   report.ctrlN.cold = round1(performance.now() - tNew1);
   await sleep(300);
   const tNew2 = performance.now();
-  await createUnscopedSession();
+  await beginNewSession();
   await nextFrames();
   report.ctrlN.warm = round1(performance.now() - tNew2);
+  // “无项目”是单独入口，分别记录乐观首屏和后端就绪时间。
+  const startEmpty = performance.now();
+  const preparing = createUnscopedSession();
+  await nextFrames();
+  report.unscoped = { view: round1(performance.now() - startEmpty) };
+  if (!await preparing) throw new Error("新建无项目会话失败");
+  report.unscoped.ready = round1(performance.now() - startEmpty);
 
   // 确保切回原始项目，使 Git/右侧栏等指向真实仓库
   const projectCwd = (state.projects && state.projects[0]) || state.cwd;
@@ -459,7 +473,8 @@ function benchmarkActionsSource() {
     state.sessions = fakeSessions;
     for (let i = 0; i < 8; i++) {
       if (typeof expandedProjectCwds !== "undefined") expandedProjectCwds.add(fakeProjects[i]);
-      if (typeof expandedProjectSessionCwds !== "undefined") expandedProjectSessionCwds.add(fakeProjects[i]);
+      if (typeof sidebarPageLimits !== "undefined") sidebarPageLimits.set(fakeProjects[i], 20);
+      else if (typeof expandedProjectSessionCwds !== "undefined") expandedProjectSessionCwds.add(fakeProjects[i]);
     }
     const runs = [];
     for (let i = 0; i < 10; i++) {
@@ -481,7 +496,8 @@ function benchmarkActionsSource() {
     const filterRenderMs = round1(performance.now() - tSearch);
     for (let i = 0; i < 8; i++) {
       if (typeof expandedProjectCwds !== "undefined") expandedProjectCwds.delete(fakeProjects[i]);
-      if (typeof expandedProjectSessionCwds !== "undefined") expandedProjectSessionCwds.delete(fakeProjects[i]);
+      if (typeof sidebarPageLimits !== "undefined") sidebarPageLimits.delete(fakeProjects[i]);
+      else if (typeof expandedProjectSessionCwds !== "undefined") expandedProjectSessionCwds.delete(fakeProjects[i]);
     }
     state.projects = origProjects;
     state.sessions = origSessions;
@@ -496,7 +512,7 @@ function benchmarkActionsSource() {
     if (window.DbPanel && typeof window.DbPanel.load === "function") await window.DbPanel.load();
     if (window.DbGrid) {
       const host = document.createElement("div");
-      host.style.cssText = "position:fixed;left:-9999px;top:0;width:1000px;height:600px;";
+      host.style.cssText = "position:fixed;display:flex;flex-direction:column;left:-9999px;top:0;width:1000px;height:600px;";
       document.body.appendChild(host);
       const cols = Array.from({ length: 12 }, (_, i) => ({ name: "col_" + i, type: i === 0 ? "INTEGER" : "TEXT" }));
       const longText = "这是一段超长数据库字段内容用于测试单元格截断与悬浮提示渲染开销，".repeat(12);
@@ -511,11 +527,24 @@ function benchmarkActionsSource() {
         table: "bench", sql: "SELECT * FROM bench", readonly: true, targetResolved: true,
         orderBy: [], hiddenCols: new Set(), edits: new Map(), newRows: [], deleted: new Set(),
       };
-      const waitAllRows = async (limitMs = 3000) => {
+      // 用同一操作比较完整渲染与虚拟滚动：从首行滚到末行，再回到顶部。
+      const waitForLastRow = async (limitMs = 3000) => {
         const start = performance.now();
-        while (ctrl.el.querySelectorAll("tr[data-row]").length < 500 && performance.now() - start < limitMs) {
-          await sleep(16);
-        }
+        const scroller = ctrl.el.querySelector(".dbg-scroll");
+        const move = y => {
+          scroller.scrollTop = y;
+          scroller.dispatchEvent(new Event("scroll"));
+          void scroller.offsetHeight;
+        };
+        move(scroller.scrollHeight);
+        while (!scroller.querySelector("tr[data-row='499']") && performance.now() - start < limitMs) await sleep(16);
+        // 分批渲染会在第一次滚底后继续增高，等最后一行可见才算抵达。
+        move(scroller.scrollHeight);
+        const tail = scroller.querySelector("tr[data-row='499']")?.getBoundingClientRect();
+        const bottom = scroller.getBoundingClientRect().top + scroller.clientHeight;
+        if (!tail || tail.top >= bottom || tail.bottom > bottom + 2) throw new Error("末行不可达");
+        move(0);
+        if (!scroller.querySelector("tr[data-row='0']")) throw new Error("未回到首行");
       };
       const t0 = performance.now();
       const ctrl = window.DbGrid.create({
@@ -527,27 +556,28 @@ function benchmarkActionsSource() {
       host.appendChild(ctrl.el);
       await nextFrames();
       const firstFrameMs = round1(performance.now() - t0);
-      const firstFrameCells = ctrl.el.querySelectorAll("td").length;
-      await waitAllRows();
-      const full500Ms = round1(performance.now() - t0);
-      const fullCellCount = ctrl.el.querySelectorAll("td").length;
-      // 触发本地排序（同时记录首帧与全 500 行落齐耗时）
-      const th = ctrl.el.querySelector('th[data-col="col_1"]');
+      const firstFrameCells = ctrl.el.querySelectorAll("tr[data-row] td").length;
+      await waitForLastRow();
+      const traverseMs = round1(performance.now() - t0);
+      const retainedCellCount = ctrl.el.querySelectorAll("tr[data-row] td").length;
+      // 第 0 列是倒序数字，升序应实际移动所有行，而非对已排序的文本再次排序。
+      const th = ctrl.el.querySelector('th[data-col="col_0"]');
       const tSort = performance.now();
       th?.click();
       await nextFrames();
       const sortFirstFrameMs = round1(performance.now() - tSort);
-      await waitAllRows();
-      const sortFull500Ms = round1(performance.now() - tSort);
+      if (tab.rows[0].col_0 !== 1) throw new Error("本地排序未生效");
+      await waitForLastRow();
+      const sortTraverseMs = round1(performance.now() - tSort);
       ctrl.dispose?.();
       host.remove();
       report.workloads.dbGrid500 = {
         renderMs: firstFrameMs,
-        full500Ms,
+        traverseMs,
         sortMs: sortFirstFrameMs,
-        sortFull500Ms,
+        sortTraverseMs,
         firstFrameCells,
-        cellCount: fullCellCount,
+        cellCount: retainedCellCount,
       };
     }
   }
@@ -651,15 +681,7 @@ async function runOnce({ runtime, index, baseDir, keep }) {
   fs.mkdirSync(path.join(runDir, "udd"), { recursive: true });
   seedConfig(runDir, projectDir);
   const smokeLog = path.join(runDir, "smoke.log");
-  const env = {
-    ...process.env,
-    PI_DESKTOP_SMOKE_LOG: smokeLog,
-    PI_DESKTOP_SMOKE_HIDDEN: "1",
-    PI_DESKTOP_SMOKE_QUIT_MS: String(SMOKE_QUIT_MS),
-    PI_DESKTOP_SMOKE_JS: benchmarkActionsSource(),
-    PI_CODING_AGENT_DIR: path.join(runDir, "agent"),
-  };
-  delete env.NODE_COMPILE_CACHE;
+  const env = benchmarkEnvironment(runDir, benchmarkActionsSource(), SMOKE_QUIT_MS);
 
   const startedAt = Date.now();
   const child = spawn(runtime.command, [...runtime.args, "--enable-precise-memory-info", `--user-data-dir=${path.join(runDir, "udd")}`], {
@@ -767,8 +789,12 @@ function summarize(runs) {
       cold: pick((r) => r.report.ctrlN.cold),
       warm: pick((r) => r.report.ctrlN.warm),
     },
-    memoryIdle: last.memory.idle,
-    memoryPost: last.memory.post,
+    unscoped: {
+      view: pick(r => r.report.unscoped?.view),
+      ready: pick(r => r.report.unscoped?.ready),
+    },
+    memoryIdle: medianMemory(valid, "idle"),
+    memoryPost: medianMemory(valid, "post"),
     panels,
     overlays: {
       settingsColdMs: pick((r) => r.report.overlays.settings?.coldMs),
@@ -784,9 +810,9 @@ function summarize(runs) {
       sidebar160AvgMs: pick((r) => r.report.workloads.sidebar160?.avgRenderMs),
       sidebar160FilterMs: pick((r) => r.report.workloads.sidebar160?.filterRenderMs),
       dbGrid500RenderMs: pick((r) => r.report.workloads.dbGrid500?.renderMs),
-      dbGrid500FullMs: pick((r) => r.report.workloads.dbGrid500?.full500Ms),
+      dbGrid500TraverseMs: pick((r) => r.report.workloads.dbGrid500?.traverseMs),
       dbGrid500SortMs: pick((r) => r.report.workloads.dbGrid500?.sortMs),
-      dbGrid500SortFullMs: pick((r) => r.report.workloads.dbGrid500?.sortFull500Ms),
+      dbGrid500SortTraverseMs: pick((r) => r.report.workloads.dbGrid500?.sortTraverseMs),
       dbGrid500FirstFrameCells: pick((r) => r.report.workloads.dbGrid500?.firstFrameCells),
       dbGrid500Cells: pick((r) => r.report.workloads.dbGrid500?.cellCount),
       chatStream150TotalMs: pick((r) => r.report.workloads.chatStream150?.totalMs),
@@ -809,13 +835,20 @@ function summarize(runs) {
   };
 }
 
+function medianMemory(runs, stage) {
+  const samples = runs.map(r => r.memory[stage]).filter(Boolean);
+  if (!samples.length) return null;
+  return Object.fromEntries(Object.keys(samples[0]).map(key => [key, median(samples.map(s => s[key]))]));
+}
+
 function printHumanSummary(summary) {
   const m = summary.milestones;
   process.stdout.write("\n=== PI Desktop 全维度性能与资源基准 ===\n");
   process.stdout.write(
     `[启动] 窗口 ${m.windowAt}ms · 页面就绪 ${m.readyAt}ms · DOM可交互 ${m.domInteractive}ms · Boot就绪 ${m.bootReady}ms · 频道就绪 ${m.channelAt}ms\n` +
     `[首屏] 初始脚本 ${m.initialScripts} 个 · 初始样式 ${m.initialStyles} 份 · 初始DOM ${m.initialDomNodes} 节点 · 初始JS堆 ${m.initialJsHeapMB} MB\n` +
-    `[Ctrl+N] 冷 ${summary.ctrlN.cold}ms · 热 ${summary.ctrlN.warm}ms\n`
+    `[Ctrl+N 当前项目空会话] 首次 ${summary.ctrlN.cold}ms · 重复 ${summary.ctrlN.warm}ms\n` +
+    `[首次新建无项目会话] 界面 ${summary.unscoped.view}ms · 后端 ${summary.unscoped.ready}ms\n`
   );
   if (summary.memoryIdle) {
     const i = summary.memoryIdle;
@@ -838,7 +871,7 @@ function printHumanSummary(summary) {
   const w = summary.workloads;
   process.stdout.write(
     `[核心交互] 侧栏160会话重绘 ${w.sidebar160AvgMs}ms (过滤 ${w.sidebar160FilterMs}ms) · ` +
-    `DB 500行 首帧 ${w.dbGrid500RenderMs}ms/${w.dbGrid500FirstFrameCells}格 → 全量 ${w.dbGrid500FullMs}ms/${w.dbGrid500Cells}格 (排序首帧 ${w.dbGrid500SortMs}ms → 全量 ${w.dbGrid500SortFullMs}ms) · ` +
+    `DB 500行 首屏 ${w.dbGrid500RenderMs}ms → 首尾往返 ${w.dbGrid500TraverseMs}ms/驻留 ${w.dbGrid500Cells}格 (倒序重排 ${w.dbGrid500SortMs}ms → 含往返 ${w.dbGrid500SortTraverseMs}ms) · ` +
     `流式150分片 ${w.chatStream150TotalMs}ms (峰值 ${w.chatStream150MaxChunkMs}ms) · ` +
     `文件预览 ${w.filePreviewOpenMs}ms · 20轮会话切换 ${w.sessionSwitch20Ms}ms\n`
   );
@@ -867,7 +900,7 @@ async function main() {
     const result = await runOnce({ runtime, index: i, baseDir, keep: options.keep });
     runs.push(result);
     if (!result.report) {
-      process.stderr.write(`[perf-bench] run ${i} 失败: ${result.benchError || result.stderr || "无基准报告"}\n`);
+      process.stderr.write(`[perf-bench] run ${i} 失败（进程退出码 ${result.exitCode}）: ${result.benchError || result.stderr || "无基准报告"}\n`);
       if (result.logTail && result.logTail.length) {
         process.stderr.write(`[perf-bench] smoke.log tail:\n  ${result.logTail.join("\n  ")}\n`);
       }
@@ -891,4 +924,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { parseArgs, benchmarkActionsSource, classifyProcesses, summarize };
+module.exports = { parseArgs, benchmarkActionsSource, classifyProcesses, summarize, seedSampleSession };

@@ -315,6 +315,7 @@ function initDeferredServices() {
   const { ModelsStore } = require("./models-store");
   const { ProviderAutomation } = require("./provider-automation");
   const { createChatGPTAccountService } = require("./chatgpt-account");
+  const { createCodexKernel } = require("./codex-kernel");
   const { ResourceReloader } = require("./resource-reloader");
   const { DevReloadController } = require("./dev-reloader");
   const { createRestartRecoveryStore } = require("./restart-recovery");
@@ -334,6 +335,7 @@ function initDeferredServices() {
   const {
     configureSessionMetadataCache,
     listSessions,
+    listedSession,
     searchSessionContents,
     readSessionHeader,
     readSessionCwd,
@@ -467,6 +469,23 @@ function initDeferredServices() {
   });
   const chatGPTAccount = createChatGPTAccountService({ getAgentDir, openExternal: url => shell.openExternal(url) });
   app.on("will-quit", () => chatGPTAccount.cancelLogin());
+  const codexKernel = createCodexKernel({
+    chatGPTAccount, getEnv: () => systemProxy.environment(), getCwd: () => emptyProjectCwd,
+    openExternal: url => shell.openExternal(url), version: app.getVersion(),
+  });
+  const { CodexRemote } = require("./codex-remote");
+  const { powerSaveBlocker, powerMonitor } = require("electron");
+  const codexRemote = new CodexRemote({
+    kernel: codexKernel, configStore, sendToRenderer, powerMonitor, powerSaveBlocker,
+    openExternal: url => shell.openExternal(url),
+    currentThread: () => {
+      const active = channelManager?.activeChannel();
+      return active?.backend === "codex" && active.client.session?.written ? active.client.session.threadId : null;
+    },
+  });
+  codexRemote.register(ipcMain);
+  codexRemote.resume();
+  app.on("will-quit", () => { codexRemote.dispose(); codexKernel.dispose(); });
   const antigravityAcp = createAntigravityAcpService({
     getPermissionMode: () => configStore.getAntigravityAcpMode(),
     setPermissionMode: (mode) => configStore.setAntigravityAcpMode(mode),
@@ -486,9 +505,10 @@ function initDeferredServices() {
     getEnv: () => systemProxy.environment(),
     clientVersion: app.getVersion(),
   });
+  app.on("will-quit", () => antigravityAcp.dispose());
   const readModelsConfig = () => modelsStore.read();
   const visionBridge = new VisionBridge({ readModelsConfig });
-  const browserManager = new BrowserManager();
+  const browserManager = new BrowserManager({ headless: () => remoteControl?.screenModeEnabled() });
   let piServices = null;
   const imageGenerationBridge = new ImageGenerationBridge({
     readModelsConfig,
@@ -566,10 +586,22 @@ function initDeferredServices() {
       },
     }),
     workflows: terminalWorkflows,
-    bundledBashPath: typeof bashRuntime.resolveBundledBash === "function" ? bashRuntime.resolveBundledBash({ appRoot: APP_ROOT }) : "",
+    bundledBashPath: bashRuntime.resolveBashRuntime({ appRoot: APP_ROOT }).bashPath,
     suggestMode: terminalSuggestMode,
   });
   terminalManager.registerIpc(ipcMain);
+  // 在 Pi 维护进程执行同步自检期间流式解压，不阻塞主线程或等待代理配置。
+  const bashReady = app.isPackaged && process.platform === "win32"
+    ? require("../../tools/prepare-bash").prepareBash(APP_ROOT, process.env.PI_DESKTOP_RUNTIME_ROOT)
+      .then(file => {
+        if (file) terminalManager.setBundledBashPath(file);
+        if (file) smokeLog("startup Git Bash ready");
+      }, error => {
+        smokeLog(error.message);
+        startup.startupWarnings.push(error.message);
+        sendToRenderer("pi:event", { type: "extension_ui_request", method: "notify", notifyType: "warning", message: error.message });
+      })
+    : null;
   const terminalSwarm = new TerminalSwarmService({
     terminalManager,
     antigravityService: antigravityAcp,
@@ -682,7 +714,7 @@ function initDeferredServices() {
 
   const getRpcEnvironment = () => ({
     ...systemProxy.environment(),
-    ...bashRuntime.environment({ appRoot: APP_ROOT }),
+    ...bashRuntime.environment({ appRoot: APP_ROOT, bundledBashPath: terminalManager.bundledBashPath }),
     ...sshManager.bridgeEnvironment(),
     ...dbManager.agentBridgeEnvironment(),
     ...visionBridge.environment(),
@@ -701,6 +733,7 @@ function initDeferredServices() {
     fs,
     resolvePiCli,
     PiRpcClient,
+    codexKernel,
     AntigravityAcpClient: AntigravityAcpAdapter,
     antigravityAcp,
     getAcpSessionConfig: () => (piWorkerBridge ? piWorkerBridge.acpSessionConfig() : { mcpServers: [], systemPromptAppend: "" }),
@@ -717,10 +750,12 @@ function initDeferredServices() {
     UsageStore,
     readModelsConfig,
     getLastSelectedModel: () => configStore.getLastSelectedModel(),
-    rememberLastSelectedModel: (provider, modelId) => configStore.rememberLastSelectedModel(provider, modelId),
+    getKernelMode: () => configStore.getKernelMode(),
+    rememberLastSelectedModel: (provider, modelId, mode) => configStore.rememberLastSelectedModel(provider, modelId, mode),
     getLastSelectedThinkingLevel: () => configStore.getLastSelectedThinkingLevel(),
     rememberLastSelectedThinkingLevel: (level) => configStore.rememberLastSelectedThinkingLevel(level),
     loadPiModelsCache: () => configStore.getPiModelsCache(),
+    getChatGPTModels: () => chatGPTAccount.cachedModels(),
     savePiModelsCache: (models) => configStore.setPiModelsCache(models),
     saveLastThinkingLevels: (levels) => configStore.setLastThinkingLevels(levels),
     rememberCwd,
@@ -731,6 +766,7 @@ function initDeferredServices() {
     autoContinueMax: AUTO_CONTINUE_MAX,
     sendToRenderer,
     getRpcEnvironment,
+    getExternalEnvironment: () => systemProxy.environment(),
     getRuntimeReady: () => startup.agentBridgesReady,
     onChannelEvent: (payload) => {
       if (remoteControl) remoteControl.forwardChannelEvent(payload);
@@ -749,7 +785,6 @@ function initDeferredServices() {
     smokeLog,
     dev: DEV,
     historyCacheDir: path.join(app.getPath("userData"), "session-history-index"),
-    emptyProjectCwd,
     workspaceCheckpoints,
   });
   const {
@@ -757,6 +792,9 @@ function initDeferredServices() {
     prepareProject,
     allChannelsIdle,
   } = channelManager;
+  require("./codex-project-threads").createProjectThreads({
+    kernel: codexKernel, getCwd: channelManager.getCurrentCwd, getSessionsRoot, listSessions,
+  }).register(ipcMain);
   let worktreeServiceRef = null;
   piWorkerManager = new PiWorkerManager({
     configStore,
@@ -839,18 +877,24 @@ function initDeferredServices() {
     piWorkerManager,
   });
   externalMcp.registerIpc(ipcMain);
-  const remoteFileReader = createRemoteFileReader({ fs, path });
+  const remoteFileReader = createRemoteFileReader({ fs, path, nativeImage });
   remoteControl = new RemoteControlManager({
     configStore,
+    powerMonitor, powerSaveBlocker,
     codec: credentialCodec,
     sendToRenderer,
     getSnapshot: () => channelManager.getActiveBundle(),
     getNavigation: async () => ({ projects: getProjects(), sessions: await listSessions() }),
+    listedSession,
     getPendingUi: () => channelManager.getActivePendingUi(),
     sendCommand: (command) => sendAgentCommand(channelManager, command),
     switchProject: (cwd) => channelManager.connectProject(cwd),
     switchSession: (file) => channelManager.switchToSession(file),
     newSession: (cwd) => channelManager.newSession(cwd),
+    createRemoteSession: (cwd) => channelManager.createRemoteSession(cwd),
+    changeRemoteSetting: (file, command) => channelManager.changeRemoteSetting(file, command),
+    readOlderPage: (file, cursor) => channelManager.historyStore.readOlderPage(file, cursor),
+    hostName: require("node:os").hostname(),
     readProjectFile: ({ cwd, path: target }) => remoteFileReader.read({ cwd, target }),
     readProjectFileChunk: ({ cwd, path: target, offset, expectedSize, expectedMtime }) =>
       remoteFileReader.readChunk({ cwd, target, offset, expectedSize, expectedMtime }),
@@ -872,9 +916,9 @@ function initDeferredServices() {
     channelStates: () => channelManager.channelStates(),
     pendingUiByFile: () => channelManager.pendingUiByFile(),
     isDesktopFocused: () => !!(win && !win.isDestroyed() && win.isFocused()),
-    defaultRelayUrl: process.env.PI_DESKTOP_REMOTE_RELAY_URL || "",
+    defaultRelayUrl: process.env.PI_DESKTOP_REMOTE_RELAY_URL || "wss://140.233.175.39/pi-desktop/remote-ws",
     defaultLanRelayUrl: process.env.PI_DESKTOP_REMOTE_LAN_RELAY_URL || "",
-    defaultWebUrl: process.env.PI_DESKTOP_REMOTE_WEB_URL || "",
+    defaultWebUrl: process.env.PI_DESKTOP_REMOTE_WEB_URL || "https://140.233.175.39/pi-desktop/remote/",
   });
   remoteControl.registerIpc(ipcMain);
   remoteControl.resume().catch((error) => console.warn("[remote-control] resume failed:", errorText(error)));
@@ -965,6 +1009,7 @@ function initDeferredServices() {
     getAgentBridgesReady: () => startup.agentBridgesReady,
     channelManager,
     listSessions,
+    listedSession,
     searchSessionContents,
     getPinned,
     getProjects,
@@ -1037,6 +1082,7 @@ function initDeferredServices() {
     piMaintenance,
     resolveNode: () => require(path.join(__dirname, "..", "..", "tools", "node-runtime.js")).resolveNodeForSpawn(),
     chatGPTAccount,
+    codexKernel,
     antigravityAcp,
     fileAccess,
   });
@@ -1093,7 +1139,7 @@ function initDeferredServices() {
         smokeLog(`antigravity acp warmup failed: ${error && error.message}`);
       });
     };
-    if (antigravityAcp.canBootstrap()) {
+    if (configStore.getKernelMode() !== "pi" && antigravityAcp.canBootstrap()) {
       const scheduleDeferredWarmup = (delayMs, retriesLeft) => {
         const timer = setTimeout(() => {
           if (preferAcp && retriesLeft > 0 && channelManager && typeof channelManager.hasStartingAntigravityChannel === "function"
@@ -1130,6 +1176,8 @@ function initDeferredServices() {
     piMaintenance,
     preparePiRuntime: app.isPackaged && !agentRuntime.isWsl ? async () => {
       const result = await piMaintenance.prepareStartup();
+      smokeLog("startup Pi check complete");
+      await bashReady;
       require("../../tools/node-runtime").resetNodeResolution();
       return result;
     } : null,
