@@ -117,10 +117,16 @@
 
 /* ---------- 展开仪表盘 ---------- */
 
+/* 展开时固定视口高度，避免首批采样和进程条数变化反复移动终端、调整 PTY。 */
 .sshw-monitor.expanded {
-  max-height: min(46vh, 360px);
+  height: min(46vh, 360px);
   overflow-y: auto;
   padding: 10px 14px 12px;
+}
+
+.sshw-monitor.expanded:not([hidden]):has(.sshm-dash-empty) {
+  display: flex;
+  flex-direction: column;
 }
 
 .sshm-dash-head {
@@ -182,6 +188,7 @@
 .sshm-seg-btn.active { background: var(--bg-elevated); color: var(--text); font-weight: 500; }
 
 .sshm-dash-empty {
+  flex: 1;
   display: flex;
   align-items: center;
   justify-content: center;

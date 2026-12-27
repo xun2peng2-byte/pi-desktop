@@ -470,7 +470,7 @@ function initDeferredServices() {
   const chatGPTAccount = createChatGPTAccountService({ getAgentDir, openExternal: url => shell.openExternal(url) });
   app.on("will-quit", () => chatGPTAccount.cancelLogin());
   const codexKernel = createCodexKernel({
-    chatGPTAccount, getEnv: () => systemProxy.environment(), getCwd: () => emptyProjectCwd,
+    chatGPTAccount, configStore, getEnv: () => systemProxy.environment(), getCwd: () => emptyProjectCwd,
     openExternal: url => shell.openExternal(url), version: app.getVersion(),
   });
   const { CodexRemote } = require("./codex-remote");

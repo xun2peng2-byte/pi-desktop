@@ -16,12 +16,13 @@ const BUNDLE_MUTATING_COMMANDS = new Set([
   "cycle_model",
   "set_thinking_level",
   "set_fast_mode",
+  "set_codex_permission",
   "cycle_thinking_level",
   "set_session_name",
   "set_auto_compaction",
   "set_auto_retry",
 ]);
-const SESSION_SETTING_COMMANDS = new Set(["set_model", "set_thinking_level", "set_fast_mode"]);
+const SESSION_SETTING_COMMANDS = new Set(["set_model", "set_thinking_level", "set_fast_mode", "set_codex_permission"]);
 
 function commandSessionFile(command) {
   return command && typeof command.__sessionFile === "string" && command.__sessionFile
@@ -243,6 +244,10 @@ function createChannelRuntime(ctx) {
     const isUserMessage = (isPrompt || isSteer) && !isSystemRecoveryMessage(wireCommand.message);
     if ((isPrompt || isSteer) && channel.selectionError) return { type: "response", success: false, error: channel.selectionError };
     if (state.maintenanceActive) return { type: "response", success: false, error: "Pi 正在更新，请稍后重试" };
+    if (wireCommand?.type === "set_codex_permission") {
+      if (!targetFile || channel.backend !== "codex") return { success: false, error: "请先打开 Codex 会话。" };
+      if (isChannelBusy(channel) || channel.pendingUi?.size) return { success: false, error: "请等本轮完成后再切换权限。" };
+    }
 
     // 用户主动停止：立即冻结服务端运行态、阻止自动续跑/重启复活，并建立落盘等待栅栏。
     if (isAbort) {

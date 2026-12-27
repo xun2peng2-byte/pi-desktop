@@ -241,12 +241,29 @@ function toolTargetHtml(name, preview) {
     `<span class="tool-path-name">${escapeHtml(file)}</span></span>`;
 }
 
-/** 折叠摘要里的目标文本压到一行，完整内容留给 tooltip。 */
+/** 折叠摘要只占一行，展开详情可查看原文。 */
 function clipRowText(text, limit = 72) {
   const value = typeof text === "string" ? text.trim() : "";
   if (value.length <= limit) return value;
   const clipped = `${value.slice(0, limit)}…`;
   return clipped;
+}
+
+// Codex 在 Windows 上将整个 PowerShell 启动命令写入历史。只简化显示，
+// 详情、复制和查阅过滤仍使用原始命令。
+function commandRowPreview(raw) {
+  const command = raw.trim();
+  const shell = command.match(/^(?:"(?:[^"]*[\\/])?(?:pwsh|powershell)(?:\.exe)?"|(?:\S*[\\/])?(?:pwsh|powershell)(?:\.exe)?)\s+(?:-(?:NoProfile|NoLogo|NonInteractive)\s+)*-(?:Command|c)\s+([\s\S]+)$/i);
+  let body = shell?.[1] || command;
+  if (shell && /^(['"])[\s\S]*\1$/.test(body)) body = body.slice(1, -1);
+  return clipRowText(body.replace(/\s+/g, " "), 300) || "（命令内容不可用）";
+}
+
+function commandRowLabel(block) {
+  if (block.cancelled) return "命令已取消";
+  if (block.status === "error") return "命令执行失败";
+  if (block.status === "done") return "已运行";
+  return block.status === "running" ? "正在运行" : "等待运行";
 }
 
 /** DSH 行内分隔符固定为「 · 」：`Bash · rg -n tool …`。 */
@@ -359,7 +376,6 @@ function refreshTurnProcess(block) {
     header.disabled = !foldable;
     if (foldable) header.setAttribute("aria-expanded", expanded ? "true" : "false");
     else header.removeAttribute("aria-expanded");
-    PiTooltip.setText(header, foldable ? (expanded ? "收起分析与执行过程" : "展开分析与执行过程") : "");
   }
   const metrics = turnProcessMetrics(block);
   el.hidden = !metrics.operations && !metrics.notes;
@@ -893,9 +909,10 @@ function activityGroupHeading(group, activity = activityGroupActivity(group)) {
     };
   }
   const category = activity.live ? activityCategory(activity.live) : activity.categories[0];
+  const thinking = transcriptPolicy().mode === "standard" && group.presentationLive && !group.closed && category === "commands";
   return {
     icon: category ? ACTIVITY_CATEGORIES[category].icon : "think",
-    title: activityGroupSummary(group, activity),
+    title: thinking ? "正在思考" : activityGroupSummary(group, activity),
     detail: transcriptPolicy().showToolDetails && activity.live ? activityDetail(activity.live) : "",
   };
 }
@@ -937,7 +954,6 @@ function refreshActivityGroup(group) {
     header.setAttribute("aria-expanded", expanded ? "true" : "false");
     header.setAttribute("aria-controls", `${group.id}-body`);
     header.setAttribute("aria-label", `${expanded ? "收起" : "展开"}：${summary?.textContent || "工作步骤"}${metrics.failed ? `，${metrics.failed} 项操作失败` : ""}`);
-    PiTooltip.setText(header, expanded ? "收起这批工作步骤" : "展开这批工作步骤");
   }
   const failure = el.querySelector(".activity-failure");
   if (failure) { failure.hidden = !metrics.failed; failure.textContent = metrics.failed ? `${metrics.failed} 项失败` : ""; }
@@ -1127,7 +1143,7 @@ function applyTranscriptViewToChat(policy = transcriptPolicy()) {
       if (block.kind !== "activity" || !block.el) continue;
       renderActivityGroup(block.el, block);
       for (const item of block.items) {
-        if (item.el && item.nestedTools?.length) renderToolCard(item.el, item);
+        if (item.el && (item.name === "bash" || item.nestedTools?.length)) renderToolCard(item.el, item);
       }
     }
     // 过程项要在批次重绘之后同步显隐。
@@ -1150,7 +1166,7 @@ PiTranscriptView.subscribe(applyTranscriptViewToChat);
 function commandDetailHtml(block) {
   const command = block.args && typeof block.args.command === "string" ? block.args.command : "";
   const displayCommand = command || "（命令内容不可用）";
-  return `<span class="tool-command-detail"><span class="tool-command-prompt" aria-hidden="true">$</span><code data-tip="${escapeHtml(displayCommand)}">${escapeHtml(displayCommand)}</code></span>`;
+  return `<span class="tool-command-detail"><span class="tool-command-prompt" aria-hidden="true">$</span><code>${escapeHtml(displayCommand)}</code></span>`;
 }
 
 function renderSubagentCard(el, block) {
@@ -1398,7 +1414,7 @@ function syncInlineToolDetails(el, block) {
   const expanded = block.expanded === true;
   el.classList.toggle("expanded", expanded);
   header.setAttribute("aria-expanded", String(expanded));
-  header.setAttribute("aria-label", `${expanded ? "收起" : "展开"}${toolRowLabel(block.name)}详情`);
+  header.setAttribute("aria-label", `${expanded ? "收起" : "展开"}详情，${header.textContent.trim()}`);
   const detailId = `${block.id || block.toolCallId}-detail`;
   header.setAttribute("aria-controls", detailId);
   let body = el.querySelector(":scope > .tool-inline-body");
@@ -1506,19 +1522,18 @@ function renderToolCard(el, block) {
         ? '<span class="tool-status error">✗</span>'
         : '<span class="tool-status">…</span>';
 
-  const nameHtml = `<span class="tool-name">${escapeHtml(toolRowLabel(block.name))}</span>`;
+  const standardCommand = isCommand && transcriptPolicy().mode === "standard";
+  const nameHtml = `<span class="tool-name">${escapeHtml(standardCommand ? commandRowLabel(block) : toolRowLabel(block.name))}</span>`;
   const rowMeta = block.status === "done" || block.status === "error" ? toolRowMeta(block.name, block) : "";
   const metaHtml = rowMeta ? `<span class="tool-meta">${escapeHtml(rowMeta)}</span>` : "";
 
   el.classList.add("tool-card-inline", isCommand ? "tool-card-inline-command" : "tool-card-inline-disclosure");
   if (isChangeDisclosure) el.classList.add("tool-card-inline-edit");
   const rawCommand = typeof block.args?.command === "string" ? block.args.command : "";
-  const preview = isCommand ? clipRowText(rawCommand) || "（命令内容不可用）" : toolRowPreview(block.name, keyArg);
-  const tipText = isCommand ? rawCommand || preview : joinPreview([toolRowLabel(block.name), preview, rowMeta]);
+  const preview = isCommand ? commandRowPreview(rawCommand) : toolRowPreview(block.name, keyArg);
   const headerClass = isCommand ? "tool-command-header" : "tool-disclosure-header tool-inline-header";
   el.innerHTML =
-    `<button type="button" class="tool-detail-header ${headerClass} tool-item-header"` +
-    ` data-tip="${escapeHtml(tipText)}">` +
+    `<button type="button" class="tool-detail-header ${headerClass} tool-item-header">` +
     statusHtml +
     `<span class="tool-leading" aria-hidden="true">` +
     `<span class="tool-leading-icon">${toolIconSvg(toolIconName(block.name))}</span>` +

@@ -1037,6 +1037,36 @@ pi-chat-image .message-image-trigger:hover { transform: none; box-shadow: var(--
 .tool-detail-header > .tool-status:not(.running, .error) { display: none; }
 .tool-card-inline-command.st-error .tool-preview { color: color-mix(in srgb, var(--red) 72%, var(--text-faint)); }
 
+/* 标准视图用文字和行尾箭头表示状态，命令原文与输出留在展开的详情里。 */
+:root[data-transcript-view="standard"] {
+  :is(.activity-header, .turn-process-header, .tool-detail-header) {
+    color: color-mix(in srgb, var(--text) 56%, var(--bg));
+    font: var(--fs-lg)/1.5 var(--chat-font);
+    background: transparent;
+  }
+  :is(.activity-header, .turn-process-header, .tool-detail-header):is(:hover, :focus-visible) {
+    color: var(--text);
+    background: transparent;
+  }
+  .activity-header, .turn-process-header { padding-inline: 0; gap: 5px; }
+  .activity-leading-icon, .turn-process-icon { display: none; }
+  .activity-icon { order: 1; }
+  .activity-chevron, .turn-process:not(.static) .turn-process-chevron { opacity: 1; }
+  .activity-chevron { transform: none; }
+  .activity-group.expanded .activity-chevron { transform: rotate(90deg); }
+  .activity-failure { color: inherit; font-size: inherit; }
+  .activity-group.expanded .activity-failure { display: none; }
+  .activity-body { border-color: color-mix(in srgb, var(--text) 10%, transparent); padding-left: 10px; margin-left: 8px; }
+  .tool-detail-header { padding: 5px 8px; gap: 5px; }
+  .tool-detail-header:has(+ .tool-file-preview) { padding-right: 34px; }
+  .tool-detail-header .tool-leading { display: contents; }
+  .tool-detail-header .tool-leading-icon { flex: none; opacity: 1; margin-right: 3px; }
+  .tool-detail-header .tool-leading-chevron { position: static; order: 2; flex: none; margin: 0; }
+  .tool-detail-header > :is(.tool-name, .tool-preview) { font: inherit; color: inherit; }
+  .tool-command-header > :is(.tool-sep, .tool-status, .tool-meta) { display: none; }
+  .tool-command-header > .tool-preview { flex: 0 1 auto; }
+}
+
 /* 新操作出现时的入场动效：整行上浮淡入，并按顺序依次错开。 */
 @keyframes tool-row-enter {
   from { opacity: 0; transform: translateY(3px); }
@@ -1121,10 +1151,6 @@ pi-chat-image .message-image-trigger:hover { transform: none; box-shadow: var(--
 .tool-command-detail { display: flex; align-items: flex-start; gap: 8px; padding: 7px 0 9px; color: var(--text-dim); font-family: var(--mono); font-size: var(--fs-sm); line-height: 1.58; }
 .tool-command-prompt { flex: none; color: var(--text-faint); user-select: none; }
 .tool-command-detail code { min-width: 0; flex: 1; color: inherit; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
-.tool-card-inline-command .tool-command-detail { overflow: hidden; }
-.tool-card-inline-command .tool-command-detail code {
-  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal;
-}
 .tool-output { padding: 6px 0; font-family: var(--mono); font-size: var(--fs-sm); line-height: 1.58; white-space: pre-wrap; word-break: break-word; max-height: 340px; overflow-y: auto; color: var(--text-dim); }
 .tool-output.error { color: var(--red); }
 .tool-exit { padding: 5px 0 6px; border-top: 1px solid var(--border); color: var(--text-faint); font-family: var(--mono); font-size: var(--fs-xs); }

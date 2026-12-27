@@ -49,7 +49,7 @@ async function readModels(server) {
 }
 
 function createCodexKernel({
-  getEnv, getCwd, openExternal, chatGPTAccount, version, resolveBinary = resolveCodexBinary,
+  getEnv, getCwd, openExternal, chatGPTAccount, configStore, version, resolveBinary = resolveCodexBinary,
   createServer = options => new CodexServer(options),
 }) {
   let cache = null;
@@ -64,6 +64,26 @@ function createCodexKernel({
   }
 
   const serverFor = cwd => host.client(!cwd);
+
+  // Keep grants on this desktop. Importing or copying a transcript must not
+  // grant access, even if the copy still refers to the same native thread.
+  function permissionKey(session) {
+    return createHash("sha256").update(JSON.stringify([
+      session.accountKey, session.cwd, session.file, session.id,
+    ])).digest("hex");
+  }
+
+  function readPermission(session) {
+    return configStore?.load().codexPermissions?.[permissionKey(session)];
+  }
+
+  function savePermission(session, mode) {
+    const key = permissionKey(session);
+    configStore.update(config => {
+      if (mode === "workspace-write") delete config.codexPermissions?.[key];
+      else (config.codexPermissions ??= {})[key] = mode;
+    });
+  }
 
   function snapshot() {
     const pi = cache?.connected ? subscription() : null;
@@ -191,7 +211,7 @@ function createCodexKernel({
     host.dispose();
   }
 
-  return { snapshot, status, login, cancelLogin, serverFor, verify, dispose, accountKey: () => cache?.key };
+  return { snapshot, status, login, cancelLogin, serverFor, verify, dispose, readPermission, savePermission, accountKey: () => cache?.key };
 }
 
 module.exports = { createCodexKernel, codexModel, accountKey };

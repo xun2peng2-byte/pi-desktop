@@ -108,6 +108,7 @@ function runPhaseLabel(phase) {
 
 function setRunPhase(phase, { startedAt = null } = {}) {
   state.runPhase = phase || null;
+  if (typeof updateCodexPermissions === "function" && UiMenu.isOpen(els.permissionMenu)) updateCodexPermissions();
   if (startedAt) {
     state.runStarts.set(state.activeFile, startedAt);
     state.runStartedAt = startedAt;

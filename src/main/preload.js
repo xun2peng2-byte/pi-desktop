@@ -316,7 +316,19 @@ contextBridge.exposeInMainWorld("piDesktop", {
     return () => ipcRenderer.removeListener("ssh:sftpTransfer", listener);
   },
   // SSH 工作区终端
-  sshShellOpen: (connectionId, size) => ipcRenderer.invoke("ssh:shellOpen", connectionId, size || {}),
+  sshShellOpen: async (connectionId, size, onAuthenticated) => {
+    if (typeof onAuthenticated !== "function") return ipcRenderer.invoke("ssh:shellOpen", connectionId, size || {});
+    const requestId = crypto.randomUUID();
+    const listener = (_event, id) => {
+      if (id === requestId) onAuthenticated();
+    };
+    ipcRenderer.on("ssh:shellAuthenticated", listener);
+    try {
+      return await ipcRenderer.invoke("ssh:shellOpen", connectionId, { ...size, requestId });
+    } finally {
+      ipcRenderer.removeListener("ssh:shellAuthenticated", listener);
+    }
+  },
   sshShellWrite: (id, data) => ipcRenderer.send("ssh:shellWrite", id, data),
   sshShellResize: (id, cols, rows) => ipcRenderer.invoke("ssh:shellResize", id, cols, rows),
   sshShellClose: (id) => ipcRenderer.invoke("ssh:shellClose", id),

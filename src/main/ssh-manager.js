@@ -646,8 +646,16 @@ class SshManager {
   }
 
   // -------------------------------------------------------------------------
-  // SSH 工作区终端：独占连接，打开前经 exec 探测主机信息（shell、系统、用户）
+  // SSH 工作区终端：独占连接，优先请求交互通道，主机信息走并行的 exec 通道。
   // -------------------------------------------------------------------------
+
+  async probeShell(client) {
+    try {
+      const probe = await this.executor.runExec(client, PROBE_SCRIPT, { timeoutSeconds: 8 });
+      if (probe.exitCode === 0) return parseProbe(probe.output);
+    } catch { /* 只允许单通道或没有 sh 的服务器仍可使用终端。 */ }
+    return {};
+  }
 
   async shellOpen(ownerId, connectionId, size = {}) {
     if ([...this.shells.values()].filter((shell) => shell.ownerId === ownerId).length >= MAX_SHELLS) {
@@ -657,33 +665,38 @@ class SshManager {
     const cols = Math.max(20, Math.min(500, Math.floor(Number(size.cols) || 100)));
     const rows = Math.max(5, Math.min(300, Math.floor(Number(size.rows) || 30)));
     const opened = await this.executor.connect(connection, { interactive: true });
-    let info = {};
-    try {
-      const probe = await this.executor.runExec(opened.client, PROBE_SCRIPT, { timeoutSeconds: 8 });
-      if (probe.exitCode === 0) info = parseProbe(probe.output);
-    } catch { /* 没有 sh 的服务器（Windows OpenSSH 等）：不探测，不注入 */ }
     const id = crypto.randomBytes(10).toString("hex");
     const scope = { id: connection.id, name: connection.name, host: connection.host, port: connection.port, username: connection.username, jumpHostId: connection.jumpHostId };
+    let shell;
+    let info;
     let stream;
     let aiHistory;
     try {
       aiHistory = await this.assistant?.openConversation({ id, ownerId, connection: scope }, size);
-      stream = await new Promise((resolve, reject) => {
+      const streamReady = new Promise((resolve, reject) => {
         opened.client.shell({ term: "xterm-256color", cols, rows }, { env: { COLORTERM: "truecolor" } },
           (error, channel) => (error ? reject(new Error(`无法打开远程 shell：${error.message}`)) : resolve(channel)));
       });
+      // 已完成主机指纹确认与认证，工作区现在可以并行建立文件浏览连接。
+      if (typeof size.requestId === "string") this.sendToOwner(ownerId, "ssh:shellAuthenticated", size.requestId);
+      this.probeShell(opened.client).then((result) => {
+        info = result;
+        shell?.applyProbe(result);
+      });
+      stream = await streamReady;
     } catch (error) {
       this.assistant?.shellClosed(id);
       opened.close();
       throw error;
     }
-    const shell = new ShellSession({
+    shell = new ShellSession({
       id,
       ownerId,
       connection: scope,
       opened,
       stream,
       info,
+      probePending: !info,
     });
     const coalescer = new OutputCoalescer({
       onFlush: (chunk) => this.sendToOwner(ownerId, "ssh:shellData", { id, data: chunk }),
@@ -719,6 +732,7 @@ class SshManager {
 
   async browserSftp(session) {
     if (session.sftp && !session.closed) return session.sftp;
+    session.initialHome = null;
     if (session.lease) {
       session.lease.release();
       session.lease = null;
@@ -744,6 +758,7 @@ class SshManager {
     try {
       const sftp = await this.browserSftp(session);
       const home = await sftpOps.realpath(sftp, ".");
+      session.initialHome = home;
       this.browsers.set(session.id, session);
       return { sessionId: session.id, home, connection: { id: connection.id, name: connection.name } };
     } catch (error) {
@@ -973,7 +988,12 @@ class SshManager {
 
     handleOwned("ssh:sftpOpen", (ownerId, connectionId) => this.sftpOpen(ownerId, connectionId));
     handleOwned("ssh:sftpList", (ownerId, sessionId, directory) =>
-      this.withBrowser(ownerId, sessionId, (sftp) => sftpOps.listDirectory(sftp, directory || ".")));
+      this.withBrowser(ownerId, sessionId, (sftp, session) => {
+        // 首次打开主目录时复用 sftpOpen 刚解析的路径，刷新、跳转、重连仍重新解析。
+        const initialHome = session.initialHome;
+        session.initialHome = null;
+        return sftpOps.listDirectory(sftp, directory || ".", initialHome);
+      }));
     handleOwned("ssh:sftpMkdir", (ownerId, sessionId, target) =>
       this.withBrowser(ownerId, sessionId, async (sftp) => { await sftpOps.makeDirectory(sftp, this.remotePath(target)); return {}; }));
     handleOwned("ssh:sftpRename", (ownerId, sessionId, from, to) =>

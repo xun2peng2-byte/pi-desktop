@@ -24,10 +24,10 @@ let kernelProbe = null;
 
 function closeAllPopovers({ restoreFocus = false } = {}) {
   const trigger = openPopoverTrigger;
-  for (const pop of [els.modelPopover, els.themePopover, els.projectSwitcher].filter(Boolean)) {
+  for (const pop of [els.modelPopover, els.themePopover, els.projectSwitcher, els.sidebarToolsPopover].filter(Boolean)) {
     pop.classList.add("hidden");
   }
-  for (const btn of [els.modelPicker, els.btnTheme, els.sessionProjectPicker].filter(Boolean)) {
+  for (const btn of [els.modelPicker, els.btnTheme, els.sessionProjectPicker, els.btnCustomizeTools].filter(Boolean)) {
     btn.classList.remove("open");
     if (btn.hasAttribute("aria-expanded")) btn.setAttribute("aria-expanded", "false");
   }
@@ -37,6 +37,7 @@ function closeAllPopovers({ restoreFocus = false } = {}) {
   if (window.UiMenu) {
     UiMenu.close(els.topbarMoreMenu);
     UiMenu.close(els.composeAddMenu);
+    UiMenu.close(els.permissionMenu);
   }
   openPopoverEl = null;
   openPopoverTrigger = null;
@@ -302,6 +303,7 @@ function updatePickerLabels() {
   PiTooltip.setText(els.modelPicker, currentText ? `模型与推理等级（当前：${currentText}${collabTip}）` : "选择模型");
   syncEffortSegment();
   updateChatGPTFastToggle();
+  updateCodexPermissions();
   if (window.PlanMode) PlanMode.sync();
   if (window.Worktrees) Worktrees.refresh();
   refreshRunMetrics();
@@ -1055,9 +1057,72 @@ function applyStats(data) {
 }
 
 // ---------------------------------------------------------------------------
-// ChatGPT Fast 模式开关
+// Codex 的权限跟随会话，切换内核或打开其他会话时从主进程重新读取。
 // ---------------------------------------------------------------------------
 
+function updateCodexPermissions() {
+  const trigger = els.permissionPicker;
+  const menu = els.permissionMenu;
+  const session = state.session;
+  const visible = session?.backend === "codex" && session.model?.provider === "codex-app-server"
+    && !!session.sessionId && session.sessionFile === state.activeFile;
+  els.codexPermissions.classList.toggle("hidden", !visible);
+  if (!visible || trigger.dataset.session !== session.sessionId) UiMenu.close(menu);
+  if (!visible) return;
+  trigger.dataset.session = session.sessionId;
+  trigger.dataset.mode = session.permissionMode || "workspace-write";
+  const busy = state.isStreaming || state.sendPreparing || state.request?.status === "sending" || state.runPhase === "compacting";
+  menu.querySelector(".ui-menu-label").textContent = busy ? "本轮结束后可切换权限" : "当前会话权限";
+  for (const item of menu.querySelectorAll("[data-act]")) {
+    const selected = item.dataset.act === trigger.dataset.mode;
+    item.setAttribute("aria-checked", String(selected));
+    item.disabled = !!busy;
+    if (selected) {
+      const label = item.querySelector(".ui-menu-text > span").textContent;
+      trigger.querySelector(".picker-label").textContent = label;
+      trigger.setAttribute("aria-label", "Codex 权限，" + label);
+    }
+  }
+}
+
+UiMenu.bind(els.permissionPicker, els.permissionMenu, {
+  onOpen() {
+    closeAllPopovers();
+    updateCodexPermissions();
+  },
+  async onSelect(mode) {
+    const file = state.activeFile;
+    const sessionId = state.session?.sessionId;
+    const current = () => file === state.activeFile && sessionId === state.session?.sessionId && activeKernel() === "codex";
+    if (!file || !sessionId || !current() || mode === state.session.permissionMode || state.switchingKernel) return;
+    const full = mode === "danger-full-access";
+    if (full && !await confirmDialog({
+      title: "允许 Codex 完全访问？",
+      message: "Codex 可以在当前系统账号的权限范围内读写项目外文件、运行命令和联网，无需逐次确认。此选择会保存在本机，对本会话后续任务生效，包括已配对设备发来的任务。",
+      okText: "开启完全访问", danger: true,
+    })) return;
+    if (!current() || state.switchingKernel) return;
+    state.switchingKernel = true;
+    els.permissionPicker.disabled = true;
+    updateSendEnabled();
+    try {
+      const result = await api.command({ type: "set_codex_permission", mode, confirmed: full, sessionId, __sessionFile: file });
+      if (!current()) return;
+      if (!result?.success || result.data?.permissionMode !== mode) throw new Error(result?.error || "权限设置未生效");
+      state.session = { ...state.session, permissionMode: mode };
+    } catch (error) {
+      if (current()) showErrorToast("无法切换 Codex 权限", errorText(error));
+    } finally {
+      state.switchingKernel = false;
+      els.permissionPicker.disabled = false;
+      updateSendEnabled();
+      updateCodexPermissions();
+      if (current()) els.input.focus({ preventScroll: true });
+    }
+  },
+});
+
+// ChatGPT Fast 模式开关
 let chatGPTAccountStatus = { connected: false, fastMode: false };
 
 async function refreshChatGPTStatus() {

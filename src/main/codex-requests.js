@@ -17,16 +17,24 @@ class CodexRequests {
     this.emit({ type: "extension_ui_request", id, ...form });
   }
 
-  receive({ method, id, params }, threadId) {
+  receive({ method, id, params }, threadId, permissionMode) {
     const p = params || {};
     if (p.threadId && p.threadId !== threadId) return false;
     if (method === "item/commandExecution/requestApproval" || method === "item/fileChange/requestApproval") {
+      if (permissionMode === "read-only") {
+        this.reply(id, { decision: "decline" });
+        return true;
+      }
       const command = method.includes("commandExecution");
       const info = [p.reason, p.command, p.cwd, p.grantRoot, p.networkApprovalContext?.host].filter(Boolean).join("\n");
       this.ask(id, { method: "confirm", title: command ? "允许 Codex 执行这条命令？" : "允许 Codex 修改文件？",
         message: info || "本次操作需要额外权限。" },
       response => this.reply(id, { decision: response.confirmed === true && !response.cancelled ? "accept" : "decline" }));
     } else if (method === "item/permissions/requestApproval") {
+      if (permissionMode === "read-only") {
+        this.reply(id, { permissions: {}, scope: "turn" });
+        return true;
+      }
       this.ask(id, { method: "confirm", title: "仅在本轮允许 Codex 使用这些权限？",
         message: [p.reason, JSON.stringify(p.permissions || {}, null, 2)].filter(Boolean).join("\n") },
       response => this.reply(id, { permissions: response.confirmed === true && !response.cancelled ? p.permissions : {}, scope: "turn" }));

@@ -90,7 +90,7 @@ class ShellSession extends EventEmitter {
    * @param {object} options.stream ssh2 shell 通道
    * @param {object} options.info 探测到的主机信息
    */
-  constructor({ id, ownerId = 0, connection, opened, stream, info = {}, timers = {}, timing = {} }) {
+  constructor({ id, ownerId = 0, connection, opened, stream, info = {}, probePending = false, timers = {}, timing = {} }) {
     super();
     this.id = id;
     this.ownerId = ownerId;
@@ -98,6 +98,7 @@ class ShellSession extends EventEmitter {
     this.opened = opened;
     this.stream = stream;
     this.info = info;
+    this.probePending = probePending;
     this.kind = shellKind(info.shell);
     this.integration = false;
     this.phase = "starting"; // starting → injecting → ready
@@ -232,17 +233,29 @@ class ShellSession extends EventEmitter {
     return markers;
   }
 
+  applyProbe(info) {
+    if (this.exited) return;
+    this.probePending = false;
+    this.info = info;
+    this.kind = shellKind(info.shell);
+    this.emit("state", this.summary());
+    if (this.phase === "starting" && this.lastDataAt) this.scheduleReady();
+  }
+
   scheduleReady() {
+    // 只让集成脚本等待探测。登录输出立即显示，最晚仍由 readyDeadline 放行。
+    if (this.probePending) return;
     this.timers.clearTimeout(this.readyTimer);
-    this.readyTimer = this.timers.setTimeout(() => this.becomeReady(), this.timing.readyIdleMs);
+    const remaining = Math.max(0, this.timing.readyIdleMs - (Date.now() - this.lastDataAt));
+    this.readyTimer = this.timers.setTimeout(() => this.becomeReady(), remaining);
   }
 
   /** 登录输出告一段落：bash / zsh 注入 integration，其余直接就绪。 */
-  becomeReady() {
+  becomeReady({ skipIntegration = false } = {}) {
     if (this.phase !== "starting" || this.exited) return;
     this.timers.clearTimeout(this.readyTimer);
     this.timers.clearTimeout(this.readyDeadline);
-    const snippet = INTEGRATION[this.kind];
+    const snippet = !skipIntegration && INTEGRATION[this.kind];
     if (!snippet) {
       this.phase = "ready";
       this.flushQueuedInput();
@@ -286,6 +299,8 @@ class ShellSession extends EventEmitter {
   write(data) {
     const text = String(data || "");
     if (!text || this.exited) return;
+    // 用户已经开始输入时，禁止把迟到的初始化脚本拼进命令或前台程序。
+    if (this.phase === "starting") this.becomeReady({ skipIntegration: true });
     if (this.phase === "injecting") {
       this.queuedInput += text;
       return;

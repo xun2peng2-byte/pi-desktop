@@ -224,6 +224,24 @@ html[data-platform="mac"]:not([data-fullscreen="true"]) body.popout #topbar { pa
 .model-picker-collab-badge.hidden { display: none; }
 .composer-session-controls .codex-fast-toggle.active { color: var(--accent); background: var(--accent-soft); }
 
+#permission-picker .picker-icon { width: 15px; height: 15px; color: inherit; }
+#permission-picker:focus-visible { outline: none; box-shadow: var(--ring); }
+#permission-picker[data-mode="danger-full-access"] {
+  color: color-mix(in srgb, var(--yellow) 72%, var(--text));
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}
+#permission-picker[data-mode="danger-full-access"] .permission-check,
+#permission-picker:not([data-mode="danger-full-access"]) .permission-alert { display: none; }
+#permission-menu { bottom: calc(100% + 8px); left: 0; width: min(290px, calc(100cqw - 72px)); min-width: 0; }
+#permission-menu .ui-menu-item { padding-block: 9px; }
+#permission-menu [aria-checked="true"]::after { content: "✓"; color: var(--accent); }
+#permission-menu [aria-checked="true"] > svg { color: var(--accent); }
+@container conversation (max-width: 660px) {
+  #permission-picker { gap: 3px; padding-inline: 4px; }
+  #permission-picker .picker-caret { display: none; }
+  #permission-menu { left: -34px; width: min(290px, calc(100cqw - 34px)); }
+}
+
 /* 模型选择弹层内的协作模式入口与配置子视图 */
 .model-popover-collab {
   flex: none;

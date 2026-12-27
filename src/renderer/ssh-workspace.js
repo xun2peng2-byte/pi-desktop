@@ -72,6 +72,7 @@ window.SshWorkspace = (() => {
   const shells = new Map(); // shellId → 终端
   const pendingData = new Map();
   const pendingExit = new Map();
+  const pendingState = new Map();
   const transfers = new Map();
   let creatingShellCount = 0;
   let resizeObserver = null;
@@ -196,7 +197,7 @@ window.SshWorkspace = (() => {
         `<span class="ui-panel-sep" aria-hidden="true"></span>` +
         `<button class="ui-icon-btn" data-sshw-close-panel data-tip="回到会话" aria-label="回到会话">${ICONS.close}</button>` +
       `</div>` +
-      `<div class="sshw-body" data-sshw-body><div class="sshw-landing" data-sshw-landing></div></div>`;
+      `<div class="sshw-body" data-sshw-body><div class="sshw-landing" data-sshw-landing><span class="spinner"></span></div></div>`;
     root.addEventListener("click", onPanelClick);
     root.addEventListener("dblclick", onPanelDblClick);
     root.addEventListener("keydown", onPanelKeydown);
@@ -216,8 +217,6 @@ window.SshWorkspace = (() => {
     window.addEventListener("pi:layout-resize-commit", () => {
       if (visible) scheduleFit(false, { immediate: true });
     });
-    renderLanding();
-    renderTabs();
   }
 
   /** options.connectionId：从 SSH 连接列表「打开终端 / 文件」进入时直接打开这条连接。 */
@@ -226,7 +225,8 @@ window.SshWorkspace = (() => {
     visible = true;
     panel().classList.remove("hidden");
     showActive();
-    if (conns.get(activeConnId)) scheduleFit(true, { immediate: true });
+    // 进入工作区后就可以准备本地终端资源，不必等选中服务器后才开始加载。
+    if (!runtimePromise) ensureRuntime().catch(() => { /* 打开终端时可重试并提示 */ });
     if (options && options.connectionId) return open(options.connectionId, { path: options.path || "" });
     if (lastConnectionsAt && Date.now() - lastConnectionsAt < CONNECTIONS_FRESH_MS) {
       return Promise.resolve();
@@ -367,7 +367,7 @@ window.SshWorkspace = (() => {
     if (!root) return;
     const connections = savedConnections();
     const sig = connections.map((c) => `${c.id}:${c.name}:${c.username}:${c.host}:${c.port}:${conns.has(c.id)}`).join("|");
-    if (!force && sig === lastLandingSig && root.childElementCount > 0) return;
+    if (!force && sig === lastLandingSig && root.querySelector(".sshw-landing-inner")) return;
     lastLandingSig = sig;
     root.innerHTML =
       `<div class="sshw-landing-inner ui-empty-state">` +
@@ -384,7 +384,13 @@ window.SshWorkspace = (() => {
           : "") +
         `<div class="ui-empty-state-actions"><button class="btn${connections.length ? "" : " btn-send"}" data-sshw-manage>${connections.length ? "管理连接" : "添加 SSH 连接"}</button></div>` +
       `</div>`;
-    mountLocalSuggest(root);
+    // 先让已保存连接可选，再扫描本地 SSH 配置和私钥文件。
+    if (typeof requestIdleCallback === "function") {
+      const slot = root.querySelector("[data-sshw-suggest-slot]");
+      requestIdleCallback(() => {
+        if (slot?.isConnected) mountLocalSuggest(root);
+      }, { timeout: 500 });
+    } else mountLocalSuggest(root);
   }
 
   /** 本机 ~/.ssh/config 里还没导入的主机：首页给一条一键导入提示 */
@@ -407,6 +413,7 @@ window.SshWorkspace = (() => {
     if (!landing) return;
     const conn = conns.get(activeConnId);
     landing.hidden = !!conn;
+    if (!conn && (lastConnectionsAt || savedConnections().length)) renderLanding();
     for (const item of conns.values()) item.el.hidden = item !== conn;
     renderTabs();
     syncMonitors();
@@ -417,7 +424,7 @@ window.SshWorkspace = (() => {
   // 连接视图
   // ---------------------------------------------------------------------------
 
-  /** 打开（或切到）连接：先开终端（未知主机只确认一次指纹），再开 SFTP。 */
+  /** 打开（或切到）连接：终端认证成功后并行打开 SFTP，未知主机只确认一次指纹。 */
   /** connectionId 也接受连接的准确名称（会话里的 pi://ssh 链接通常写名称）；path 给定时 SFTP 定位到该目录。 */
   async function open(connectionId, { path = "" } = {}) {
     mount();
@@ -425,18 +432,24 @@ window.SshWorkspace = (() => {
     const reveal = (conn) => {
       if (!path) return;
       if (conn.sftp) loadDirectory(conn, path);
-      else conn.pendingSftpPath = path;
+      else {
+        conn.pendingSftpPath = path;
+        if (conn.shells.size) openSftp(conn);
+      }
     };
     if (conns.has(connectionId)) {
       activateConn(connectionId);
       reveal(conns.get(connectionId));
       return;
     }
-    await refreshConnections();
     const key = String(connectionId || "");
+    if (Date.now() - lastConnectionsAt >= CONNECTIONS_FRESH_MS || !savedConnections().some((item) => item.id === key)) {
+      await refreshConnections();
+    }
     const named = savedConnections().filter((item) => String(item.name || "").toLocaleLowerCase() === key.toLocaleLowerCase());
     const connection = savedConnections().find((item) => item.id === key) || (named.length === 1 ? named[0] : null);
     if (!connection) {
+      if (!conns.get(activeConnId)) renderLanding();
       ctx.toast(`SSH 连接「${key}」不存在或已删除`, "error");
       return;
     }
@@ -448,20 +461,17 @@ window.SshWorkspace = (() => {
     const conn = createConn(connection);
     if (path) conn.pendingSftpPath = path;
     conns.set(connection.id, conn);
-    activateConn(connection.id);
-    renderLanding();
     conn.opening = true;
-    renderTabs();
+    activateConn(connection.id);
     const shell = await newShell(conn, { restore: true });
     conn.opening = false;
-    if (!conns.has(conn.id)) return;
+    if (conns.get(conn.id) !== conn) return;
     if (!shell && !conn.shells.size) {
       conn.error = true;
       renderTabs();
       return;
     }
     renderTabs();
-    openSftp(conn);
     syncMonitors();
   }
 
@@ -585,7 +595,6 @@ window.SshWorkspace = (() => {
     conn.el.remove();
     conns.delete(id);
     if (activeConnId === id) activeConnId = conns.keys().next().value || null;
-    renderLanding();
     showActive();
   }
 
@@ -607,25 +616,41 @@ window.SshWorkspace = (() => {
   async function newShell(conn, conversation) {
     const stage = $("[data-sshw-stage]", conn.el);
     const note = $("[data-sshw-stage-note]", conn.el);
+    let filesReady = null;
+    const wantFiles = () => conn.pendingSftpPath || !conn.el.classList.contains("files-collapsed");
+    const prepareFiles = () => {
+      if (conns.get(conn.id) === conn && wantFiles() && !conn.sftp && !conn.sftpOpening && !filesReady) {
+        filesReady = requestSftp(conn);
+      }
+    };
     try {
       await ensureRuntime();
+      if (conns.get(conn.id) !== conn) return null;
       const rect = stage.getBoundingClientRect();
       const cols = Math.max(40, Math.floor((rect.width - 16) / 7.8)) || 100;
       const rows = Math.max(8, Math.floor((rect.height - 12) / 18)) || 30;
       creatingShellCount += 1;
       let result;
       try {
-        result = await api.sshShellOpen(conn.id, { cols, rows, ...conversation });
+        result = await api.sshShellOpen(conn.id, { cols, rows, ...conversation }, conversation?.restore ? prepareFiles : undefined);
       } finally {
         creatingShellCount = Math.max(0, creatingShellCount - 1);
       }
       if (!result || !result.ok) throw new Error((result && result.error) || "无法打开终端");
       if (conns.get(conn.id) !== conn) {
+        pendingState.delete(result.shell.id);
         api.sshShellClose(result.shell.id).catch(() => {});
         return null;
       }
       note?.remove();
-      return mountShell(conn, result.shell, result.aiHistory, { cols, rows });
+      const summary = pendingState.get(result.shell.id) || result.shell;
+      pendingState.delete(result.shell.id);
+      const shell = mountShell(conn, summary, result.aiHistory, { cols, rows });
+      if (conversation?.restore && wantFiles() && !conn.sftp && !conn.sftpOpening) {
+        openSftp(conn, filesReady);
+        filesReady = null;
+      }
+      return shell;
     } catch (error) {
       if (note) note.innerHTML = `<div class="ssh-error">${esc(errorText(error))}</div><button class="btn" data-sshw-retry>重试</button>`;
       else ctx.showErrorToast(`「${conn.connection.name}」新终端打开失败`, errorText(error));
@@ -634,6 +659,11 @@ window.SshWorkspace = (() => {
         sftpList.innerHTML = `<div class="sshw-empty">终端连接失败，SFTP 未就绪</div>`;
       }
       return null;
+    } finally {
+      // 等待 PTY 时关闭连接、收起文件栏或打开失败，归还已提前启动的文件会话。
+      filesReady?.then((result) => {
+        if (result?.ok) api.sshSftpClose(result.sessionId).catch(() => {});
+      });
     }
   }
 
@@ -1006,11 +1036,18 @@ window.SshWorkspace = (() => {
   // SFTP 文件栏
   // ---------------------------------------------------------------------------
 
-  async function openSftp(conn) {
+  function requestSftp(conn) {
+    return api.sshSftpOpen(conn.id).catch((error) => ({ ok: false, error: errorText(error) }));
+  }
+
+  async function openSftp(conn, prepared = null) {
+    if (conn.sftp || conn.sftpOpening) return;
+    conn.sftpOpening = true;
     const list = $("[data-sftp-list]", conn.el);
     if (list) list.innerHTML = '<div class="sshw-note"><span class="spinner"></span>正在打开文件…</div>';
-    const result = await api.sshSftpOpen(conn.id);
-    if (!conns.has(conn.id)) {
+    const result = await (prepared || requestSftp(conn));
+    conn.sftpOpening = false;
+    if (conns.get(conn.id) !== conn) {
       if (result && result.ok) api.sshSftpClose(result.sessionId).catch(() => {});
       return;
     }
@@ -1270,6 +1307,10 @@ window.SshWorkspace = (() => {
 
   function applyAiState(shell, aiState) {
     if (!aiState) return;
+    const ai = shell.ai;
+    if (!aiState.approvals?.length && !aiState.rules?.length && !ai.rules.length &&
+        (!aiState.mode || aiState.mode === ai.mode) && (!aiState.model || aiState.model === ai.model) &&
+        !!aiState.busy === ai.busy) return;
     shell.ai.mode = aiState.mode || shell.ai.mode;
     shell.ai.rules = aiState.rules || [];
     shell.ai.model = aiState.model || shell.ai.model;
@@ -1281,6 +1322,11 @@ window.SshWorkspace = (() => {
   function renderAi(conn) {
     const root = $("[data-sshw-ai]", conn.el);
     if (!root) return;
+    // 折叠时只维护对话数据，第一次展开再渲染 Markdown 和工具卡片。
+    if (conn.el.classList.contains("ai-collapsed")) {
+      root.replaceChildren();
+      return;
+    }
     const shell = activeShell(conn);
     if (!shell) {
       root.innerHTML = `<div class="sshw-ai-head"><span class="sshw-ai-title">${ICONS.sparkle}AI 助手</span></div><div class="sshw-note">打开终端后即可使用 AI 助手</div>`;
@@ -1736,6 +1782,7 @@ window.SshWorkspace = (() => {
   function toggleAi(conn, force) {
     const open = force === undefined ? conn.el.classList.contains("ai-collapsed") : !!force;
     conn.el.classList.toggle("ai-collapsed", !open);
+    if (open && !$("[data-sshw-ai]", conn.el)?.firstChild) renderAi(conn);
     $(".sshw-head [data-sshw-toggle-ai]", conn.el)?.classList.toggle("active", open);
     writeStore(STORE.aiOpen, open ? "1" : "0");
     scheduleFit(false, { immediate: true });
@@ -1744,6 +1791,7 @@ window.SshWorkspace = (() => {
 
   function toggleFiles(conn) {
     const open = !conn.el.classList.toggle("files-collapsed");
+    if (open && conn.shells.size) openSftp(conn);
     writeStore(STORE.filesOpen, open ? "1" : "0");
     const nextButton = open ? "collapse" : "expand";
     $(`[data-sshw-toggle-files="${nextButton}"]`, conn.el).focus({ preventScroll: true });
@@ -1763,6 +1811,8 @@ window.SshWorkspace = (() => {
 
   function applyMonitorPayload(conn, payload) {
     if (!conn || !conn.monitor || !payload) return;
+    // 首次采样同时通过订阅和启动请求返回，同一份快照只绘制一次。
+    if (payload.sample?.ts && conn.monitor.sample?.ts === payload.sample.ts && !conn.monitor.error && !payload.error) return;
     if (payload.sample) conn.monitor.sample = payload.sample;
     if (Array.isArray(payload.history)) conn.monitor.history = payload.history;
     conn.monitor.error = payload.error || "";
@@ -1786,10 +1836,8 @@ window.SshWorkspace = (() => {
         const seq = (conn.monitor.syncSeq = (conn.monitor.syncSeq || 0) + 1);
         api.sshMonitorStart(conn.id, { intervalMs: conn.monitor.intervalMs }).then((result) => {
           const stillWanted = conns.get(conn.id) === conn && conn.monitor.syncSeq === seq && conn.monitor.active && visible && conn.id === activeConnId && conn.monitor.open && conn.shells.size > 0 && !conn.error;
-          if (!stillWanted) {
-            if (result && result.ok) api.sshMonitorStop?.(conn.id).catch(() => {});
-            return;
-          }
+          // 切走时已经 stop；旧请求返回后再次 stop 会误停刚刚重新打开的监控。
+          if (!stillWanted) return;
           if (!result || !result.ok) {
             applyMonitorPayload(conn, { error: (result && result.error) || "性能采集失败" });
             return;
@@ -1886,7 +1934,7 @@ window.SshWorkspace = (() => {
     if (target.closest("[data-sshw-retry]")) {
       const note = $("[data-sshw-stage-note]", conn.el);
       if (note) note.innerHTML = `<span class="spinner"></span>正在连接 ${esc(conn.connection.name)}…`;
-      newShell(conn, { restore: !conn.shells.size }).then((shell) => { conn.error = !shell && !conn.shells.size; renderTabs(); if (shell && !conn.sftp) openSftp(conn); syncMonitors(); });
+      newShell(conn, { restore: !conn.shells.size }).then((shell) => { conn.error = !shell && !conn.shells.size; renderTabs(); syncMonitors(); });
       return;
     }
     if (target.closest("[data-sshw-toggle-monitor]")) { toggleMonitor(conn); return; }
@@ -2173,11 +2221,26 @@ window.SshWorkspace = (() => {
       shell.cwd = payload.cwd;
     });
     api.onSshShellState((summary) => {
-      const shell = summary && shells.get(summary.id);
-      if (!shell) return;
+      if (!summary || typeof summary.id !== "string") return;
+      const shell = shells.get(summary.id);
+      if (!shell) {
+        if (creatingShellCount > 0) {
+          if (!pendingState.has(summary.id)) setTimeout(() => pendingState.delete(summary.id), 5000);
+          pendingState.set(summary.id, summary);
+        }
+        return;
+      }
+      const previousShell = shell.info.shell;
       shell.integration = !!summary.integration;
       if (summary.cwd) shell.cwd = summary.cwd;
       if (summary.info) shell.info = summary.info;
+      if (previousShell !== shell.info.shell) {
+        renderTermTabs(shell.conn);
+        if (shell.conn.activeShellId === shell.id) {
+          const label = $(".sshw-ai-for", shell.conn.el);
+          if (label) label.textContent = `· ${(shell.info.shell || "shell").replace(/^.*\//, "")} ${shell.index}`;
+        }
+      }
       if (shell.conn.activeShellId === shell.id) renderSysInfo(shell.conn);
     });
     api.onSshSftpTransfer(applyTransfer);
@@ -2189,6 +2252,7 @@ window.SshWorkspace = (() => {
       api.onSshChanged((snapshot) => {
         if (!snapshot || !Array.isArray(snapshot.connections)) return;
         ctx.state.sshConnections = snapshot.connections;
+        lastConnectionsAt = Date.now();
         for (const conn of conns.values()) {
           const updated = snapshot.connections.find((item) => item.id === conn.id);
           if (updated) conn.connection = updated;

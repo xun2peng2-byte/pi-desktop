@@ -390,6 +390,8 @@ class HopConnector {
           hostVerifier: (blob, verify) => this.verifyHost(blob, verify),
           authHandler: (methods, partial, callback) => this.authHandler(methods, partial, callback),
         });
+        // 握手、开通道和键盘输入都是小包，避免等待上一包的延迟 ACK。
+        client.setNoDelay?.(true);
       } catch (error) {
         finish(this.describeError(error));
       }

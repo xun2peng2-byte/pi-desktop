@@ -8,6 +8,23 @@ const { CodexTurn, promptInput, restoreTurn } = require("./codex-turn");
 const { CodexRequests } = require("./codex-requests");
 const { codexError } = require("./codex-server");
 
+// Thread creation takes a sandbox name, while turns and live settings take
+// the structured policy. Send both explicitly so a reused thread cannot keep
+// an earlier turn's broader access.
+function codexPermissions(mode) {
+  switch (mode) {
+    case "read-only":
+      return { approvalPolicy: "never", approvalsReviewer: "user", sandboxPolicy: { type: "readOnly", networkAccess: false } };
+    case "workspace-write":
+      return { approvalPolicy: "on-request", approvalsReviewer: "user", sandboxPolicy: {
+        type: "workspaceWrite", writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false,
+      } };
+    case "danger-full-access":
+      return { approvalPolicy: "never", approvalsReviewer: "user", sandboxPolicy: { type: "dangerFullAccess" } };
+    default: throw new Error("无效的 Codex 权限模式。");
+  }
+}
+
 function effortFor(model, requested) {
   const levels = model.levels;
   if (levels.includes(requested)) return requested;
@@ -32,7 +49,7 @@ class CodexAdapter extends EventEmitter {
   }
 
   get pending() { return this.server?.pending; }
-  get busy() { return !!(this.turn || this.starting || this.compacting || this.settling); }
+  get busy() { return !!(this.turn || this.starting || this.compacting || this.settling || this.changingPermission); }
 
   start({ cwd, initialModelId, initialThinkingLevel, resumeSessionFile }) {
     this.running = true;
@@ -57,6 +74,8 @@ class CodexAdapter extends EventEmitter {
       session.accountKey = this.kernel.accountKey();
       session.linked = status.sameAccount;
     }
+    const permission = file && this.kernel.readPermission?.(session);
+    session.permissionMode = ["read-only", "danger-full-access"].includes(permission) ? permission : "workspace-write";
     this.session = session;
     if (file && status.connected && this.kernel.accountKey() === session.accountKey) {
       // A paired client may have continued the thread while this tab was
@@ -89,7 +108,7 @@ class CodexAdapter extends EventEmitter {
         if (this.server === server) this.notify(method, params);
       });
       server.on("request", request => {
-        if (this.server === server && !this.ui.receive(request, session.threadId)) server.unsupported(request.id);
+        if (this.server === server && !this.ui.receive(request, session.threadId, session.permissionMode)) server.unsupported(request.id);
       });
       server.on("exit", info => {
         if (this.server !== server) return;
@@ -108,10 +127,11 @@ class CodexAdapter extends EventEmitter {
     }
     if (!this.attached) {
       const previous = session.threadId;
+      const { approvalPolicy, approvalsReviewer } = codexPermissions(session.permissionMode);
       const info = await this.server.request(previous ? "thread/resume" : "thread/start", {
         ...(previous ? { threadId: previous, excludeTurns: true } : {}),
         cwd: this.cwd, model: session.modelId, modelProvider: "openai",
-        approvalPolicy: "on-request", approvalsReviewer: "user", sandbox: "workspace-write",
+        approvalPolicy, approvalsReviewer, sandbox: session.permissionMode,
         developerInstructions: "你在 PI Desktop 中工作。请使用用户的语言回复，保留实际文件路径，使用 Markdown 展示结果。" +
           (process.platform === "win32" ? "网页调试优先用无头 Playwright。用户要求调试项目内 Windows 程序时，可在项目目录运行 node \"" +
             require("node:path").join(__dirname, "window-debug.js") +
@@ -212,6 +232,7 @@ class CodexAdapter extends EventEmitter {
       start.events = [];
       const { turn } = await this.server.request("turn/start", {
         threadId: this.session.threadId, input: user.input, model: this.model.id, clientUserMessageId: clientId,
+        ...codexPermissions(this.session.permissionMode),
         ...(this.model.reasoning ? { effort: level === "off" ? "none" : level } : {}),
         ...(speed !== undefined ? { serviceTier: tier || "default" } : {}),
       });
@@ -263,13 +284,37 @@ class CodexAdapter extends EventEmitter {
     this.event({ type: "compaction_end", ...(error ? { error: codexError(error) } : {}) });
   }
 
+  async setPermission({ mode, sessionId, confirmed }) {
+    const session = this.session;
+    const policy = codexPermissions(mode);
+    if (sessionId !== session.id || session.accountKey !== this.kernel.accountKey()) throw new Error("Codex 会话或账号已切换。");
+    if (this.ui.pending.size) throw new Error("请先处理当前审批。");
+    if (mode === session.permissionMode) return { permissionMode: mode };
+    if (mode === "danger-full-access" && confirmed !== true) throw new Error("请先确认开启完全访问。");
+    this.changingPermission = true;
+    const update = settings => this.server.request("thread/settings/update", { threadId: session.threadId, ...settings });
+    try {
+      if (this.attached) await update(policy);
+      try {
+        this.kernel.savePermission(session, mode);
+      } catch (error) {
+        if (this.attached) await update(codexPermissions(session.permissionMode)).catch(() => this.disconnect());
+        throw error;
+      }
+      session.permissionMode = mode;
+      return { permissionMode: mode };
+    } finally {
+      this.changingPermission = false;
+    }
+  }
+
   async command(cmd) {
     const s = this.session;
-    if (this.busy && ["set_model", "set_thinking_level", "set_fast_mode", "compact"].includes(cmd.type)) throw new Error("请等本轮完成后再操作。");
+    if (this.busy && ["set_model", "set_thinking_level", "set_fast_mode", "set_codex_permission", "compact"].includes(cmd.type)) throw new Error("请等本轮完成后再操作。");
     switch (cmd.type) {
       case "get_state":
         return { backend: "codex", sessionFile: s.file, sessionId: s.id, sessionName: s.name, model: this.model,
-          fastMode: s.fastMode ?? (this.kernel.snapshot().fastMode === true),
+          permissionMode: s.permissionMode, fastMode: s.fastMode ?? (this.kernel.snapshot().fastMode === true),
           thinkingLevel: s.thinkingLevel, isStreaming: !!this.turn, isCompacting: !!this.compacting,
           autoCompactionEnabled: true, messageCount: s.messageCount, agentVersion: this.kernel.snapshot().version };
       case "get_available_models": return { models: this.kernel.snapshot().models };
@@ -295,6 +340,7 @@ class CodexAdapter extends EventEmitter {
         s.thinkingLevel = effortFor(this.model, cmd.level);
         if (s.written) s.append({ type: "thinking_level_change", thinkingLevel: s.thinkingLevel });
         return { level: s.thinkingLevel };
+      case "set_codex_permission": return this.setPermission(cmd);
       case "set_fast_mode": {
         if (typeof cmd.enabled !== "boolean" || !this.model.fastTier || this.model.id !== cmd.modelId)
           throw new Error("当前模型不支持 Fast 或模型已切换，请刷新会话。");

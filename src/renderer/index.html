@@ -106,11 +106,33 @@
 
       <!-- pi 特色工具：在中栏整块打开（DSH 的 global panel），再点一次回到会话 -->
       <nav class="sidebar-nav" aria-label="工具" data-tip-side="right">
-        <button id="btn-sidebar-tools" class="sidebar-tools-toggle" type="button" aria-expanded="false">
-          <span>工具</span>
-          <span class="sidebar-tools-hint" aria-hidden="true">Git · 数据库 · SSH …</span>
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>
-        </button>
+        <div class="sidebar-tools-head">
+          <button id="btn-sidebar-tools" class="sidebar-tools-toggle" type="button" aria-expanded="false">
+            <span>工具</span>
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>
+            <span class="sidebar-tools-hint" aria-hidden="true"></span>
+          </button>
+          <div class="picker-anchor">
+            <button id="btn-customize-tools" class="ui-icon-btn" type="button" aria-label="自定义工具" data-tip="自定义工具" aria-haspopup="dialog" aria-controls="sidebar-tools-popover" aria-expanded="false">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6"/><circle cx="10" cy="4.5" r="1.5"/><circle cx="6" cy="11.5" r="1.5"/></svg>
+            </button>
+            <div id="sidebar-tools-popover" class="picker-popover hidden" role="dialog" aria-label="自定义工具">
+              <div class="sidebar-tools-title">
+                <strong>自定义工具</strong>
+                <button type="button" data-reset>恢复默认</button>
+              </div>
+              <div class="sidebar-tools-list"></div>
+              <template>
+                <div class="sidebar-tool-row" draggable="true">
+                  <svg class="sidebar-tool-grip" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4h.1M10 4h.1M6 8h.1M10 8h.1M6 12h.1M10 12h.1" stroke-width="2"/></svg>
+                  <label><input type="checkbox" /><span></span></label>
+                  <button class="ui-icon-btn" type="button" data-move="up"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 10l4-4 4 4"/></svg></button>
+                  <button class="ui-icon-btn" type="button" data-move="down"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg></button>
+                </div>
+              </template>
+            </div>
+          </div>
+        </div>
         <button class="sidebar-nav-item" type="button" data-nav-view="git" data-tip="Git 管理" data-kbd="Ctrl+G" aria-label="Git 管理">
           <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2"/></svg>
           <span class="sidebar-label">Git</span>
@@ -123,7 +145,7 @@
           <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="2.2" width="11.6" height="4.4" rx="1.2"/><rect x="2.2" y="9.4" width="11.6" height="4.4" rx="1.2"/><circle cx="4.8" cy="4.4" r=".7" fill="currentColor" stroke="none"/><circle cx="4.8" cy="11.6" r=".7" fill="currentColor" stroke="none"/><path d="M7.6 4.4h3.8M7.6 11.6h3.8" stroke-linecap="round"/></svg>
           <span class="sidebar-label">SSH</span>
         </button>
-        <button class="sidebar-nav-item" type="button" data-nav-view="artifacts" data-tip="Artifacts：模型生成的页面、文档与图" aria-label="Artifacts">
+        <button class="sidebar-nav-item" type="button" data-nav-view="artifacts" data-tip="Artifacts：模型生成的页面、文档与图" aria-label="Artifacts" hidden>
           <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1.2"/><rect x="9" y="2" width="5" height="5" rx="1.2"/><rect x="2" y="9" width="5" height="5" rx="1.2"/><rect x="9" y="9" width="5" height="5" rx="1.2"/></svg>
           <span class="sidebar-label">Artifacts</span>
         </button>
@@ -342,6 +364,28 @@
               </div>
               <div id="db-ref-popover" class="composer-db-popover hidden"></div>
               <div id="ssh-ref-popover" class="composer-db-popover hidden"></div>
+            </div>
+            <div id="codex-permissions" class="picker-anchor hidden">
+              <button id="permission-picker" type="button" class="picker-btn" aria-label="Codex 权限" aria-haspopup="menu" aria-controls="permission-menu" aria-expanded="false">
+                <svg class="picker-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5 13.5 4v3.5c0 3.2-2.8 5.6-5.5 7-2.7-1.4-5.5-3.8-5.5-7V4Z"/><path class="permission-check" d="m5.7 7.8 1.5 1.5 3.2-3.2"/><path class="permission-alert" d="M8 5v3.5m0 2v.1"/></svg>
+                <span class="picker-label">默认权限</span>
+                <svg class="picker-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>
+              </button>
+              <div id="permission-menu" class="ui-menu hidden" role="menu" aria-label="当前会话的 Codex 权限">
+                <div class="ui-menu-label">当前会话权限</div>
+                <button type="button" class="ui-menu-item" role="menuitemradio" data-act="read-only" aria-checked="false">
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 8q7-11 14 0Q8 19 1 8Z"/><circle cx="8" cy="8" r="2.4"/></svg>
+                  <span class="ui-menu-text"><span>只读</span><small>可查看文件，禁止写入和命令联网</small></span>
+                </button>
+                <button type="button" class="ui-menu-item" role="menuitemradio" data-act="workspace-write" aria-checked="true">
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5 13.5 4v3.5c0 3.2-2.8 5.6-5.5 7-2.7-1.4-5.5-3.8-5.5-7V4Z"/><path d="m5.7 7.8 1.5 1.5 3.2-3.2"/></svg>
+                  <span class="ui-menu-text"><span>默认权限</span><small>可修改工作区文件，额外权限需确认</small></span>
+                </button>
+                <button type="button" class="ui-menu-item" role="menuitemradio" data-act="danger-full-access" aria-checked="false">
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.6"/><path d="M5 7V4.6a3 3 0 0 1 6 0M8 10v1.5"/></svg>
+                  <span class="ui-menu-text"><span>完全访问</span><small>可联网、运行命令和修改项目外文件</small></span>
+                </button>
+              </div>
             </div>
             <button id="session-changes" class="session-changes" type="button" aria-controls="session-inspector" aria-expanded="false" hidden></button>
           </div>

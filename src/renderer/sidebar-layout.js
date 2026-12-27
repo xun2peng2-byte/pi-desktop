@@ -79,6 +79,7 @@ function setSidebarCollapsed(collapsed, save = true) {
     setSessionInspectorOpen(false);
   }
   const changed = els.sidebar.classList.contains("collapsed") !== collapsed;
+  if (collapsed && els.btnCustomizeTools?.classList.contains("open")) closeAllPopovers();
   state.sidebarCollapsed = collapsed;
   els.sidebar.classList.toggle("collapsed", collapsed);
   els.btnSidebar.classList.toggle("active", collapsed);
@@ -110,20 +111,154 @@ function setSidebarCollapsed(collapsed, save = true) {
 
 els.btnSidebar.addEventListener("click", () => setSidebarCollapsed(!state.sidebarCollapsed));
 
-/** 工具入口折叠：只留当前打开的工具，把高度让给会话列表。 */
+/** 工具组的折叠状态与入口的显隐、排序分别保存。 */
 (function initSidebarTools() {
-  const KEY = "piDesktop.sidebarToolsCollapsed";
+  const collapseKey = "piDesktop.sidebarToolsCollapsed";
+  const toolsKey = "piDesktop.sidebarTools";
   const nav = document.querySelector(".sidebar-nav");
   const toggle = document.getElementById("btn-sidebar-tools");
-  const apply = (collapsed) => {
+  const trigger = els.btnCustomizeTools;
+  const popover = els.sidebarToolsPopover;
+  const setCollapsed = (collapsed) => {
     nav.classList.toggle("tools-collapsed", collapsed);
     toggle.setAttribute("aria-expanded", String(!collapsed));
   };
-  apply(localStorage.getItem(KEY) !== "0");
-  toggle.addEventListener("click", () => {
-    const collapsed = !nav.classList.contains("tools-collapsed");
-    apply(collapsed);
-    localStorage.setItem(KEY, collapsed ? "1" : "0");
+  let collapsed = true;
+  let saved;
+  try {
+    collapsed = localStorage.getItem(collapseKey) !== "0";
+    saved = JSON.parse(localStorage.getItem(toolsKey));
+  } catch { /* 配置不可用时采用默认布局 */ }
+  setCollapsed(collapsed);
+  toggle.addEventListener("click", (event) => {
+    if (nav.classList.contains("tools-empty")) {
+      event.stopPropagation();
+      trigger.click();
+      return;
+    }
+    const next = !nav.classList.contains("tools-collapsed");
+    setCollapsed(next);
+    try { localStorage.setItem(collapseKey, next ? "1" : "0"); } catch { /* ignore */ }
+  });
+  if (!trigger || !popover) return;
+
+  const hint = toggle.querySelector(".sidebar-tools-hint");
+  const list = popover.querySelector(".sidebar-tools-list");
+  const template = popover.querySelector("template");
+  const tools = new Map();
+  for (const button of nav.querySelectorAll("[data-nav-view]")) {
+    const id = button.dataset.navView;
+    const label = button.querySelector(".sidebar-label").textContent.trim();
+    const row = template.content.firstElementChild.cloneNode(true);
+    row.dataset.tool = id;
+    row.querySelector("span").textContent = label;
+    const input = row.querySelector("input");
+    const up = row.querySelector('[data-move="up"]');
+    const down = row.querySelector('[data-move="down"]');
+    up.setAttribute("aria-label", "上移 " + label);
+    down.setAttribute("aria-label", "下移 " + label);
+    tools.set(id, { button, label, row, input, up, down, defaultVisible: !button.hidden });
+  }
+
+  // 保留原导航节点及其选中状态，DOM 顺序同时决定显示顺序与 Tab 顺序。
+  function apply(save = true) {
+    const visible = [];
+    const prefs = [];
+    let previous = nav.querySelector(".sidebar-tools-head");
+    for (const row of list.children) {
+      const id = row.dataset.tool;
+      const { button, label, input, up, down } = tools.get(id);
+      up.disabled = !row.previousElementSibling;
+      down.disabled = !row.nextElementSibling;
+      button.hidden = !input.checked;
+      if (previous.nextElementSibling !== button) previous.after(button);
+      previous = button;
+      if (input.checked) visible.push(label);
+      prefs.push({ id, visible: input.checked });
+    }
+    nav.classList.toggle("tools-empty", visible.length === 0);
+    hint.textContent = visible.length
+      ? visible.slice(0, 3).join(" · ") + (visible.length > 3 ? " …" : "")
+      : "选择要显示的工具";
+    if (save) {
+      try { localStorage.setItem(toolsKey, JSON.stringify(prefs)); }
+      catch { toast("无法保存工具布局，本次更改仅在当前窗口生效", "info"); }
+    }
+  }
+
+  function restore(prefs, save) {
+    // 忽略过期与重复的 ID，新工具沿用 HTML 中的默认显隐。
+    const remaining = new Map(tools);
+    for (const entry of Array.isArray(prefs) ? prefs : []) {
+      const tool = remaining.get(entry?.id);
+      if (!tool || typeof entry.visible !== "boolean") continue;
+      remaining.delete(entry.id);
+      tool.input.checked = entry.visible;
+      list.append(tool.row);
+    }
+    for (const tool of remaining.values()) {
+      tool.input.checked = tool.defaultVisible;
+      list.append(tool.row);
+    }
+    apply(save);
+  }
+  restore(saved, false);
+  trigger.addEventListener("click", () => {
+    togglePopover(popover, trigger);
+    if (trigger.classList.contains("open")) list.querySelector("input")?.focus();
+  });
+  trigger.parentElement.addEventListener("focusout", (event) => {
+    if (trigger.classList.contains("open") && event.relatedTarget && !trigger.parentElement.contains(event.relatedTarget)) {
+      closeAllPopovers();
+    }
+  });
+  popover.querySelector("[data-reset]").addEventListener("click", () => restore(null, true));
+  list.addEventListener("change", () => apply());
+  list.addEventListener("click", (event) => {
+    const move = event.target.closest("[data-move]");
+    if (!move || move.disabled) return;
+    const row = move.closest("[data-tool]");
+    if (move.dataset.move === "up") row.previousElementSibling.before(row);
+    else row.nextElementSibling.after(row);
+    apply();
+    (move.disabled ? row.querySelector("input") : move).focus();
+  });
+
+  let dragging = null;
+  function clearDropMark() {
+    list.querySelector(".drop-before, .drop-after")?.classList.remove("drop-before", "drop-after");
+  }
+  list.addEventListener("dragstart", (event) => {
+    dragging = event.target.closest("[data-tool]");
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("application/x-pi-sidebar-tool", dragging.dataset.tool);
+    dragging.classList.add("dragging");
+  });
+  list.addEventListener("dragover", (event) => {
+    if (!dragging) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    clearDropMark();
+    const row = event.target.closest("[data-tool]");
+    if (!row || row === dragging) return;
+    const rect = row.getBoundingClientRect();
+    row.classList.add(event.clientY < rect.top + rect.height / 2 ? "drop-before" : "drop-after");
+  });
+  list.addEventListener("dragleave", (event) => {
+    if (!list.contains(event.relatedTarget)) clearDropMark();
+  });
+  list.addEventListener("drop", (event) => {
+    if (!dragging) return;
+    event.preventDefault();
+    const row = list.querySelector(".drop-before, .drop-after");
+    if (!row) return;
+    list.insertBefore(dragging, row.classList.contains("drop-before") ? row : row.nextElementSibling);
+    apply();
+  });
+  list.addEventListener("dragend", () => {
+    clearDropMark();
+    dragging?.classList.remove("dragging");
+    dragging = null;
   });
 })();
 

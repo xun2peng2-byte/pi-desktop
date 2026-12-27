@@ -623,7 +623,6 @@ function applyReasoningExpanded(el, rec) {
   const header = el.querySelector(".reasoning-header");
   const body = el.querySelector(".reasoning-body");
   header.setAttribute("aria-expanded", expanded ? "true" : "false");
-  PiTooltip.setText(header, expanded ? "收起思考过程" : "展开思考过程");
   el.classList.toggle("expanded", expanded);
   body.hidden = !expanded;
   body.textContent = expanded ? rec.text || "" : "";
@@ -643,7 +642,7 @@ function createReasoningRow(rec) {
   const el = document.createElement("div");
   el.className = "reasoning-row";
   el.innerHTML =
-    '<button type="button" class="reasoning-header tool-item-header" aria-expanded="false" data-tip="展开思考过程">' +
+    '<button type="button" class="reasoning-header tool-item-header" aria-expanded="false">' +
       '<span class="tool-leading" aria-hidden="true">' +
         `<span class="tool-leading-icon">${toolIconSvg("think")}</span>` +
         `<span class="tool-leading-chevron">${TOOL_DISCLOSURE_ICON}</span>` +

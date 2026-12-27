@@ -244,7 +244,7 @@
 .gp-commit-btns .btn { flex: 1; justify-content: center; padding: 7px 10px; border-radius: var(--r-sm); }
 
 /* --- 右侧标签页 --- */
-.gp-right { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.gp-right { container-type: inline-size; flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .gp-tabs {
   display: flex;
   gap: 4px;
@@ -286,10 +286,15 @@
   background: var(--bg);
   z-index: 5;
 }
-/* 全局 .pv-select 默认铺满宽度，会把旁边的搜索框挤到 0 宽 */
-.pv-select.gp-hist-select { width: auto; flex: 0 0 auto; }
+/* 按钮给搜索框留出空间，菜单按最长分支名展开，限于历史列表宽度。 */
+.pv-select.gp-hist-select {
+  width: auto;
+  flex: none;
+  min-width: 112px;
+  max-width: min(45%, 280px);
+}
 .gp-hist-select .pv-select-trigger {
-  max-width: 190px;
+  padding: 0 8px 0 11px;
   background: var(--tint);
   border: 1px solid var(--border);
   border-radius: var(--r-sm);
@@ -297,6 +302,36 @@
   height: 32px;
   font-size: var(--fs-sm);
 }
+.gp-hist-select .pv-select-trigger[aria-expanded="true"] {
+  border-color: var(--accent-border);
+  box-shadow: var(--ring);
+}
+.gp-hist-select .pv-select-menu {
+  width: max-content;
+  min-width: min(220px, 100cqw);
+  max-width: min(380px, 100cqw);
+  max-height: min(328px, 50vh);
+}
+.gp-hist-select .pv-select-group {
+  margin-top: 3px;
+  padding: 5px 10px 3px;
+  border-top: 1px solid var(--border);
+  color: var(--text-dim);
+  font-weight: 550;
+}
+.gp-hist-select .pv-select-option {
+  min-height: 30px;
+  padding: 5px 10px;
+  gap: 8px;
+  font-size: var(--fs-md);
+  line-height: 1.45;
+}
+.gp-hist-select .pv-select-option > span:first-child {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.gp-hist-select .pv-select-option.active { background: var(--accent-soft); }
+.gp-hist-select .pv-select-check { flex: none; color: var(--accent); }
 .gp-hist-search { position: relative; flex: 1; min-width: 0; }
 .gp-hist-search svg {
   position: absolute;
@@ -310,6 +345,7 @@
 }
 .gp-hist-search input {
   width: 100%;
+  height: 32px;
   background: var(--tint);
   border: 1px solid var(--border);
   border-radius: var(--r-sm);
@@ -321,7 +357,12 @@
 }
 .gp-hist-search input:focus { border-color: var(--accent-border); box-shadow: var(--ring); }
 .gp-hist-search input::placeholder { color: var(--text-faint); }
-.gp-hist-list { min-width: 0; flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.gp-hist-list { container-type: inline-size; min-width: 0; flex: 1; display: flex; flex-direction: column; min-height: 0; }
+@container (width < 300px) {
+  .gp-hist-bar { flex-direction: column; }
+  .pv-select.gp-hist-select { min-width: 0; max-width: 100%; }
+  .gp-hist-search { flex: none; }
+}
 .gp-hist-rows { flex: 1; overflow-y: auto; min-height: 0; padding-right: 2px; }
 .gp-commit-row {
   display: flex;
@@ -657,7 +698,6 @@
 
 /* --- 提交详情分栏 --- */
 .gp-tab-content.split { display: flex; gap: 14px; overflow: hidden; }
-.gp-tab-content.split .gp-hist-list { flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
 .gp-hist-detail {
   width: 0;
   overflow: hidden;
@@ -671,6 +711,17 @@
   overflow-y: auto;
   border-left: 1px solid var(--border);
   padding-left: 14px;
+}
+/* 分栏后历史列表不足 200px 时，详情移到下方，保留筛选入口。 */
+@container (width < 580px) {
+  .gp-tab-content.split { flex-direction: column; }
+  .gp-tab-content.split .gp-hist-detail {
+    width: 100%;
+    height: 45%;
+    border-left: 0;
+    border-top: 1px solid var(--border);
+    padding: 12px 0 0;
+  }
 }
 .gp-cd-head { display: flex; align-items: flex-start; gap: 8px; }
 .gp-cd-subject { flex: 1; min-width: 0; font-size: var(--fs-lg); font-weight: 650; line-height: 1.45; letter-spacing: 0; word-break: break-word; }

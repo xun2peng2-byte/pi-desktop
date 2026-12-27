@@ -20,6 +20,7 @@ const S_IFLNK = 0o120000;
 const MAX_DEPTH = 64;
 const MAX_LIST_ENTRIES = 5000;
 const SYMLINK_STAT_LIMIT = 200;
+const SYMLINK_STAT_CONCURRENCY = 8;
 
 function promisify(sftp, method, ...args) {
   return new Promise((resolve, reject) => {
@@ -302,38 +303,43 @@ async function realpath(sftp, target) {
   catch (error) { throw wrapError("解析路径", target || ".", error); }
 }
 
-async function listDirectory(sftp, directory) {
-  const resolved = await realpath(sftp, directory);
+async function listDirectory(sftp, directory, initialHome) {
+  const resolved = initialHome && directory === initialHome ? initialHome : await realpath(sftp, directory);
   let raw;
   try { raw = await promisify(sftp, "readdir", resolved); }
   catch (error) { throw wrapError("读取目录", resolved, error); }
   const entries = [];
-  let symlinkStats = 0;
+  const links = [];
   for (const item of raw) {
     if (item.filename === "." || item.filename === "..") continue;
     const attrs = item.attrs || {};
-    let type = entryType(attrs.mode);
-    let target = null;
-    if (type === "symlink" && symlinkStats < SYMLINK_STAT_LIMIT) {
-      symlinkStats += 1;
-      const stat = await remoteStat(sftp, posix.join(resolved, item.filename));
-      if (stat) target = entryType(stat.mode);
-    }
-    entries.push({
+    const entry = {
       name: item.filename,
       path: posix.join(resolved, item.filename),
-      type,
-      linkTarget: target,
+      type: entryType(attrs.mode),
+      linkTarget: null,
       size: Number(attrs.size) || 0,
       mtime: Number(attrs.mtime) ? Number(attrs.mtime) * 1000 : null,
       permissions: permissionString(attrs.mode),
       hidden: item.filename.startsWith("."),
-    });
+    };
+    entries.push(entry);
+    if (entry.type === "symlink" && links.length < SYMLINK_STAT_LIMIT) links.push(entry);
     if (entries.length >= MAX_LIST_ENTRIES) break;
   }
+  // 多个链接共享同一 SFTP 通道，限制并发，避免每个链接都串行等待一次网络往返。
+  const pending = links.values();
+  async function resolveLinks() {
+    for (const entry of pending) {
+      const stat = await remoteStat(sftp, entry.path);
+      if (stat) entry.linkTarget = entryType(stat.mode);
+    }
+  }
+  if (links.length) await Promise.all(Array.from({ length: Math.min(links.length, SYMLINK_STAT_CONCURRENCY) }, resolveLinks));
+  const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
   const isDir = (entry) => entry.type === "directory" || entry.linkTarget === "directory";
   entries.sort((left, right) => (isDir(left) === isDir(right)
-    ? left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: "base" })
+    ? collator.compare(left.name, right.name)
     : isDir(left) ? -1 : 1));
   return { path: resolved, entries, truncated: raw.length - 2 > entries.length && entries.length >= MAX_LIST_ENTRIES };
 }
