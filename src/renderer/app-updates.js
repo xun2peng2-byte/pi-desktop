@@ -8,6 +8,56 @@ let gitStatus = null; // { isRepo, behind, ahead, commits, branch, upstream, err
 let updateRunning = false;
 let updateDone = null; // 成功后的步骤日志
 let updateFailed = null; // { error, detail, steps }
+let updateProgress = null;
+
+function updateByteLabel(bytes) {
+  if (bytes < 1024) return bytes + " B";
+  if (bytes < 1048576) return (bytes / 1024).toFixed(1) + " KB";
+  return (bytes / 1048576).toFixed(2) + " MB";
+}
+
+function paintUpdateProgress() {
+  const m = els.updateModal;
+  const bar = m.querySelector("#upd-progress");
+  if (!bar || !updateProgress) return;
+  const { phase, done, total, speed } = updateProgress;
+  const title = {
+    download: gitStatus?.packageType === "app-delta" ? "正在下载增量包" : "正在下载更新包",
+    "download-base": "正在补下载基准包",
+    verify: "正在校验更新包",
+    extract: "正在解压更新包",
+    cache: "正在检查本地基准包",
+    "verify-base": "正在校验基准包",
+    "extract-base": "正在解压基准包",
+    assemble: "正在校验并复用本地文件",
+    runtime: "正在检查应用运行环境",
+    prepare: "正在准备重启",
+  }[phase] || "正在准备更新";
+  m.querySelector("#upd-phase").textContent = title;
+  bar.setAttribute("aria-label", title);
+  const percent = m.querySelector("#upd-percent");
+  const detail = m.querySelector("#upd-amount");
+  const rate = m.querySelector("#upd-rate");
+  rate.textContent = speed ? updateByteLabel(speed) + "/s" : "";
+  if (total > 0) {
+    bar.max = total;
+    bar.value = done;
+    percent.textContent = Math.floor(done * 100 / total) + "%";
+    detail.textContent = phase === "assemble"
+      ? done.toLocaleString() + " / " + total.toLocaleString() + " 个文件"
+      : updateByteLabel(done) + " / " + updateByteLabel(total);
+  } else {
+    bar.removeAttribute("value");
+    percent.textContent = "";
+    detail.textContent = "准备就绪后将自动重启";
+  }
+}
+
+api.onUpdateProgress((progress) => {
+  if (!updateRunning) return;
+  updateProgress = progress;
+  paintUpdateProgress();
+});
 
 function renderUpdateChip() {
   const behind = gitStatus && gitStatus.behind > 0 ? gitStatus.behind : 0;
@@ -88,8 +138,9 @@ function renderUpdateDialog() {
   // ---- 更新完成：等待重启 ----
   if (updateDone) {
     m.innerHTML =
-      `<h3>更新完成</h3>` +
-      `<div class="modal-message">代码已更新到最新，应用即将重启。</div>` +
+      (updateDone.http
+        ? `<h3>更新已准备好</h3><div class="modal-message">应用即将退出，完成文件替换后自动重新打开。</div>`
+        : `<h3>更新完成</h3><div class="modal-message">代码已更新到最新，应用即将重启。</div>`) +
       `<div class="upd-steps">${updateDone.steps.map((t) => `<div>✓ ${escapeHtml(t)}</div>`).join("")}</div>` +
       (updateDone.stashed && updateDone.stashRestored === false
         ? `<div class="upd-warn">注意：本地改动恢复时发生冲突，已保留在 stash 中。重启后在终端执行 <span class="mono">git stash pop</span> 手动恢复。</div>`
@@ -99,10 +150,18 @@ function renderUpdateDialog() {
 
   // ---- 更新中 ----
   if (updateRunning) {
-    const busyText = gitStatus && gitStatus.mode === "http" ? "正在下载并安装更新包…" : "拉取最新代码中…";
+    if (s?.mode === "http") {
+      m.innerHTML = `<div class="upd-progress-heading"><h3>正在更新 PI Desktop</h3>` +
+        `<span class="upd-badge">v${escapeHtml(s.latestVersion)}</span></div>` +
+        `<div class="upd-progress-row"><span id="upd-phase" role="status"></span><strong id="upd-percent"></strong></div>` +
+        `<progress id="upd-progress"></progress>` +
+        `<div class="upd-progress-row upd-progress-detail"><span id="upd-amount"></span><span id="upd-rate"></span></div>`;
+      paintUpdateProgress();
+      return;
+    }
     m.innerHTML =
       `<h3>正在更新</h3>` +
-      `<div class="pv-loading"><span class="spinner"></span><span>${busyText}</span></div>`;
+      `<div class="pv-loading"><span class="spinner"></span><span>拉取最新代码中…</span></div>`;
     return;
   }
 
@@ -218,9 +277,11 @@ async function performUpdate() {
   }
   updateRunning = true;
   updateFailed = null;
+  updateProgress = { phase: "download", done: 0, total: gitStatus?.size || 0 };
   renderUpdateDialog();
-  const res = await api.gitUpdate();
+  const res = await api.gitUpdate().catch((error) => ({ ok: false, error: errorText(error) }));
   updateRunning = false;
+  updateProgress = null;
   if (!res || !res.ok) {
     updateFailed = {
       error: (res && res.error) || "更新失败",
@@ -232,7 +293,8 @@ async function performUpdate() {
   }
   updateDone = res;
   renderUpdateDialog();
-  requestAppRelaunch(900);
+  // “更新并重启”已获确认。辅助程序正在等主进程退出，避免二次弹窗取消后卡住。
+  requestAppRelaunch(900, { skipConfirm: true });
 }
 
 // ---------------------------------------------------------------------------

@@ -14,6 +14,7 @@ class UpdateController {
     this.status = { isRepo: false, behind: 0, ahead: 0, commits: [] };
     this.updateAnnounced = false;
     this.checkPromise = null;
+    this.applyPromise = null;
     this.httpRestartPending = false;
     this.relaunchScheduled = false;
   }
@@ -71,9 +72,20 @@ class UpdateController {
   }
 
   async apply() {
+    if (this.applyPromise) return this.applyPromise;
+    this.applyPromise = this.runUpdate();
+    try {
+      return await this.applyPromise;
+    } finally {
+      if (!this.httpRestartPending) this.applyPromise = null;
+    }
+  }
+
+  async runUpdate() {
     try {
       const result = await this.updater.applyUpdate(this.app.getAppPath(), this.status, {
         currentVersion: this.app.getVersion(),
+        onProgress: (progress) => this.sendToRenderer("git:updateProgress", progress),
       });
       if (result && result.ok && result.http) this.httpRestartPending = true;
       return result;

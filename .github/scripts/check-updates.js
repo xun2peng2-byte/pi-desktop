@@ -12,6 +12,7 @@ const { nextVersion } = require("./windows-release");
 const { githubCandidate, GITHUB_LATEST, GITHUB_PUBLIC_KEY } = require("../../src/main/github-updates");
 const { signManifest, verifyManifest, UPDATE_PUBLIC_KEY } = require("../../src/main/update-signature");
 const { applyUpdate } = require("../../src/main/updater");
+const { UpdateController } = require("../../src/main/update-controller");
 
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
 const manifest = signManifest({
@@ -122,13 +123,56 @@ test("cumulative patch rebuilds the target, ignores deleted files and fetches th
     buildPatch(next, base, patch);
     assert.equal(fs.existsSync(path.join(patch, "keep2")), false);
     let downloads = 0;
-    await assembleDelta(patch, installed, async () => { downloads++; return base; });
+    const counts = [];
+    await assembleDelta(patch, installed, async () => { downloads++; return base; },
+      (done, total) => counts.push([done, total]));
+    assert.deepEqual(counts, [[0, 2], [1, 2], [2, 2]]);
     assert.equal(downloads, repair ? 1 : 0);
     assert.equal(fs.existsSync(path.join(patch, INDEX)), false);
     assert.equal(fs.existsSync(path.join(patch, "remove")), false);
     for (const f of ["sub/keep", "keep2", "change", "add"]) {
       assert.deepEqual(fs.readFileSync(path.join(patch, f)), fs.readFileSync(path.join(next, f)));
     }
+  }
+});
+
+test("download IPC reports actual bytes and stops on hash failure, including on retry", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-download-test-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  let downloads = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    downloads++;
+    return new Response(new ReadableStream({
+      async start(controller) {
+        await new Promise(resolve => setTimeout(resolve, 130));
+        controller.enqueue(new Uint8Array(23));
+        controller.enqueue(new Uint8Array(77));
+        controller.close();
+      },
+    }));
+  });
+  const messages = [];
+  const controller = new UpdateController({
+    app: { getAppPath: () => root, getVersion: () => "1.0.0" },
+    updater: { applyUpdate: (app, status, opts) => applyUpdate(app, status, {
+      ...opts, stagingRoot: fs.mkdtempSync(path.join(root, "stage-")),
+    }) },
+    sendToRenderer(channel, event) {
+      assert.equal(channel, "git:updateProgress");
+      messages.push([event.phase, event.done, event.total]);
+    },
+  });
+  controller.status = { mode: "http", manifestVerified: true, url: "https://example.invalid/app.zip",
+    latestVersion: "1.1.0", size: 100, sha256: "b".repeat(64) };
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    messages.length = 0;
+    const [a, b] = await Promise.all([controller.apply(), controller.apply()]);
+    assert.equal(downloads, attempt);
+    assert.deepEqual(a, b);
+    assert.match(a.error, /SHA-256/);
+    assert.deepEqual(messages, [
+      ["download", 0, 100], ["download", 23, 100], ["download", 100, 100], ["verify", 0, 0],
+    ]);
   }
 });
 

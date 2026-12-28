@@ -3,7 +3,7 @@
 //    git fetch + 比较 HEAD 与 upstream，一键 fetch + merge（工作区脏时先自动 stash，
 //    成功后尽量 pop 恢复），完成后由 main.js 调 app.relaunch() 重启。
 //  - http 模式（打包后，resources/app 不是 git 仓库）：下载并校验平台更新包；
-//    Windows 由辅助 bat 增量覆盖应用文件，macOS 由辅助 shell 原子替换
+//    Windows 由独立更新进程覆盖应用文件，macOS 由辅助 shell 原子替换
 //    经过代码签名校验的完整 .app，随后重新启动。
 "use strict";
 
@@ -317,8 +317,22 @@ async function fetchJson(url) {
   return (await httpGet(url)).json();
 }
 
-async function downloadFile(status, dest) {
+function progressReporter(onProgress) {
+  let lastPhase;
+  let lastTime = 0;
+  return (phase, done = 0, total = 0, speed = 0) => {
+    if (!onProgress) return;
+    const now = Date.now();
+    if (phase === lastPhase && done !== total && now - lastTime < 100) return;
+    lastPhase = phase;
+    lastTime = now;
+    onProgress({ phase, done, total, speed });
+  };
+}
+
+async function downloadFile(status, dest, report, phase = "download") {
   const expectedSize = status.size;
+  report(phase, 0, expectedSize);
   const response = status.manifestUrl === GITHUB_LATEST
     ? await downloadGithubAsset(status.url)
     : await httpGet(status.url, 15 * 60 * 1000);
@@ -327,10 +341,14 @@ async function downloadFile(status, dest) {
     throw new Error("更新包 Content-Length 与清单不一致");
   }
   let received = 0;
+  const start = Date.now();
   const limit = new Transform({
     transform(chunk, _encoding, callback) {
       received += chunk.length;
-      callback(received > expectedSize ? new Error("更新包超过清单声明大小") : null, chunk);
+      if (received > expectedSize) return callback(new Error("更新包超过清单声明大小"));
+      const elapsed = Date.now() - start;
+      report(phase, received, expectedSize, elapsed >= 300 ? Math.round(received * 1000 / elapsed) : 0);
+      callback(null, chunk);
     },
   });
   try {
@@ -486,21 +504,24 @@ async function verifyDownloadedPackage(zipPath, status) {
   }
 }
 
-async function extractDeltaBase(status, stagingRoot, steps) {
+async function extractDeltaBase(status, stagingRoot, steps, report) {
   const base = { ...status.deltaBase, manifestVerified: status.manifestVerified, manifestUrl: GITHUB_LATEST };
   const zip = path.join(stagingRoot, "base.zip");
   const cache = path.join(os.homedir(), ".pi-desktop", "update-cache", base.sha256 + ".zip");
+  report("cache");
   try {
     await fs.promises.copyFile(cache, zip, fs.constants.COPYFILE_EXCL);
     await verifyDownloadedPackage(zip, base);
     steps.push("已验证本机缓存的基准包");
   } catch {
     await fs.promises.rm(zip, { force: true });
-    await downloadFile(base, zip);
+    await downloadFile(base, zip, report, "download-base");
+    report("verify-base");
     await verifyDownloadedPackage(zip, base);
     steps.push("本地文件不匹配，已下载并验证基准包");
   }
   const root = path.join(stagingRoot, "base");
+  report("extract-base");
   await fs.promises.mkdir(root);
   await extractWindowsZip(zip, root);
   return root;
@@ -523,71 +544,44 @@ function extractZipPs(zipPath, destDir) {
   });
 }
 
-/** 辅助脚本：等主进程退出 → robocopy 覆盖 app 目录 → 重新启动 exe。
- *  参数直接焈进脚本（自包含），避免 cmd /c 嵌套引号经 libuv 转义后的解析问题。
- *  /MIR 镜像替换；/XF 排除大二进制（不复制也不删除，保留安装包自带的旧文件）。
- *  注意：
- *  - 等待主进程退出用 PowerShell 轮询——detached（无控制台）的 cmd 里 cmd 管道会挂起，
- *    tasklist | findstr 的管道写法不可用（已实测复现）。
- *  - 替换前再次 taskkill 目标 PID：Electron 应用退出后 GUI 子进程可能滞留并锁文件。 */
-function writeHelperScript(scriptPath, { src, dst, exe, pid, nodeRelative = null }) {
-  const batchValue = (value) => {
-    if (/["\r\n]/.test(String(value))) throw new Error("更新路径包含无效字符");
-    return String(value).replace(/%/g, "%%");
-  };
-  if (!/^\d+$/.test(String(pid))) throw new Error("更新进程号无效");
-  const excludes = UPDATE_EXCLUDES.map((p) => `"${p}"`).join(" ");
-  const backup = path.join(path.dirname(scriptPath), "backup-app");
-  const excludeDirs = [src, dst, backup].flatMap((root) => UPDATE_EXCLUDE_DIRS.map((name) => `"${batchValue(path.join(root, name))}"`)).join(" ");
-  const log = path.join(path.dirname(scriptPath), "apply-update.log");
-  const copyArgs = `/MIR /XF ${excludes} /XD ${excludeDirs} /NFL /NDL /NJH /NJS /NP /R:2 /W:1`;
-  const bat = [
-    "@echo off",
-    "chcp 65001 >nul",
-    "setlocal DisableDelayedExpansion",
-    `set "SRC=${batchValue(src)}"`,
-    `set "DST=${batchValue(dst)}"`,
-    `set "EXE=${batchValue(exe)}"`,
-    `set "BACKUP=${batchValue(backup)}"`,
-    `set "LOG=${batchValue(log)}"`,
-    `set "TARGETPID=${pid}"`,
-    'powershell -NoProfile -Command "while (Get-Process -Id %TARGETPID% -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 500 }" <nul',
-    "taskkill /F /PID %TARGETPID% >nul 2>&1",
-    `robocopy "%DST%" "%BACKUP%" ${copyArgs} >>"%LOG%" 2>&1`,
-    "if errorlevel 8 exit /b 1",
-    `robocopy "%SRC%" "%DST%" ${copyArgs} >>"%LOG%" 2>&1`,
-    "if errorlevel 8 goto rollback",
-    ...(nodeRelative ? [
-      `"%DST%\\${batchValue(nodeRelative)}" "%DST%\\tools\\pi-runtime-worker.js" verify-bundle >>"%LOG%" 2>&1`,
-      "if errorlevel 1 goto rollback",
-    ] : []),
-    'start "" /b "%EXE%"',
-    "exit /b 0",
-    ":rollback",
-    `robocopy "%BACKUP%" "%DST%" ${copyArgs} >>"%LOG%" 2>&1`,
-    "if errorlevel 8 exit /b 2",
-    'start "" /b "%EXE%"',
-    "exit /b 1",
-    "",
-  ].join("\r\n");
-  fs.writeFileSync(scriptPath, bat);
-}
-
-/** 启动器 PID（供辅助脚本等待/清理）：打包后是 exe 自身；开发模式是 electron 父进程 */
+// 让 Electron 以 Node 模式等待主窗口退出。辅助进程确认就绪后才允许重启。
 function launcherPid() {
   return process.defaultApp && process.ppid ? process.ppid : process.pid;
 }
 
-function spawnHelper(scriptPath, { sync = false } = {}) {
-  const args = ["/d", "/v:off", "/s", "/c", '""%PI_UPDATE_HELPER_SCRIPT%""'];
-  const options = { windowsHide: true, windowsVerbatimArguments: true,
-    env: { ...process.env, PI_UPDATE_HELPER_SCRIPT: scriptPath } };
-  if (sync) {
-    return spawnSync("cmd.exe", args, { ...options, timeout: 300000, encoding: "utf8" });
-  }
-  const child = spawn("cmd.exe", args, { ...options, detached: true, stdio: "ignore" });
-  child.unref();
-  return child;
+async function spawnHelper(config, { sync = false } = {}) {
+  const root = path.dirname(config.src);
+  const script = path.join(root, "apply-update.cjs");
+  fs.copyFileSync(path.join(__dirname, "windows-update-helper.js"), script, fs.constants.COPYFILE_EXCL);
+  const args = [script, JSON.stringify({ ...config, excludes: UPDATE_EXCLUDES, excludeDirs: UPDATE_EXCLUDE_DIRS })];
+  const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
+  delete env.NODE_OPTIONS;
+  const options = { windowsHide: true, cwd: root, env };
+  if (sync) return spawnSync(process.execPath, args, { ...options, timeout: 300000, encoding: "utf8" });
+
+  const child = spawn(process.execPath, args, { ...options, detached: true, stdio: ["ignore", "pipe", "ignore"] });
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      child.kill();
+      finish(new Error("更新辅助程序启动超时"));
+    }, 15000);
+    const earlyExit = () => finish(new Error("更新辅助程序未就绪，请检查更新日志"));
+    function finish(error) {
+      clearTimeout(timer);
+      child.removeListener("exit", earlyExit);
+      child.stdout.destroy();
+      child.unref();
+      if (error) reject(error);
+      else resolve();
+    }
+    child.once("error", finish);
+    child.once("exit", earlyExit);
+    let response = "";
+    child.stdout.on("data", (chunk) => {
+      response += chunk.toString();
+      if (response.includes("ready\n")) finish();
+    });
+  });
 }
 
 function shellQuote(value) {
@@ -718,20 +712,22 @@ function verifyWindowsRuntime(appPath, expectedVersion) {
 
 async function applyHttpUpdate(appPath, status, opts = {}) {
   const steps = [];
+  const report = progressReporter(opts.onProgress);
   if (!status || !status.url) {
     return { ok: false, error: "缺少更新包下载地址", detail: null, steps, stashed: false };
   }
   if (!status.manifestVerified || compareVersions(status.latestVersion, opts.currentVersion || readPkgVersion(appPath)) <= 0) {
     return { ok: false, error: "没有经过验证的更高版本", detail: null, steps, stashed: false };
   }
-  const stagingRoot = opts.stagingRoot || path.join(os.tmpdir(), `pi-desktop-update-${Date.now()}`);
+  const stagingRoot = opts.stagingRoot || fs.mkdtempSync(path.join(os.tmpdir(), "pi-desktop-update-"));
   const extractDir = path.join(stagingRoot, "app");
-  fs.rmSync(stagingRoot, { recursive: true, force: true });
+  if (fs.existsSync(stagingRoot) && fs.readdirSync(stagingRoot).length) throw new Error("更新暂存目录非空");
   fs.mkdirSync(extractDir, { recursive: true });
 
   const zipPath = path.join(stagingRoot, "update.zip");
   try {
-    await downloadFile(status, zipPath);
+    await downloadFile(status, zipPath, report);
+    report("verify");
     await verifyDownloadedPackage(zipPath, status);
   } catch (err) {
     return { ok: false, error: `下载更新包失败：${err.message}`, detail: status.url, steps, stashed: false };
@@ -740,16 +736,25 @@ async function applyHttpUpdate(appPath, status, opts = {}) {
 
   const platform = opts.platform || process.platform;
   try {
+    report("extract");
     if (platform === "darwin") await extractMacZip(zipPath, extractDir);
     else await extractWindowsZip(zipPath, extractDir);
     if (status.packageType === "app-delta") {
       if (status.manifestUrl !== GITHUB_LATEST || !status.deltaBase || platform !== "win32") throw new Error("增量更新缺少受信任的基准包");
-      const result = await assembleDelta(extractDir, appPath, () => extractDeltaBase(status, stagingRoot, steps));
+      let loadingBase = false;
+      const result = await assembleDelta(extractDir, appPath, async () => {
+        loadingBase = true;
+        try { return await extractDeltaBase(status, stagingRoot, steps, report); }
+        finally { loadingBase = false; }
+      }, (done, total) => {
+        if (!loadingBase) report("assemble", done, total);
+      });
       steps.push("已校验并复用 " + result.reused + " 个未变更文件");
     }
   } catch (err) {
     return { ok: false, error: `解压更新包失败：${err.message}`, detail: null, steps, stashed: false };
   }
+  report("runtime");
   if (platform === "darwin") {
     return applyMacHttpUpdate(appPath, status, opts, { extractDir, stagingRoot, steps });
   }
@@ -774,12 +779,11 @@ async function applyHttpUpdate(appPath, status, opts = {}) {
   }
   steps.push("更新包已解压并校验");
 
-  const scriptPath = path.join(stagingRoot, "apply-update.bat");
+  report("prepare");
   const exePath = opts.exePath || process.execPath;
-  const pid = String(opts.pid || launcherPid());
-  writeHelperScript(scriptPath, { src: extractDir, dst: appPath, exe: exePath, pid,
-    nodeRelative: bundleNode ? path.relative(extractDir, bundleNode) : null });
-  const r = spawnHelper(scriptPath, { sync: !!opts.syncHelper });
+  const pid = Number(opts.pid || launcherPid());
+  const r = await spawnHelper({ src: extractDir, dst: appPath, exe: exePath, pid,
+    nodeRelative: bundleNode ? path.relative(extractDir, bundleNode) : null }, { sync: !!opts.syncHelper });
   if (opts.syncHelper) {
     const okCopy = r && r.status === 0 && verifyApplied(appPath, status.latestVersion);
     if (!okCopy) {
@@ -809,5 +813,5 @@ function verifyApplied(appPath, expectedVersion) {
 module.exports = {
   checkForUpdates, pullAndUpdate, applyUpdate, compareVersions, validateMacPublisher,
   UPDATE_EXCLUDES, UPDATE_EXCLUDE_DIRS,
-  verifyWindowsRuntime, writeHelperScript, spawnHelper,
+  verifyWindowsRuntime, spawnHelper,
 };

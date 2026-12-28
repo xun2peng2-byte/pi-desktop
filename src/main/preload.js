@@ -504,6 +504,11 @@ contextBridge.exposeInMainWorld("piDesktop", {
   gitCheckUpdates: () => ipcRenderer.invoke("git:checkUpdates"),
   gitGetStatus: () => ipcRenderer.invoke("git:getStatus"),
   gitUpdate: () => ipcRenderer.invoke("git:update"),
+  onUpdateProgress: (callback) => {
+    const listener = (_event, progress) => callback(progress);
+    ipcRenderer.on("git:updateProgress", listener);
+    return () => ipcRenderer.removeListener("git:updateProgress", listener);
+  },
   onGitStatus: (callback) => {
     const listener = (_event, msg) => callback(msg);
     ipcRenderer.on("git:updateStatus", listener);
