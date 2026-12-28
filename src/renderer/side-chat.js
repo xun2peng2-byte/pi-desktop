@@ -13,6 +13,7 @@ window.SideChat = (() => {
   const button = (name) => panel.querySelector(`[data-side="${name}"]`);
   const groups = new Map();
   const pending = new Map();
+  const tabElements = new WeakMap();
   let group = null;
   let shown = null;
   let width = 0;
@@ -98,23 +99,35 @@ window.SideChat = (() => {
   }
 
   function renderTabs() {
-    tabs.replaceChildren();
+    let cursor = tabs.firstElementChild;
     for (const tab of group.tabs) {
-      const item = document.createElement("div");
-      item.className = "side-tab";
-      item.innerHTML = `<button type="button" class="side-tab-title">${icon}<span></span></button>` +
-        `<button type="button" class="side-icon" aria-label="关闭此侧边聊天" data-tip="关闭并清除此侧边聊天">${closeIcon}</button>`;
+      let item = tabElements.get(tab);
+      if (!item) {
+        item = document.createElement("div");
+        item.className = "side-tab";
+        item.innerHTML = `<button type="button" class="side-tab-title">${icon}<span></span></button>` +
+          `<button type="button" class="side-icon" aria-label="关闭此侧边聊天" data-tip="关闭并清除此侧边聊天">${closeIcon}</button>`;
+        item.firstElementChild.onclick = () => {
+          group.active = tab;
+          display();
+          input.focus();
+        };
+        item.lastElementChild.onclick = () => closeTab(tab);
+        tabElements.set(tab, item);
+      }
       const title = item.firstElementChild;
-      title.querySelector("span").textContent = tab.turns[0]?.question || "侧边聊天";
+      const label = title.querySelector("span");
+      const text = tab.turns[0]?.question || "侧边聊天";
+      if (label.textContent !== text) label.textContent = text;
       title.setAttribute("aria-pressed", String(tab === group.active));
       item.classList.toggle("busy", !!tab.request);
-      title.onclick = () => {
-        group.active = tab;
-        display();
-        input.focus();
-      };
-      item.lastElementChild.onclick = () => closeTab(tab);
-      tabs.appendChild(item);
+      if (cursor === item) cursor = cursor.nextElementSibling;
+      else tabs.insertBefore(item, cursor);
+    }
+    while (cursor) {
+      const next = cursor.nextElementSibling;
+      cursor.remove();
+      cursor = next;
     }
     tabs.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
@@ -195,7 +208,8 @@ window.SideChat = (() => {
     const streaming = !!turn.busy;
     const text = streaming ? PiThinkingFilter.stripThinking(turn.answer) : turn.answer;
     const status = article.querySelector(".side-status");
-    status.textContent = turn.error || (streaming && !text ? "正在思考…" : "");
+    const message = turn.error || (streaming && !text ? "正在思考…" : "");
+    if (status.textContent !== message) status.textContent = message;
     status.classList.toggle("error", !!turn.error && !turn.stopped);
     article.classList.toggle("is-streaming", streaming);
     const decorate = (node) => {
@@ -326,11 +340,12 @@ window.SideChat = (() => {
     event.preventDefault();
     handle.setPointerCapture(event.pointerId);
     const right = panel.getBoundingClientRect().right;
-    handle.onpointermove = (move) => {
+    const resize = frameResizeHandler((move) => {
       width = right - move.clientX;
       layout();
-    };
-    handle.onlostpointercapture = () => { handle.onpointermove = null; };
+    });
+    handle.onpointermove = resize;
+    handle.onlostpointercapture = () => { resize.flush(); handle.onpointermove = null; };
   });
   handle.ondblclick = () => { width = 0; layout(); };
   PiResizer.bind(handle, {

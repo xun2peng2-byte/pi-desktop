@@ -580,7 +580,7 @@ els.chat.addEventListener("scroll", () => {
   const currentTop = els.chat.scrollTop;
   const resizing = stickToBottom && chatViewportWidth &&
     (chatViewportWidth !== els.chat.clientWidth || chatViewportHeight !== els.chat.clientHeight);
-  if (returningToLatest || resizing) {
+  if (returningToLatest || resizing || bottomMotionFrame || readingRestore) {
     lastChatScrollTop = currentTop;
     return;
   }
@@ -598,7 +598,10 @@ els.chat.addEventListener("scroll", () => {
 });
 // 用户一有主动滚动的动作就交还控制权，别把人硬拽回底部。
 for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) {
-  els.chat.addEventListener(type, cancelBottomSettle, { passive: true });
+  els.chat.addEventListener(type, () => {
+    cancelReadingRestore();
+    cancelBottomSettle();
+  }, { passive: true });
 }
 els.chat.addEventListener("wheel", (event) => {
   if (event.deltaY < 0) releaseBottomStick();
@@ -611,6 +614,7 @@ els.chat.addEventListener("load", (event) => {
 }, true);
 
 els.chatScrollBottom.addEventListener("click", () => {
+  cancelReadingRestore();
   cancelBottomSettle();
   stickToBottom = true;
   updateChatScrollButton();
@@ -629,6 +633,8 @@ els.chat.addEventListener("scrollend", () => {
 });
 
 function cancelBottomSettle() {
+  cancelBottomMotion();
+  instantBottom = false;
   if (returningToLatest) {
     returningToLatest = false;
     els.chat.scrollTo({ top: els.chat.scrollTop, behavior: "instant" });
@@ -670,12 +676,52 @@ function preserveChatScroll(anchor, update) {
  * 用户一动手就由 cancelBottomSettle / releaseBottomStick 交还控制权。
  */
 const CHAT_BOTTOM_FALLBACK_STABLE_MS = 180;
+let bottomMotionFrame = 0;
+let instantBottom = false;
+
+function cancelBottomMotion() {
+  if (bottomMotionFrame) cancelAnimationFrame(bottomMotionFrame);
+  bottomMotionFrame = 0;
+}
+
+// 只跟随新增的一小段内容。按经过的时间缓动，目标随换行、图片、工具行一起移动。
+// 累积浮点位置而非逐帧取整，避免在高刷屏上卡在最后几像素。
+function followChatGrowth() {
+  const el = els.chat;
+  let previous = performance.now();
+  let position = el.scrollTop;
+  const step = () => {
+    bottomMotionFrame = 0;
+    if (!stickToBottom || hasChatTextSelection()) return;
+    const now = performance.now();
+    const target = el.scrollHeight - el.clientHeight;
+    const dt = Math.max(1, now - previous);
+    previous = now;
+    const distance = target - position;
+    position = distance > 140 || distance <= 1 || dt > 100 || prefersReducedMotion()
+      ? target : target - distance * Math.exp(-dt / 24);
+    programmaticScrollUntil = now + 80;
+    el.scrollTop = position;
+    lastChatScrollTop = el.scrollTop;
+    if (target - position > 0) bottomMotionFrame = requestAnimationFrame(step);
+  };
+  bottomMotionFrame = requestAnimationFrame(step);
+}
 
 function snapChatToBottomIfNeeded() {
   if (!stickToBottom || hasChatTextSelection()) return false;
+  if (bottomMotionFrame) return false;
   const height = els.chat.scrollHeight;
-  if (height === bottomSettleLastHeight && chatBottomDistance() <= 1) return false;
+  const distance = height - els.chat.clientHeight - els.chat.scrollTop;
+  const instant = instantBottom;
+  instantBottom = false;
+  if (distance <= 1 && height === bottomSettleLastHeight) return false;
   bottomSettleLastHeight = height;
+  if (!instant && distance > 1 && distance <= 140 && state.isStreaming && !prefersReducedMotion()) {
+    followChatGrowth();
+    return true;
+  }
+  if (distance <= 1) return false;
   programmaticScrollUntil = performance.now() + 80;
   els.chat.scrollTop = height;
   lastChatScrollTop = els.chat.scrollTop;
@@ -686,7 +732,6 @@ function snapChatToBottomIfNeeded() {
 function settleScrollToBottom() {
   const now = performance.now();
   bottomSettleUntil = now + CHAT_BOTTOM_SETTLE_MS;
-  bottomSettleLastHeight = -1;
   bottomSettleStableSince = 0;
 
   // 有 ResizeObserver 且存在 .chat-inner 时，事件驱动跟底：首帧对齐一次，后续仅在实际撑高时回调。
@@ -721,7 +766,7 @@ function settleScrollToBottom() {
       };
       bottomSettleTimer = setTimeout(scheduleStop, CHAT_BOTTOM_SETTLE_MS);
     }
-    if (!bottomSettleRaf) {
+    if (!bottomSettleRaf && !bottomMotionFrame) {
       bottomSettleRaf = requestAnimationFrame(() => {
         bottomSettleRaf = 0;
         if (!stickToBottom || hasChatTextSelection()) return;
@@ -753,7 +798,12 @@ function settleScrollToBottom() {
 function scrollToBottom(force) {
   if (returningToLatest && !force) return;
   returningToLatest = false;
-  if (force) stickToBottom = true;
+  if (force) {
+    if (typeof cancelReadingRestore === "function") cancelReadingRestore();
+    cancelBottomMotion();
+    instantBottom = true;
+    stickToBottom = true;
+  }
   // 读 scrollHeight 会强制布局刚插入的消息。多次分片和预览在下一帧只对齐一次，
   // 被遮挡的窗口等恢复显示再定位。用户滚动可在该帧之前取消跟随。
   if (stickToBottom && !document.hidden) settleScrollToBottom();

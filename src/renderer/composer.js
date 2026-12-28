@@ -359,7 +359,8 @@ function installRichComposerInput(input) {
       button.title = "删除整段引用";
       quote.prepend(button);
     }
-    input.dataset.empty = String(!markdownValue().trim());
+    const empty = String(!markdownValue().trim());
+    if (input.dataset.empty !== empty) input.dataset.empty = empty;
   }
 
   function removeQuote(quote) {
@@ -1907,7 +1908,7 @@ function autogrow(forceMeasure = false) {
   const clamped = Math.min(measured, 220);
   if (!mayShrink && clamped <= lastComposerHeightPx) return;
   const next = clamped + "px";
-  if (next !== lastComposerHeight) {
+  if (mayShrink || next !== lastComposerHeight) {
     els.input.style.height = next;
     lastComposerHeight = next;
     lastComposerHeightPx = clamped;
@@ -2413,9 +2414,17 @@ function updateSendEnabled(cachedValue) {
   updateSendButtonTip();
 }
 
+// 编辑时立即同步发送状态、候选和草稿。把 scrollHeight 的布局读取合到绘制前一次，
+// 同一帧内的输入法修改、粘贴和程序化替换只量最终内容。
+let composerMeasureFrame = 0;
 els.input.addEventListener("input", (event) => {
   historyNav = null; // 手动编辑即退出历史游走
-  autogrow();
+  if (!composerMeasureFrame) {
+    composerMeasureFrame = requestAnimationFrame(() => {
+      composerMeasureFrame = 0;
+      autogrow();
+    });
+  }
   const value = els.input.value;
   updateSendEnabled(value);
   if (!event.isComposing) {

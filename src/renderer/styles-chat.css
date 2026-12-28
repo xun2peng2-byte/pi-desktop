@@ -40,7 +40,7 @@
 .chat-surface.is-empty .chat-scroll-region::after,
 html[data-has-background="true"] .chat-scroll-region::before,
 html[data-has-background="true"] .chat-scroll-region::after { display: none; }
-.chat { height: 100%; min-height: 0; overflow-y: auto; padding: 32px var(--conversation-gutter) 28px; }
+.chat { height: 100%; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 32px var(--conversation-gutter) 28px; }
 .chat-scroll-bottom {
   position: absolute;
   left: 50%;
@@ -79,7 +79,6 @@ html[data-has-background="true"] .chat-scroll-region::after { display: none; }
   height: 6px;
   border-radius: 50%;
   background: var(--accent);
-  animation: pulse 1.3s ease-in-out infinite;
 }
 .chat-scroll-bottom.has-live .chat-scroll-live-label { display: inline; }
 .chat-scroll-bottom:hover { color: var(--text); border-color: var(--accent-border); background: var(--bg-elevated); transform: translateX(-50%) translateY(-1.5px); box-shadow: var(--shadow-lg), inset 0 0.5px 0 var(--sheen); }
@@ -288,13 +287,16 @@ html[data-has-background="true"] .chat-scroll-region::after { display: none; }
   gap: 20px;
 }
 .chat-inner > * {
-  animation: rise 0.3s var(--ease) both;
   content-visibility: auto;
   contain-intrinsic-size: auto 120px;
 }
+.chat-inner > :is(.msg-assistant, .activity-group, .turn-process, .turn-actions) {
+  animation: chat-appear var(--motion-surface) var(--ease);
+}
+@keyframes chat-appear { from { opacity: 0.68; } to { opacity: 1; } }
 .chat-inner > .chat-block-static { animation: none; }
 .chat-inner > .msg-user-line { content-visibility: visible; }
-@keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes rise { from { opacity: 0.7; transform: translateY(3px); } to { opacity: 1; transform: none; } }
 
 /* 用户输入使用安静的中性哑光卡片，与全宽答复和轻量过程行区分。 */
 .msg-user-line {
@@ -523,22 +525,19 @@ pi-chat-image .message-image-trigger:hover { transform: none; box-shadow: var(--
 @container conversation (max-width: 620px) {
   .assistant-body > .md { font-size: calc(var(--fs-xl) - 1px); }
 }
-/* 流式书写光标：在当前输出中的最后一段文本末尾呈现柔和脉动光标，结束后自然消失。 */
+/* 末尾光标不占行宽，避免恰好写满一行时单独换行、停笔后回跳。 */
 .msg-assistant.is-streaming .assistant-body > .md:not(:has(~ .md)) > p:last-child:not(:has(pi-chat-image:last-child))::after,
 .msg-assistant.is-streaming .assistant-body > .md:not(:has(~ .md)) > :is(ul, ol):last-child > li:last-child::after {
   content: "";
   display: inline-block;
-  width: 2.5px;
+  width: 2px;
   height: 1.05em;
   margin-left: 3px;
+  margin-right: -5px;
   vertical-align: -0.16em;
   border-radius: 2px;
   background: var(--accent);
-  animation: stream-caret 0.95s ease-in-out infinite;
-}
-@keyframes stream-caret {
-  0%, 100% { opacity: 0.2; }
-  45%, 55% { opacity: 0.95; }
+  opacity: 0.6;
 }
 .assistant-meta { font-size: var(--fs-xs); color: var(--text-faint); margin-top: 12px; font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .assistant-error {
@@ -960,7 +959,7 @@ pi-chat-image .message-image-trigger:hover { transform: none; box-shadow: var(--
 .activity-header:focus-visible .activity-chevron,
 .activity-group.expanded .activity-chevron { opacity: 1; }
 .activity-group.expanded .activity-chevron { transform: rotate(-90deg); }
-.activity-group:not(.closed).st-running .activity-summary { animation: command-breathe 1.65s ease-in-out infinite; }
+.activity-group:not(.closed).st-running .activity-summary { color: var(--text); }
 .activity-failure { flex: none; color: var(--red); font-size: var(--fs-xs); }
 .activity-current[hidden], .activity-todo-meta[hidden], .activity-failure[hidden] { display: none; }
 .activity-body { display: none; margin: 4px 0 4px 11px; padding-left: 6px; border-left: 1px solid var(--border); max-height: min(400px, 50vh); overflow-y: auto; }
@@ -1072,7 +1071,7 @@ pi-chat-image .message-image-trigger:hover { transform: none; box-shadow: var(--
   from { opacity: 0; transform: translateY(3px); }
   to { opacity: 1; transform: none; }
 }
-.tool-card.tool-row-enter { animation: tool-row-enter 0.22s var(--ease) backwards; animation-delay: calc(var(--row-enter-index, 0) * 26ms); }
+.tool-card.tool-row-enter { animation: tool-row-enter var(--motion-surface) var(--ease) backwards; animation-delay: calc(var(--row-enter-index, 0) * 6ms); }
 
 /* 执行中的那一行：DSH 的扫光，一条微光自左向右掠过整行（仅走 transform 合成层，避免每帧触发布局）。 */
 .tool-card.st-running > .tool-item-header { position: relative; overflow: hidden; }
@@ -1132,7 +1131,6 @@ pi-chat-image .message-image-trigger:hover { transform: none; box-shadow: var(--
 .tool-header:focus-visible { outline: none; background: var(--bg-hover); box-shadow: inset 0 0 0 1px var(--accent-border); }
 .tool-name { font-weight: 650; font-family: var(--mono); font-size: var(--fs-sm); }
 .tool-keyarg { color: var(--text-dim); font-family: var(--mono); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; min-width: 0; }
-@keyframes command-breathe { 0%, 100% { opacity: 0.48; } 50% { opacity: 0.92; } }
 @media (prefers-reduced-motion: reduce) {
   .activity-group.st-running .activity-icon,
   .activity-group.st-running .activity-summary { animation: none; opacity: 0.75; }
@@ -1183,7 +1181,7 @@ pi-chat-image .message-image-trigger:hover { transform: none; box-shadow: var(--
 .chat-surface.is-empty .chat-scroll-region { flex: none; margin-top: auto; }
 .chat-surface.is-empty::after { content: ""; flex: none; margin-top: auto; height: 10vh; }
 .chat-surface.is-empty .chat { overflow: visible; padding-block: 0 16px; }
-.chat-empty { max-width: 620px; margin: 0 auto; text-align: center; animation: rise 0.36s var(--ease) both; }
+.chat-empty { max-width: 620px; margin: 0 auto; text-align: center; animation: rise var(--motion-surface) var(--ease); }
 .chat-empty h2 {
   margin: 0;
   color: var(--text);
@@ -1329,26 +1327,6 @@ pi-chat-image .message-image-trigger:hover { transform: none; box-shadow: var(--
   border-color: var(--accent-border);
   box-shadow: 0 0 0 3px var(--accent-glow), 0 12px 32px color-mix(in srgb, var(--shadow) 28%, transparent), inset 0 0.5px 0 var(--sheen);
 }
-/* 运行态顶部细流光线：柔和反馈 AI 正在工作中，避免刺眼动画。 */
-#composer.is-streaming::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 22px;
-  right: 22px;
-  height: 1.5px;
-  border-radius: 999px;
-  background: linear-gradient(90deg, transparent 0%, var(--accent) 50%, transparent 100%);
-  background-size: 200% 100%;
-  opacity: 0.78;
-  pointer-events: none;
-  animation: composer-stream-line 2.2s ease-in-out infinite;
-}
-@keyframes composer-stream-line {
-  0% { background-position: 100% 0; opacity: 0.35; }
-  50% { background-position: 0% 0; opacity: 0.85; }
-  100% { background-position: -100% 0; opacity: 0.35; }
-}
 
 /* 运行指标 chip：输入框工具栏右侧一个读数（上下文占用优先）。数字由 run-metrics.js 生成；
    悬停或点击展开同一个明细面板；没有任何数据时隐藏。 */
@@ -1397,11 +1375,6 @@ button.cm-pill:focus-visible { outline: 2px solid var(--accent-border); outline-
   flex: none;
   background: var(--green);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--green) 24%, transparent);
-  animation: cm-live-pulse 1.6s ease-in-out infinite;
-}
-@keyframes cm-live-pulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.45; transform: scale(0.82); }
 }
 .cm-context.warn { color: var(--yellow); }
 .cm-context.danger { color: var(--red); }
@@ -1703,15 +1676,6 @@ button.cm-pill:focus-visible { outline: 2px solid var(--accent-border); outline-
   font-size: var(--fs-sm);
   font-variant-numeric: tabular-nums;
 }
-.streaming-indicator::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  width: 240px;
-  pointer-events: none;
-  background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--accent) 10%, transparent) 55%, transparent 100%);
-  animation: tool-row-sweep 2.8s ease-out infinite;
-}
 /* 常规对话只留一行轻量状态，和正文左边缘对齐。 */
 :root:is([data-transcript-view="standard"], [data-transcript-view="compact"]) .streaming-indicator {
   max-width: var(--content-w);
@@ -1723,7 +1687,6 @@ button.cm-pill:focus-visible { outline: 2px solid var(--accent-border); outline-
   color: var(--text-dim);
   font-size: var(--fs-md);
 }
-:root:is([data-transcript-view="standard"], [data-transcript-view="compact"]) .streaming-indicator::after { display: none; }
 .run-spinner { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; flex: none; color: var(--accent); }
 .run-spinner svg { width: 18px; height: 18px; fill: none; }
 .run-spinner-track { stroke: color-mix(in srgb, var(--accent) 24%, transparent); stroke-width: 2; }
@@ -2105,7 +2068,7 @@ button.cm-pill:focus-visible { outline: 2px solid var(--accent-border); outline-
 
 /* ---------------- 乐观发送、停止态、来源引用与声明式组件 ---------------- */
 
-.msg-user-line.is-optimistic { opacity: 0.88; }
+.msg-user-line.is-optimistic { opacity: 1; }
 .assistant-stopped-badge {
   display: inline-flex;
   align-items: center;

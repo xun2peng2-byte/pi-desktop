@@ -334,8 +334,8 @@ function updateSendButtonTip() {
     busyMode = enter;
     tip = `${SendMode.LABELS[enter]}（Enter）` + (other !== enter ? ` · Ctrl+Enter ${SendMode.LABELS[other]}` : "");
   }
-  if (busyMode) els.btnSend.dataset.busyMode = busyMode;
-  else delete els.btnSend.dataset.busyMode;
+  if (busyMode && els.btnSend.dataset.busyMode !== busyMode) els.btnSend.dataset.busyMode = busyMode;
+  else if (!busyMode && els.btnSend.dataset.busyMode) delete els.btnSend.dataset.busyMode;
   els.composerSendMode.hidden = !busyMode || els.btnSend.classList.contains("hidden") || els.btnSend.disabled;
   if (!els.composerSendMode.hidden) {
     for (const button of els.composerSendMode.children) {
@@ -349,11 +349,14 @@ function updateSendButtonTip() {
       : isArchived
         ? "发送新消息以恢复并继续会话…"
         : "发送消息，@ 引用 · / 命令";
-    els.input.dataset.placeholder = placeholder;
-    els.input.setAttribute("aria-placeholder", placeholder);
+    if (els.input.dataset.placeholder !== placeholder) els.input.dataset.placeholder = placeholder;
+    if (els.input.getAttribute("aria-placeholder") !== placeholder) els.input.setAttribute("aria-placeholder", placeholder);
   }
-  PiTooltip.setText(els.btnSend, tip);
-  els.btnSend.setAttribute("aria-label", PiPlatform.shortcutText(tip));
+  const label = PiPlatform.shortcutText(tip);
+  if (els.btnSend.getAttribute("aria-label") !== label) {
+    PiTooltip.setText(els.btnSend, tip);
+    els.btnSend.setAttribute("aria-label", label);
+  }
 }
 els.composerSendMode.addEventListener("click", (event) => {
   const mode = event.target.closest("[data-mode]")?.dataset.mode;
@@ -728,6 +731,7 @@ async function dispatchQueueItem(item, reveal) {
     if (optimisticUserBlock) {
       optimisticUserBlock.__optimistic = false;
       optimisticUserBlock.status = "completed";
+      rerenderUserBlock(optimisticUserBlock, { preserveContent: true });
       state.pendingUserBlocks = (state.pendingUserBlocks || []).filter((b) => b !== optimisticUserBlock);
     }
     if (sendFile === state.activeFile && !state.isStreaming) {

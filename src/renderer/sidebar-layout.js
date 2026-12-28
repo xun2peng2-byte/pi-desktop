@@ -13,6 +13,25 @@ const SIDEBAR_DRAG_THRESHOLD = 3;
 
 let sidebarTransitionCleanup = null;
 
+// 高采样鼠标在同一帧可产生多次 pointermove。松手前提交最后的位置，不留跨拖拽的过期回调。
+function frameResizeHandler(apply) {
+  let frame = 0, latest;
+  const run = () => {
+    frame = 0;
+    apply(latest);
+  };
+  const move = event => {
+    latest = event;
+    if (!frame) frame = requestAnimationFrame(run);
+  };
+  move.flush = () => {
+    if (!frame) return;
+    cancelAnimationFrame(frame);
+    run();
+  };
+  return move;
+}
+
 function notifyLayoutResizeCommit(source) {
   window.dispatchEvent(new CustomEvent("pi:layout-resize-commit", { detail: { source } }));
 }
@@ -277,7 +296,7 @@ els.sidebarResizer.addEventListener("pointerdown", (e) => {
   resizer.classList.add("dragging");
   document.body.classList.add("col-resizing");
 
-  const onMove = (ev) => {
+  const onMove = frameResizeHandler((ev) => {
     const dx = ev.clientX - startX;
     if (!moved && Math.abs(dx) < SIDEBAR_DRAG_THRESHOLD) return;
     if (wasCollapsed && !expandedDuringDrag && dx <= 0) return;
@@ -287,8 +306,9 @@ els.sidebarResizer.addEventListener("pointerdown", (e) => {
       setSidebarCollapsed(false, false);
     }
     applySidebarWidth(startW + dx, false);
-  };
+  });
   const onUp = (ev) => {
+    onMove.flush();
     resizer.removeEventListener("pointermove", onMove);
     resizer.removeEventListener("pointerup", onUp);
     resizer.removeEventListener("pointercancel", onUp);
@@ -302,7 +322,7 @@ els.sidebarResizer.addEventListener("pointerdown", (e) => {
       }
     }
     document.body.classList.remove("col-resizing");
-    // 下一帧再恢复过渡类，避免松手吸附折叠瞬间触发 300ms 动画
+    // 下一帧再恢复过渡类，避免松手吸附折叠瞬间触发宽度动画
     requestAnimationFrame(() => els.sidebar.classList.remove("no-anim"));
     if (moved) notifyLayoutResizeCommit("sidebar-resizer");
   };

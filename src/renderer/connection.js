@@ -131,6 +131,7 @@ function applyConnectData(data, { retainConversation = false, adoptDraft = false
   } else if (typeof rebindSessionFileChanges === "function") {
     rebindSessionFileChanges(state.activeFile);
   }
+  if (retainConversation && readingRestore) restoreChatPosition(readingRestore);
   adoptLiveRunStats(); // 重挂到正在运行的会话：接管最后一轮的统计块继续实时跳动
   loadPartialTurnHistory();
   applyBackgroundTasks(state.backgroundTasks);

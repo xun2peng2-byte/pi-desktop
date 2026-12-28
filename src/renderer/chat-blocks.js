@@ -343,6 +343,25 @@ function finalizeBlockEl(block, el) {
   return el;
 }
 
+function userMessageActionsHtml(block) {
+  // 本地预渲染的过渡块（识图回退 / 乐观发送中）不提供编辑/撤回：尚未落盘为历史条目
+  return block.__local || block.__optimistic
+    ? ""
+    : '<div class="user-message-actions" aria-label="消息操作">' +
+      (block.text || block.images?.length
+        ? '<button type="button" data-user-message-action="copy" data-tip="复制消息" aria-label="复制消息">' +
+          ASSISTANT_COPY_ICON +
+          '</button>'
+        : "") +
+      '<button type="button" data-user-message-action="edit" data-tip="编辑并重新发送" aria-label="编辑并重新发送">' +
+      '<svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg></button>' +
+      '<button type="button" data-user-message-action="retry" data-tip="重新生成回答（原会话移入回收站）" aria-label="重新生成回答">' +
+      '<svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 11-2.64-6.36" stroke-linecap="round"/><path d="M21 3v6h-6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>' +
+      '<button type="button" data-user-message-action="recall" data-tip="撤回消息" aria-label="撤回消息">' +
+      '<svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/></svg></button>' +
+      '</div>';
+}
+
 function buildBlockEl(block) {
   switch (block.kind) {
     case "user": {
@@ -392,22 +411,7 @@ function buildBlockEl(block) {
       const visionPending = block.visionPending
         ? `<div class="vision-pending"><span class="spinner"></span>正在识别图片${visionText}…</div>`
         : "";
-      // 本地预渲染的过渡块（识图回退 / 乐观发送中）不提供编辑/撤回：尚未落盘为历史条目
-      const actions = block.__local || block.__optimistic
-        ? ""
-        : '<div class="user-message-actions" aria-label="消息操作">' +
-          (block.text || block.images?.length
-            ? '<button type="button" data-user-message-action="copy" data-tip="复制消息" aria-label="复制消息">' +
-              ASSISTANT_COPY_ICON +
-              '</button>'
-            : "") +
-          '<button type="button" data-user-message-action="edit" data-tip="编辑并重新发送" aria-label="编辑并重新发送">' +
-          '<svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg></button>' +
-          '<button type="button" data-user-message-action="retry" data-tip="重新生成回答（原会话移入回收站）" aria-label="重新生成回答">' +
-          '<svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 11-2.64-6.36" stroke-linecap="round"/><path d="M21 3v6h-6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>' +
-          '<button type="button" data-user-message-action="recall" data-tip="撤回消息" aria-label="撤回消息">' +
-          '<svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/></svg></button>' +
-          '</div>';
+      const actions = userMessageActionsHtml(block);
       el.innerHTML = `<div class="user-text">${userCopy}${imgs}${refTray}</div>${actions}${visionPending}`;
       return finalizeBlockEl(block, el);
     }
@@ -874,7 +878,7 @@ function renderAssistantBody(bodyEl, block) {
         if (window.__piChatPerf) window.__piChatPerf.markBrowserFirstVisible();
       }
     }
-    // 流式期间正文每次节流渲染都会重建 DOM，解析结果随即作废：回复结束后只解析一次。
+    // 流式尾段还可能变为代码、链接等富文本，回复结束后只解析一次文件引用。
     if (!block.streaming && !rec.chipsResolved) {
       processFileChips(rec.el, { sourceText: fileContext });
       rec.chipsResolved = true;

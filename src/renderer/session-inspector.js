@@ -862,8 +862,9 @@ els.sessionInspectorResizer.addEventListener("pointerdown", (event) => {
   resizer.setPointerCapture(event.pointerId);
   resizer.classList.add("dragging");
   document.body.classList.add("col-resizing-inspector");
-  const move = (next) => applySessionInspectorWidth(startWidth + startX - next.clientX);
+  const move = frameResizeHandler((next) => applySessionInspectorWidth(startWidth + startX - next.clientX));
   const stop = (next) => {
+    move.flush();
     resizer.removeEventListener("pointermove", move);
     resizer.removeEventListener("pointerup", stop);
     resizer.removeEventListener("pointercancel", stop);

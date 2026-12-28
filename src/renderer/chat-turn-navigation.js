@@ -126,8 +126,12 @@ function syncTurnNavigation(options = {}) {
   if (!hasTurns && turnNavOpen) setTurnNavigatorOpen(false);
 
   mountedTurns = [];
+  const fresh = !turnEntries.size || !turns.some(block => turnEntries.has(block.id));
+  const oldEntries = fresh ? null : new Map(turnEntries);
   turnEntries.clear();
-  const rail = document.createDocumentFragment();
+  const rail = fresh ? document.createDocumentFragment() : els.chatTurnRail;
+  let cursor = rail.firstElementChild;
+  // 只增删变动的标记。历史前插或最新一轮确认时保持其它轮次的节点及悬停状态。
   turns.forEach((block, index) => {
     if (block.el?.isConnected) {
       block.el.classList.toggle("chat-turn-start", index > 0 || !complete);
@@ -135,36 +139,50 @@ function syncTurnNavigation(options = {}) {
     }
     const text = turnPromptText(block);
     const order = complete ? `第 ${index + 1} 轮` : "提问";
-    const marker = document.createElement("button");
-    marker.type = "button";
-    marker.tabIndex = -1; // 键盘走可搜索的同一份提问列表，避免逐个 Tab 穿过长记录。
-    marker.dataset.turnTarget = block.id;
-    const label = order + " · " + (text.length > 92 ? text.slice(0, 92) + "…" : text);
-    marker.setAttribute("aria-label", label);
-    PiTooltip.setText(marker, label);
-    rail.appendChild(marker);
+    const old = oldEntries?.get(block.id);
+    const marker = old?.marker || document.createElement("button");
+    if (!old) {
+      marker.type = "button";
+      marker.tabIndex = -1; // 键盘走可搜索的同一份提问列表。
+      marker.dataset.turnTarget = block.id;
+    }
+    if (!old || old.order !== order || old.text !== text) {
+      const label = order + " · " + (text.length > 92 ? text.slice(0, 92) + "…" : text);
+      marker.setAttribute("aria-label", label);
+      PiTooltip.setText(marker, label);
+    }
+    if (cursor === marker) cursor = cursor.nextElementSibling;
+    else rail.insertBefore(marker, cursor);
     turnEntries.set(block.id, { block, text, order, marker });
   });
-  els.chatTurnRail.replaceChildren(rail);
-  activeTurnBlockId = null;
+  while (cursor) {
+    const next = cursor.nextElementSibling;
+    cursor.remove();
+    cursor = next;
+  }
+  if (fresh) els.chatTurnRail.replaceChildren(rail);
+  if (fresh || !turnEntries.has(activeTurnBlockId)) activeTurnBlockId = null;
   if (turnNavOpen) renderTurnList();
   scheduleActiveTurnUpdate(options);
+}
+
+function turnAtHeight(threshold) {
+  let lo = 0, hi = mountedTurns.length - 1;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (mountedTurns[mid].el.getBoundingClientRect().top <= threshold) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
 }
 
 function updateActiveTurnFromScroll(options = {}) {
   if (!mountedTurns.length) return;
   // 贴底时，即使最后一轮很短，也应定位到最后一条提问。
   let index = mountedTurns.length - 1;
-  if (chatBottomDistance() > 1) {
+  if (!stickToBottom && chatBottomDistance() > 1) {
     const threshold = els.chat.getBoundingClientRect().top + Math.min(150, els.chat.clientHeight * 0.28);
-    let lo = 0;
-    let hi = index;
-    while (lo < hi) {
-      const mid = Math.ceil((lo + hi) / 2);
-      if (mountedTurns[mid].el.getBoundingClientRect().top <= threshold) lo = mid;
-      else hi = mid - 1;
-    }
-    index = lo;
+    index = turnAtHeight(threshold);
   }
   setActiveTurn(mountedTurns[index].id, options);
 }
@@ -183,6 +201,7 @@ function jumpToTurn(blockId) {
   const block = state.blocks[index];
   if (!block.el?.isConnected && state.renderStart > index) insertEarlierBlocks(index);
   if (!block.el?.isConnected) return false;
+  cancelReadingRestore();
   releaseBottomStick();
   const chatRect = els.chat.getBoundingClientRect();
   const blockRect = block.el.getBoundingClientRect();

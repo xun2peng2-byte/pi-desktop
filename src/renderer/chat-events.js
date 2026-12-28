@@ -288,6 +288,9 @@ function handleMessageStartEvent(event, meta = {}) {
         || matchOptimisticUserBlock(rawText, meta.clientMessageId, state.pendingVisionBlocks);
       let userBlock;
       if (optimistic && state.blocks.includes(optimistic)) {
+        const preserveContent = !optimistic.__local && optimistic.rawText === rawText && optimistic.text === text &&
+          (optimistic.images?.length || 0) === images.length &&
+          images.every((img, i) => img.data === optimistic.images[i].data && img.mimeType === optimistic.images[i].mimeType);
         optimistic.text = text;
         optimistic.rawText = rawText;
         optimistic.images = images;
@@ -298,8 +301,8 @@ function handleMessageStartEvent(event, meta = {}) {
         optimistic.status = "completed";
         optimistic.__optimistic = false;
         optimistic.__local = false;
-        rerenderUserBlock(optimistic);
-        syncTurnNavigation();
+        rerenderUserBlock(optimistic, { preserveContent });
+        if (!preserveContent) syncTurnNavigation();
         userBlock = optimistic;
       } else {
         userBlock = {

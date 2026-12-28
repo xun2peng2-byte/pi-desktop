@@ -152,6 +152,7 @@ window.ChatFind = (() => {
 
   function scrollRangeIntoView(range) {
     if (!range) return;
+    if (typeof cancelReadingRestore === "function") cancelReadingRestore();
     if (typeof cancelBottomSettle === "function") cancelBottomSettle();
     if (typeof stickToBottom !== "undefined") stickToBottom = false;
     if (typeof updateChatScrollButton === "function") updateChatScrollButton();

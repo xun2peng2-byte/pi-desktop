@@ -2,6 +2,9 @@
 
 // Chat history pagination, block mounting, and message replay.
 function clearChat() {
+  rememberChatPosition();
+  cancelReadingRestore();
+  displayedChatFile = null;
   cancelBottomSettle();
   if (window.IntelligentUI) IntelligentUI.reset();
   if (window.GenUI) GenUI.reset();
@@ -13,15 +16,11 @@ function clearChat() {
   if (window.ArtifactDock) ArtifactDock.syncSession(null);
   liveToolCalls.clear();
   pendingRenders.clear();
-  if (renderTimer) {
-    clearTimeout(renderTimer);
-    renderTimer = null;
-  }
   if (renderRaf) {
     cancelAnimationFrame(renderRaf);
     renderRaf = 0;
   }
-  renderScheduled = false;
+  nextRenderAt = 0;
   state.blocks = [];
   state.toolBlocks.clear();
   state.turnSources = [];
@@ -40,7 +39,6 @@ function clearChat() {
   if (surface) surface.classList.remove("is-empty");
   stickToBottom = true;
   updateChatScrollButton();
-  syncTurnNavigation();
 }
 
 // --- 历史懒加载（性能）：首屏只渲染最后 INITIAL_RENDER 块，向上滚动自动加载 ---
@@ -49,10 +47,88 @@ const INITIAL_RENDER = 40;
 const RENDER_STEP = 30;
 let sentinelEl = null;
 
+// 只保存提问的稳定标识和视口偏移，不缓存旧 DOM、消息或图片。
+const chatReadingPositions = new Map();
+let displayedChatFile = null;
+let readingRestore = null;
+
+function rememberChatPosition() {
+  if (!displayedChatFile || readingRestore) return;
+  // 正常贴底切换不读取旧 DOM 的几何信息。此时输入栏和状态行已变动，读高度会强制同步布局。
+  if (stickToBottom) {
+    chatReadingPositions.delete(displayedChatFile);
+    return;
+  }
+  if (!els.chat.clientHeight) return;
+  chatReadingPositions.delete(displayedChatFile);
+  if (!mountedTurns.length || chatBottomDistance() <= 1) return;
+  const top = els.chat.getBoundingClientRect().top;
+  const turn = mountedTurns[turnAtHeight(top + 20)];
+  if (!turn.el?.isConnected || (!turn.entryId && !turn.ts)) return;
+  chatReadingPositions.set(displayedChatFile, {
+    entryId: turn.entryId, ts: turn.ts, offset: turn.el.getBoundingClientRect().top - top,
+  });
+  if (chatReadingPositions.size > 64) chatReadingPositions.delete(chatReadingPositions.keys().next().value);
+}
+
+function cancelReadingRestore() {
+  if (!readingRestore) return;
+  cancelAnimationFrame(readingRestore.frame);
+  readingRestore = null;
+}
+
+function readingTurnIndex(saved) {
+  return state.blocks.findIndex(b => b.kind === "user" &&
+    (saved.entryId && b.entryId ? saved.entryId === b.entryId : saved.ts && saved.ts === b.ts));
+}
+
+// 两次布局之间 content-visibility 和迟到的历史可能会改变锚点高度。
+// 用户输入、会话切换、搜索和主动跳转都比尚未完成的恢复优先。
+async function restoreChatPosition(job) {
+  if (!job || readingRestore !== job || job.started) return;
+  let index = readingTurnIndex(job.saved);
+  if (index < 0 && state.sessionPreparing) return;
+  job.started = true;
+  // 深历史走现有分页接口。限定自动回读量，避免失效的锚点触发整本历史遍历。
+  for (let page = 0; index < 0 && state.history.hasMore && page < 8; page++) {
+    const cursor = state.history.cursor;
+    await loadEarlierHistoryPage();
+    if (readingRestore !== job) return;
+    if (cursor === state.history.cursor) break;
+    index = readingTurnIndex(job.saved);
+  }
+  if (index < 0) {
+    chatReadingPositions.delete(displayedChatFile);
+    cancelReadingRestore();
+    scrollToBottom(true);
+    return;
+  }
+  if (state.renderStart > index) insertEarlierBlocks(index);
+  const anchor = state.blocks[index].el;
+  let stable = 0, attempts = 0;
+  const align = () => {
+    if (readingRestore !== job) return;
+    if (!anchor?.isConnected || !els.chat.clientHeight) return cancelReadingRestore();
+    const diff = anchor.getBoundingClientRect().top - els.chat.getBoundingClientRect().top - job.saved.offset;
+    if (Math.abs(diff) > 1) els.chat.scrollTop += diff;
+    lastChatScrollTop = els.chat.scrollTop;
+    stable = Math.abs(diff) <= 1 ? stable + 1 : 0;
+    if (++attempts < 8 && stable < 2) {
+      job.frame = requestAnimationFrame(align);
+    } else {
+      readingRestore = null;
+      stickToBottom = chatBottomDistance() <= 1;
+      updateChatScrollButton();
+      scheduleActiveTurnUpdate();
+    }
+  };
+  job.frame = requestAnimationFrame(align);
+}
+
 const sentinelObserver = new IntersectionObserver(
   (entries) => {
     for (const en of entries) {
-      if (en.target === sentinelEl && en.isIntersecting) loadEarlierBlocks();
+      if (en.target === sentinelEl && en.isIntersecting && !readingRestore) loadEarlierBlocks();
     }
   },
   { root: els.chat, rootMargin: "400px" }
@@ -338,57 +414,46 @@ function rerenderBlock(block, { scroll = true } = {}) {
   if (scroll) scrollToBottom();
 }
 
-/** 本地预渲染的用户块（识图回退的过渡展示）重建 DOM */
-function rerenderUserBlock(block) {
+/** 回执只补操作按钮。识图或服务端修正正文时也保留外层节点和滚动锚点。 */
+function rerenderUserBlock(block, { preserveContent = false } = {}) {
   if (!block || block.kind !== "user" || !block.el) return;
+  const el = block.el;
+  el.classList.toggle("is-optimistic", !!block.__optimistic);
+  if (preserveContent) {
+    if (!el.querySelector(".user-message-actions")) el.insertAdjacentHTML("beforeend", userMessageActionsHtml(block));
+    return;
+  }
   const next = buildBlockEl(block);
-  block.el.replaceWith(next);
-  block.el = next;
+  el.replaceChildren(...next.childNodes);
   scrollToBottom();
 }
 
-// 流式块的低延迟合帧渲染：首段可读文字到达后下一帧立即上屏，高频小分片按 ~32ms 合帧以减少重绘。
+// 隐藏窗口的 rAF 自动暂停，只累积每个块的最新状态。昂贵的富文本批次才让出后续帧。
 const pendingRenders = new Set();
-let renderScheduled = false;
-let renderTimer = null;
 let renderRaf = 0;
-const STREAM_COALESCE_MS = 32;
+let nextRenderAt = 0;
 
 function flushPendingRenderBatch() {
-  renderScheduled = false;
-  renderTimer = null;
   renderRaf = 0;
+  if (!pendingRenders.size) return;
+  const start = performance.now();
+  if (start < nextRenderAt) {
+    renderRaf = requestAnimationFrame(flushPendingRenderBatch);
+    return;
+  }
   const batch = [...pendingRenders];
   pendingRenders.clear();
   for (const b of batch) rerenderBlock(b, { scroll: false });
-  if (batch.length) scrollToBottom();
+  scrollToBottom();
+  const end = performance.now();
+  const cost = end - start;
+  nextRenderAt = cost > 3 ? end + Math.min(24, cost * 1.5) : 0;
 }
 
 function scheduleRender(block, { immediate = false } = {}) {
   pendingRenders.add(block);
-  if (immediate) {
-    if (renderTimer) {
-      clearTimeout(renderTimer);
-      renderTimer = null;
-    }
-    if (!renderRaf) {
-      renderScheduled = true;
-      renderRaf = typeof requestAnimationFrame === "function"
-        ? requestAnimationFrame(flushPendingRenderBatch)
-        : setTimeout(flushPendingRenderBatch, 0);
-    }
-    return;
-  }
-  if (renderScheduled) return;
-  renderScheduled = true;
-  renderTimer = setTimeout(() => {
-    renderTimer = null;
-    if (typeof requestAnimationFrame === "function") {
-      renderRaf = requestAnimationFrame(flushPendingRenderBatch);
-    } else {
-      flushPendingRenderBatch();
-    }
-  }, STREAM_COALESCE_MS);
+  if (immediate) nextRenderAt = 0;
+  if (!renderRaf) renderRaf = requestAnimationFrame(flushPendingRenderBatch);
 }
 
 function flushScheduledRender(block) {
@@ -397,22 +462,26 @@ function flushScheduledRender(block) {
 }
 
 function rebuildChat() {
-  // 注意：不要在这里清空 state.blocks（历史数据由 buildBlocksFromMessages 填充）
-  if (window.IntelligentUI) IntelligentUI.reset();
-  if (window.GenUI) GenUI.reset();
+  // clearChat 已释放旧界面，不再次清空回放过程中登记的组件状态。
   if (window.FilePreviewDock) FilePreviewDock.syncSession(state.activeFile);
   if (window.ArtifactDock) ArtifactDock.syncSession(state.activeFile);
   state.currentAssistant = null;
+  displayedChatFile = state.activeFile;
   if (!state.blocks.length) {
     renderEmptyState();
+    syncTurnNavigation();
     scheduleSessionInspectorRender();
     return;
   }
-  els.chat.innerHTML = "";
-  const surface = els.chat && els.chat.closest ? els.chat.closest(".chat-surface") : null;
-  if (surface) surface.classList.remove("is-empty");
   // 只渲染最后一段，更早的消息滚动到顶部时按需加载
   state.renderStart = Math.max(0, state.blocks.length - INITIAL_RENDER);
+  const saved = chatReadingPositions.get(displayedChatFile);
+  if (saved) {
+    const index = readingTurnIndex(saved);
+    if (index >= 0) state.renderStart = Math.min(state.renderStart, Math.max(0, index - 4));
+    readingRestore = { saved, frame: 0, started: false };
+    stickToBottom = false;
+  }
   const inner = chatInner();
   ensureSentinel(inner);
   const frag = document.createDocumentFragment(); // 一次性挂载，避免逐个 append 触发回流
@@ -425,7 +494,8 @@ function rebuildChat() {
   inner.appendChild(frag);
   syncTurnNavigation({ revealActive: true });
   scheduleSessionInspectorRender();
-  scrollToBottom(true);
+  if (readingRestore) restoreChatPosition(readingRestore);
+  else scrollToBottom(true);
 }
 
 // --- 历史消息 → 块 ------------------------------------------------------------

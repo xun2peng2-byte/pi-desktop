@@ -240,8 +240,11 @@ html:is([data-theme="onyx"], [data-theme="ocean"], [data-theme="forest"], [data-
   --r-md: 11px;
   --r-lg: 16px;
   --r-xl: 22px;
-  --ease: cubic-bezier(0.32, 0.72, 0, 1);
-  --ease-spring: cubic-bezier(0.34, 1.4, 0.5, 1);
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --ease-spring: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --motion-feedback: 100ms;
+  --motion-surface: 140ms;
+  --motion-layout: 180ms;
   --ring: 0 0 0 3.5px var(--accent-glow);
 }
 
@@ -370,11 +373,11 @@ html[data-platform="mac"] #titlebar { display: none; }
   flex-direction: column;
   padding: 0 var(--sidebar-pad) 8px;
   font-size: var(--fs-lg);
-  transition: width 0.3s var(--ease);
+  transition: width var(--motion-layout) var(--ease);
 }
 #sidebar.no-anim { transition: none !important; }
 /* 终端视图（终端模式 / SSH 工作区 / 底部快捷终端）可见时禁用左栏宽度过渡，
-   避免 300ms 逐帧动画反复触发 xterm.js 重排与多次 ConPTY resize 导致画面变形和 TUI 内容重复。 */
+   避免逐帧动画反复触发 xterm.js 重排与多次 ConPTY resize 导致画面变形和 TUI 内容重复。 */
 body[data-view="terminal"] #sidebar,
 body[data-view="ssh"] #sidebar,
 #app:has(#terminal-panel:not(.hidden):not(.minimized)) #sidebar {
@@ -1498,7 +1501,7 @@ html[data-platform="mac"]:not([data-fullscreen="true"]) #sidebar.collapsed .side
   box-shadow: var(--shadow-lg);
   animation: pop 0.22s var(--ease-spring);
 }
-@keyframes pop { from { opacity: 0; transform: translateY(-6px) scale(0.97); } to { opacity: 1; transform: none; } }
+@keyframes pop { from { opacity: 0.55; transform: translateY(-2px) scale(0.99); } to { opacity: 1; transform: none; } }
 
 .popover-title { font-size: var(--fs-xs); color: var(--text-faint); margin: 5px 10px 7px; letter-spacing: 0; font-weight: 600; }
 
@@ -1546,6 +1549,23 @@ html[data-platform="mac"]:not([data-fullscreen="true"]) #sidebar.collapsed .side
   line-height: 1.4;
 }
 
+/* 面板的懒加载样式可能晚于首屏到达。统一在容器层淡入，不移动正文和终端光标。 */
+#app :is(#session-view, #git-panel, #db-panel, #ssh-panel,
+    #editor-panel, #usage-panel, #artifacts-panel, #subagent-panel, #workspace-empty) {
+  animation: workspace-reveal var(--motion-surface) var(--ease);
+}
+@keyframes workspace-reveal { from { opacity: 0.78; } to { opacity: 1; } }
+
+/* 导航和工具栏的悬停、按下反馈与面板切换分离，拖拽时保留即时响应。 */
+#app :is(.sidebar-toggle, .sidebar-nav-item, .sidebar-settings, .sidebar-new-chat,
+    .session-item, .project-item, .icon-btn, .ui-btn, .ui-icon-btn, .side-tab, .side-icon,
+    .gp-branch-chip, .gp-proj-chip, .db-btn, .sshw-tab, .sshw-bar-btn, .tw-tab, .ep-tab) {
+  transition: background-color var(--motion-feedback) var(--ease), color var(--motion-feedback) var(--ease),
+    border-color var(--motion-feedback) var(--ease), box-shadow var(--motion-feedback) var(--ease),
+    transform var(--motion-feedback) var(--ease);
+}
+#app :is(button, [role="button"]):active { transition-duration: 40ms; }
+
 /* ---------------- 无障碍：系统 prefers-reduced-motion 时全局降级 ----------------
    覆盖所有样式表的 transition/animation/scroll-behavior。 */
 @media (prefers-reduced-motion: reduce) {
@@ -1553,7 +1573,9 @@ html[data-platform="mac"]:not([data-fullscreen="true"]) #sidebar.collapsed .side
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
     animation-iteration-count: 1 !important;
+    transition-delay: 0ms !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }

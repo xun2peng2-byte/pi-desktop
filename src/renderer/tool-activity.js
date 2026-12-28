@@ -928,19 +928,23 @@ function refreshActivityGroup(group) {
   const expanded = flat || !!group.expanded;
   const heading = activityGroupHeading(group, metrics);
   // 整轮过程收起后批次是过程项：重绘时保留 turn-process-item，hidden 才不会被样式盖掉。
-  el.className = `activity-group st-${metrics.status}${group.closed ? " closed" : ""}${expanded ? " expanded" : ""}${flat ? " flat" : ""}${group.processOwner ? " turn-process-item" : ""}`;
+  const className = `activity-group st-${metrics.status}${group.closed ? " closed" : ""}${expanded ? " expanded" : ""}${flat ? " flat" : ""}${group.processOwner ? " turn-process-item" : ""}${el.classList.contains("chat-block-static") ? " chat-block-static" : ""}`;
+  if (el.className !== className) el.className = className;
   el.hidden = !metrics.count || (!!group.processOwner && !turnProcessExpanded(group.processOwner));
   const summary = el.querySelector(".activity-summary");
-  if (summary) summary.textContent = heading.title;
+  if (summary && summary.textContent !== heading.title) summary.textContent = heading.title;
   const leadingIcon = el.querySelector(".activity-leading-icon");
-  if (leadingIcon) leadingIcon.innerHTML = toolIconSvg(heading.icon);
+  if (leadingIcon && leadingIcon.dataset.icon !== heading.icon) {
+    leadingIcon.innerHTML = toolIconSvg(heading.icon);
+    leadingIcon.dataset.icon = heading.icon;
+  }
   // 详细模式下补充当前目标，展开后行内已有完整信息。
   const current = el.querySelector(".activity-current");
   if (current) {
     const detail = expanded ? "" : heading.detail;
     const label = current.querySelector(".activity-current-text");
     current.hidden = !detail;
-    if (label) label.textContent = detail;
+    if (label && label.textContent !== detail) label.textContent = detail;
   }
   const todo = activityTodoProgress(group);
   const todoMeta = el.querySelector(".activity-todo-meta");
@@ -970,7 +974,7 @@ function refreshActivityGroup(group) {
     const body = el.querySelector(".activity-body");
     if (body) body.scrollTop = body.scrollHeight;
   }
-  updateActivityScrollFades(group);
+  if (expanded && !flat && el.isConnected) updateActivityScrollFades(group);
 }
 
 /** 新操作落地时的入场动效：整行上浮淡入，可在批次内依次错开。 */
@@ -1094,6 +1098,7 @@ function appendToolBlock(toolBlock, timing) {
 function collapseDeferredTurnProcesses() {
   for (const block of state.blocks) {
     if (block.kind !== "turnProcess") continue;
+    if (!block.presentationLive && !block.deferredCollapse) continue;
     const collapse = block.deferredCollapse && !block.manualChoice;
     const focused = (block.items || []).some((item) => item.el?.contains(document.activeElement));
     block.presentationLive = false;

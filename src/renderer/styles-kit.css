@@ -15,7 +15,7 @@
   backdrop-filter: blur(22px) saturate(1.45);
   -webkit-backdrop-filter: blur(22px) saturate(1.45);
   box-shadow: var(--shadow-lg), inset 0 0.5px 0 var(--sheen);
-  animation: pop 0.18s var(--ease-spring);
+  animation: pop var(--motion-surface) var(--ease);
 }
 .ui-menu.hidden { display: none; }
 .ui-menu-item {

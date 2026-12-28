@@ -142,10 +142,11 @@ window.ArtifactDock = (() => {
       const right = dock.getBoundingClientRect().right;
       document.body.classList.add("col-resizing-dock");
       handle.classList.add("dragging");
-      const move = (moveEvent) => {
+      const move = frameResizeHandler((moveEvent) => {
         width = applyWidth(right - moveEvent.clientX);
-      };
+      });
       const up = () => {
+        move.flush();
         handle.removeEventListener("pointermove", move);
         handle.removeEventListener("pointerup", up);
         handle.removeEventListener("pointercancel", up);

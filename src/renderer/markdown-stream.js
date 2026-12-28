@@ -86,9 +86,20 @@
       }
       return;
     }
+    // 仍由完整解析器决定 Markdown 边界。普通段落的增量可直接追加到原文本节点，
+    // 既保留选区，也不会在链接、强调等标记闭合时把富文本误当纯文本。
+    const html = Markdown.render(open ? open.header : tail, { streaming: true });
+    const paragraph = record.tail.at(-1);
+    const node = paragraph?.firstChild;
+    if (!open && appendedStart > 0 && paragraph?.nodeName === "P" && paragraph.parentNode === el &&
+        node?.nodeType === 3 && !node.nextSibling && node.length === appendedStart &&
+        !tail.includes("[") && tail.startsWith(node.data) && html === "<p>" + Markdown.escapeHtml(tail) + "</p>") {
+      node.appendData(tail.slice(appendedStart));
+      return;
+    }
     for (let i = 0; i < record.tail.length; i++) record.tail[i].remove();
     record.openCode = null;
-    record.tail = appendHtml(el, Markdown.render(open ? open.header : tail, { streaming: true }), decorate);
+    record.tail = appendHtml(el, html, decorate);
     if (open) {
       const pre = record.tail.find((node) => node.nodeName === "PRE");
       const code = pre && pre.querySelector(":scope > code");
@@ -142,7 +153,13 @@
       renderStreaming(el, text, decorate);
     } else {
       streams.delete(el);
-      el.innerHTML = Markdown.renderCached(text);
+      const html = Markdown.renderCached(text);
+      // 单段纯文字结束时保留同一个段落和选择范围。富文本仍执行完整的终态装饰。
+      const p = el.firstChild;
+      if (!(p?.nodeName === "P" && !p.nextSibling && p.childNodes.length === 1 &&
+            p.firstChild.nodeType === 3 && p.firstChild.data === text && html === "<p>" + Markdown.escapeHtml(text) + "</p>")) {
+        el.innerHTML = html;
+      }
       decorate?.(el);
     }
     if (!images.length) return;

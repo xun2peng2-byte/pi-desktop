@@ -2456,7 +2456,6 @@ function adoptFreshHistoryPage(file, page) {
   resetTurnNavigator();
   buildBlocksFromMessages(page.messages || [], { ...state.history, isStreaming: false });
   rebuildChat();
-  scrollToBottom(true);
   loadPartialTurnHistory();
   return true;
 }
@@ -2604,7 +2603,7 @@ async function switchToSession(file, { queued = false } = {}) {
         const retainConversation = alreadyHighlighted && state.isStreaming === !!bundle.state?.isStreaming &&
           (bundleOlder || historyPageMatchesBundle(renderedHistoryPage, bundle));
         applyConnectData(bundle, { retainConversation });
-        if (state.activeFile === file) scrollToBottom(!retainConversation);
+        if (state.activeFile === file && retainConversation) scrollToBottom();
         cleanupEmptySession(prev); // 离开的空会话自动删除
         if (!alreadyHighlighted) renderSessionList();
         return true;
