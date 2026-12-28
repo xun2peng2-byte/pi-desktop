@@ -9,7 +9,7 @@
 window.ArtifactViewer = (() => {
   const ID_RE = /^[a-f0-9]{12}$/;
   const SANDBOX = "allow-scripts allow-modals allow-forms";
-  const TYPE_LABELS = { html: "HTML", markdown: "文档", document: "文档", svg: "SVG" };
+  const TYPE_LABELS = { html: "HTML", markdown: "文档", document: "文档", svg: "SVG", diagram: "图解" };
   const ICONS = {
     refresh: '<svg viewBox="0 0 16 16"><path d="M13 6a5.3 5.3 0 10.2 3.4" stroke-linecap="round"/><path d="M13 3v3h-3" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     copy: '<svg viewBox="0 0 16 16"><rect x="5.2" y="5.2" width="7.5" height="7.5" rx="1.5"/><path d="M10.8 5.2V4.1a1.5 1.5 0 00-1.5-1.5H4.1a1.5 1.5 0 00-1.5 1.5v5.2a1.5 1.5 0 001.5 1.5h1.1"/></svg>',
@@ -30,7 +30,7 @@ window.ArtifactViewer = (() => {
     markdown: '<svg viewBox="0 0 16 16"><path d="M4.2 1.8h4.6l3 3v9.4H4.2z" stroke-linejoin="round"/><path d="M8.8 1.8v3h3M6 8h4M6 10.5h4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     svg: '<svg viewBox="0 0 16 16"><circle cx="5.5" cy="10.5" r="3"/><path d="M8.5 2.5l5 8.5h-6.5" stroke-linejoin="round"/></svg>',
   };
-  const typeIcon = (type) => ICONS[type === "document" ? "markdown" : type] || ICONS.html;
+  const typeIcon = (type) => ICONS[type === "document" ? "markdown" : type === "diagram" ? "svg" : type] || ICONS.html;
 
   // 沙箱页面的链接请求统一由宿主确认：只认当前显示的 iframe 发来的 http(s) 地址。
   const viewers = new Set();
@@ -312,7 +312,7 @@ window.ArtifactViewer = (() => {
       if (this.draft) {
         const args = this.draft.args || {};
         if (args.type === "document" && Array.isArray(args.outline)) return "正在列提纲…";
-        return args.type === "html" ? "正在生成页面…" : args.type === "svg" ? "正在绘制…" : "正在撰写…";
+        return args.type === "html" ? "正在生成页面…" : ["svg", "diagram"].includes(args.type) ? "正在绘制…" : "正在撰写…";
       }
       if (!this.stream) return "";
       const args = this.stream.args || {};
@@ -337,7 +337,7 @@ window.ArtifactViewer = (() => {
       if (this.mode === "inline") {
         bar.hidden = !status && !artifact;
         const html = (status ? `<span class="av-inline-status${this.notice ? " av-status-error" : ""}" role="${this.notice ? "alert" : "status"}">${escapeHtml(status)}</span>` : "") +
-          (artifact ? '<div class="av-inline-actions" role="toolbar" aria-label="交互回答操作">' + button("copy", ICONS.copy, "复制界面源码") + button("menu", ICONS.more, "交互回答更多操作") + '</div>' : "");
+          (artifact ? '<div class="av-inline-actions" role="toolbar" aria-label="交互回答操作">' + (type === "diagram" ? button("export", ICONS.export, "导出为 draw.io") : button("copy", ICONS.copy, "复制界面源码")) + button("menu", ICONS.more, "交互回答更多操作") + '</div>' : "");
         if (html !== this.headerHtml) { this.headerHtml = html; bar.innerHTML = html; }
         return;
       }
@@ -408,6 +408,12 @@ window.ArtifactViewer = (() => {
 
     renderDraft() {
       const args = this.draft.args || {};
+      if (args.type === "diagram") {
+        const count = Array.isArray(args.nodes) ? args.nodes.length : 0;
+        const message = count ? `已收到 ${count} 个节点，正在绘制…` : "正在绘制图解…";
+        this.stage.innerHTML = `<div class="av-empty"><span class="spinner"></span><span>${message}</span></div>`;
+        return;
+      }
       if (args.type === "document") {
         const text = Array.isArray(args.outline) && args.outline.length ? draftOutlineText(args) : (args.content || `# ${args.title || ""}`);
         return this.renderBlocks(text, { editable: false, tail: !this.draft.ended && !Array.isArray(args.outline) });
@@ -620,7 +626,13 @@ window.ArtifactViewer = (() => {
         return this.renderCode(this.content || "", false);
       }
       const version = this.currentVersion();
-      if ([...this.stage.querySelectorAll(":scope > .av-frame")].some((frame) => frame.dataset.src === `${this.artifact.id}/v${version}`)) return;
+      // A previous version can still be loading when a fast edit completes.
+      // Its late "rendered" event must never replace the newly requested frame.
+      const src = `${this.artifact.id}/v${version}`;
+      for (const frame of this.stage.querySelectorAll(":scope > .av-frame-pending")) {
+        if (frame.dataset.src !== src) frame.remove();
+      }
+      if ([...this.stage.querySelectorAll(":scope > .av-frame")].some((frame) => frame.dataset.src === src)) return;
       this.blockEls = [];
       const iframe = document.createElement("iframe");
       iframe.className = "av-frame";
@@ -628,7 +640,7 @@ window.ArtifactViewer = (() => {
       iframe.setAttribute("sandbox", SANDBOX);
       iframe.setAttribute("referrerpolicy", "no-referrer");
       if (this.mode === "inline") iframe.loading = "lazy";
-      iframe.dataset.src = `${this.artifact.id}/v${version}`;
+      iframe.dataset.src = src;
       iframe.src = `pi-artifact://${this.artifact.id}/v${version}${this.mode === "inline" ? "?inline=1" : ""}`;
       this.mountFrame(iframe);
     }
@@ -917,8 +929,8 @@ window.ArtifactViewer = (() => {
         return this.render();
       }
       if (act === "reload") return this.load();
-      if (act === "export") {
-        const result = await this.api.artifactsExport(artifact.id, version);
+      if (act === "export" || act === "export-svg") {
+        const result = await this.api.artifactsExport(artifact.id, version, act === "export-svg" ? "svg" : undefined);
         if (result && result.ok && result.file) this.ctx.toast(`已导出到 ${result.file}`);
         else if (!result || (!result.ok && !result.cancelled)) throw new Error((result && result.error) || "导出失败");
         return;
@@ -948,7 +960,8 @@ window.ArtifactViewer = (() => {
           { sep: true },
         ] : []),
         { act: "reload", label: "重新加载" },
-        { act: "export", label: "导出…" },
+        { act: "export", label: artifact.type === "diagram" ? "导出为 draw.io…" : "导出…" },
+        ...(artifact.type === "diagram" ? [{ act: "export-svg", label: "导出为 SVG…" }] : []),
         { act: "reveal", label: "在文件管理器中显示" },
         { act: "open-default", label: "用默认应用打开" },
         { sep: true },

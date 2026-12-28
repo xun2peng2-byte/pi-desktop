@@ -16,6 +16,7 @@ const TOOL_LABELS = {
   todo: "任务",
   todo_batch: "任务",
   subagent: "子代理",
+  draw_diagram: "绘图",
 };
 
 // 工具行图标：逐字取自 DSH 前端的原始 SVG 定义（16×16、fill=currentColor），
@@ -140,7 +141,7 @@ function toolKeyArg(args, toolName = "") {
   // 方案正文可能很长：行内不显示；进入计划模式只显示理由
   if (toolName === "exit_plan_mode") return "";
   if (toolName === "enter_plan_mode") return argText(args.reason) || "先调研并给出方案";
-  if (toolName === "artifact") {
+  if (toolName === "artifact" || toolName === "draw_diagram") {
     if (args.action === "fill") {
       // 行里显示这一节的标题（content 以「## 标题」开头），没有时退回章节 key
       const heading = typeof args.content === "string" ? (args.content.match(/^\s*#{1,6}\s+(.+)/) || [])[1] : "";

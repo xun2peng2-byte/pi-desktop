@@ -7,6 +7,7 @@ const { CodexSession } = require("./codex-session");
 const { CodexTurn, promptInput, restoreTurn } = require("./codex-turn");
 const { CodexRequests } = require("./codex-requests");
 const { codexError } = require("./codex-server");
+const { diagramTool, diagramGuidance } = require("./extensions/diagram-spec");
 
 // Thread creation takes a sandbox name, while turns and live settings take
 // the structured policy. Send both explicitly so a reused thread cannot keep
@@ -35,10 +36,11 @@ function effortFor(model, requested) {
 // The channel participates in the same pool as Pi/ACP. Empty tabs and parked
 // spares do not create remote threads, launch MCP servers or use model quota.
 class CodexAdapter extends EventEmitter {
-  constructor({ sessionsRoot, codexKernel }) {
+  constructor({ sessionsRoot, codexKernel, artifactBridge }) {
     super();
     this.root = sessionsRoot;
     this.kernel = codexKernel;
+    this.artifactBridge = artifactBridge;
     this.running = false;
     this.event = msg => {
       // The pool reads busy synchronously while handling agent_settled.
@@ -98,6 +100,23 @@ class CodexAdapter extends EventEmitter {
     server?.stop();
   }
 
+  // Only the local diagram tool is exposed. Never forward arbitrary app-server
+  // arguments as bridge operations, paths or session identifiers.
+  diagramRequest({ id, method, params }) {
+    if (!this.artifactBridge || method !== "item/tool/call" || params?.tool !== diagramTool.name ||
+        params.namespace || params.threadId !== this.session.threadId || params.turnId !== this.turn?.id || !this.turn) return false;
+    let result;
+    try {
+      const data = this.artifactBridge.handle({ action: diagramTool.name, args: params.arguments,
+        toolCallId: params.callId, cwd: this.cwd, sessionFile: this.session.file });
+      result = { success: true, contentItems: [{ type: "inputText", text: JSON.stringify(data) }] };
+    } catch (error) {
+      result = { success: false, contentItems: [{ type: "inputText", text: error.message }] };
+    }
+    this.server.write({ id, result });
+    return true;
+  }
+
   async connect() {
     const session = this.session;
     if (session.writeError) throw new Error("本地会话保存失败，请检查存储路径。");
@@ -108,7 +127,8 @@ class CodexAdapter extends EventEmitter {
         if (this.server === server) this.notify(method, params);
       });
       server.on("request", request => {
-        if (this.server === server && !this.ui.receive(request, session.threadId, session.permissionMode)) server.unsupported(request.id);
+        if (this.server === server && !this.diagramRequest(request) &&
+            !this.ui.receive(request, session.threadId, session.permissionMode)) server.unsupported(request.id);
       });
       server.on("exit", info => {
         if (this.server !== server) return;
@@ -130,9 +150,11 @@ class CodexAdapter extends EventEmitter {
       const { approvalPolicy, approvalsReviewer } = codexPermissions(session.permissionMode);
       const info = await this.server.request(previous ? "thread/resume" : "thread/start", {
         ...(previous ? { threadId: previous, excludeTurns: true } : {}),
+        ...(!previous && this.artifactBridge ? { dynamicTools: [{ type: "function", ...diagramTool, deferLoading: false }] } : {}),
         cwd: this.cwd, model: session.modelId, modelProvider: "openai",
         approvalPolicy, approvalsReviewer, sandbox: session.permissionMode,
         developerInstructions: "你在 PI Desktop 中工作。请使用用户的语言回复，保留实际文件路径，使用 Markdown 展示结果。" +
+          (this.artifactBridge ? "若工具列表包含 draw_diagram，" + diagramGuidance : "") +
           (process.platform === "win32" ? "网页调试优先用无头 Playwright。用户要求调试项目内 Windows 程序时，可在项目目录运行 node \"" +
             require("node:path").join(__dirname, "window-debug.js") +
             "\" inspect|screenshot|invoke|select|toggle|fill PID [ref] [value]。只操作获授权的测试窗口，先 inspect 获取控件 ref，截图按项目文件路径返回，勿输入隐私数据。" : ""),

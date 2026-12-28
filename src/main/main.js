@@ -734,6 +734,7 @@ function initDeferredServices() {
     resolvePiCli,
     PiRpcClient,
     codexKernel,
+    artifactBridge,
     AntigravityAcpClient: AntigravityAcpAdapter,
     antigravityAcp,
     getAcpSessionConfig: () => (piWorkerBridge ? piWorkerBridge.acpSessionConfig() : { mcpServers: [], systemPromptAppend: "" }),

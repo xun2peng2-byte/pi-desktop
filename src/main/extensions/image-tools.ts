@@ -20,7 +20,7 @@ export default function imageToolsExtension(pi: ExtensionAPI) {
       "Returns the image to the model and the exact artifact path so code can reference it.",
     promptSnippet: "Generate an image asset and save it into the current project",
     promptGuidelines: [
-      "Use generate_image when a project needs a real image asset, icon, background, sprite, or illustration.",
+      "Use generate_image when a project needs a real image asset, icon, background, sprite, or illustration. Use draw_diagram for structured diagrams.",
       "Choose a project-relative path when the generated image should be used by source code.",
       "After generating an asset, reference the returned path in the project and verify it in the browser.",
     ],

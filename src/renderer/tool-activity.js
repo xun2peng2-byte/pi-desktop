@@ -204,7 +204,7 @@ function toolRowMeta(name, block) {
 // 常见内建工具：动作名已经说清楚了，行里不再重复原始工具名（DSH 同样只给动作名）。
 const TOOL_COMMON_NAMES = new Set([
   "read", "read_image", "edit", "write", "apply_patch", "bash", "run_code",
-  "todo", "todo_batch", "grep", "glob", "find", "ls", "web_search", "artifact",
+  "todo", "todo_batch", "grep", "glob", "find", "ls", "web_search", "artifact", "draw_diagram",
   "enter_plan_mode", "exit_plan_mode",
   "pi_worker_list_models", "pi_worker_run", "pi_worker_start",
   "pi_worker_wait", "pi_worker_status", "pi_worker_message", "pi_worker_abort",
@@ -667,7 +667,7 @@ function decorateCompletedTurnBlocks(blocks, userBlock, { historical = false, is
     if (turnBlocks[i].kind !== "interactive") continue;
     for (let j = i - 1; j >= 0; j--) {
       const previous = turnBlocks[j];
-      if (previous.kind === "activity" && (previous.items || []).every((item) => item.name === "artifact")) continue;
+      if (previous.kind === "activity" && (previous.items || []).every((item) => isArtifactTool(item.name))) continue;
       if (previous.kind === "assistant") {
         if (PiThinkingFilter.visibleMessageText(previous.message).trim()) answerBlocks.add(previous);
         continue;
@@ -1209,7 +1209,11 @@ function renderSubagentCard(el, block) {
 const ARTIFACT_CARD_ICON =
   '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.8"/><path d="M2 5.5h12" stroke-linecap="round"/>' +
   '<path d="M6.6 8.2L5 9.8l1.6 1.6M9.4 8.2L11 9.8l-1.6 1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const ARTIFACT_TYPE_LABELS = { html: "HTML", markdown: "文档", document: "文档", svg: "SVG" };
+const ARTIFACT_TYPE_LABELS = { html: "HTML", markdown: "文档", document: "文档", svg: "SVG", diagram: "图解" };
+
+function isArtifactTool(name) {
+  return name === "artifact" || name === "draw_diagram";
+}
 
 /** artifact 工具调用的展示信息：完成后以 details（主进程落盘结果）为准，运行中退回调用参数。 */
 function artifactToolInfo(block) {
@@ -1219,14 +1223,14 @@ function artifactToolInfo(block) {
     action: String(details.action || args.action || ""),
     id: String(details.id || args.id || ""),
     title: String(details.title || args.title || "Artifact"),
-    type: String(details.type || args.type || ""),
+    type: String(details.type || (block.name === "draw_diagram" ? "diagram" : args.type) || ""),
     version: Number(details.version) || null,
   };
 }
 
 /** 改动了 Artifact 的调用（读取与失败的不算）。 */
 function isArtifactChangeBlock(block) {
-  return !!block && block.kind === "tool" && block.name === "artifact" && block.status !== "error" && artifactToolInfo(block).action !== "read";
+  return !!block && block.kind === "tool" && isArtifactTool(block.name) && block.status !== "error" && artifactToolInfo(block).action !== "read";
 }
 
 /** 新建 / 重写显示成卡片；逐节填写和局部修改是同一份成品的进度，按普通工具行显示，免得刷屏。 */

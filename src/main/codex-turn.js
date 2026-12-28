@@ -54,10 +54,20 @@ function asTool(item) {
     case "webSearch":
       return { name: "web_search", args: { query: item.query || item.action?.query }, output: item.action?.url || item.query };
     case "mcpToolCall":
-    case "dynamicToolCall":
+    case "dynamicToolCall": {
+      if (item.type === "dynamicToolCall" && !item.namespace && item.tool === "draw_diagram") {
+        const output = item.contentItems?.[0]?.text || "";
+        let details;
+        if (item.status === "completed" && item.success !== false && output) {
+          try { details = JSON.parse(output)?.details; } catch { /* Old or foreign thread result. */ }
+        }
+        return { name: item.tool, args: item.arguments || {}, output, details,
+          failed: item.status === "failed" || item.success === false || (item.status === "completed" && !details) };
+      }
       return { name: [item.server || item.namespace, item.tool].filter(Boolean).join("/") || "tool",
         args: item.arguments || {}, failed: !!item.error || item.status === "failed",
         output: item.error?.message || (item.result?.content || item.contentItems || []).map(i => i.text).filter(Boolean).join("\n") };
+    }
     default: return null;
   }
 }
@@ -160,8 +170,9 @@ class CodexTurn {
     if (done) {
       this.tools.delete(id);
       const content = [{ type: "text", text: String(tool.output || "").slice(0, 100000) }];
-      this.append({ role: "toolResult", toolCallId: id, toolName: tool.name, content, isError: !!tool.failed, timestamp: this.replayTime || Date.now() });
-      this.emit({ type: "tool_execution_end", toolCallId: id, toolName: tool.name, result: { content }, isError: !!tool.failed });
+      const result = { content, ...(tool.details && { details: tool.details }) };
+      this.append({ role: "toolResult", toolCallId: id, toolName: tool.name, ...result, isError: !!tool.failed, timestamp: this.replayTime || Date.now() });
+      this.emit({ type: "tool_execution_end", toolCallId: id, toolName: tool.name, result, isError: !!tool.failed });
     }
   }
 

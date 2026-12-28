@@ -562,7 +562,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   artifactsSave: (id, baseVersion, content) => ipcRenderer.invoke("artifacts:save", { id, baseVersion, content }),
   artifactsReveal: (id, version) => ipcRenderer.invoke("artifacts:reveal", { id, version }),
   artifactsOpenDefault: (id, version) => ipcRenderer.invoke("artifacts:openDefault", { id, version }),
-  artifactsExport: (id, version) => ipcRenderer.invoke("artifacts:export", { id, version }),
+  artifactsExport: (id, version, format) => ipcRenderer.invoke("artifacts:export", { id, version, format }),
   // 智能界面（DIL）：编译 ```dil 源码；读写界面状态（重新打开时恢复，下一轮交给模型）
   genuiCompile: (source) => ipcRenderer.invoke("genui:compile", { source }),
   genuiStateList: (sessionFile) => ipcRenderer.invoke("genui:state:list", { sessionFile }),

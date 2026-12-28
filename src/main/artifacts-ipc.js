@@ -52,17 +52,21 @@ function registerArtifactIpc({ ipcMain, store, dialog, shell, fs, BrowserWindow,
     if (error) throw new Error(error);
     return {};
   });
-  handle("artifacts:export", async ({ id, version }, event) => {
-    const { artifact, file } = store.read(id, version);
-    const extension = path.extname(file);
+  handle("artifacts:export", async ({ id, version, format }, event) => {
+    const { artifact, file, content } = store.read(id, version);
+    const diagram = artifact.type === "diagram";
+    const extension = diagram ? (format === "svg" ? ".svg" : ".drawio") : path.extname(file);
     const parent = BrowserWindow.fromWebContents(event.sender) || getWindow();
     const result = await dialog.showSaveDialog(parent, {
-      title: "导出 Artifact",
+      title: diagram ? "导出图解" : "导出 Artifact",
       defaultPath: `${safeFileName(artifact.title)}${extension}`,
-      filters: [{ name: artifact.typeLabel, extensions: [extension.slice(1)] }],
+      filters: [{ name: diagram ? (format === "svg" ? "SVG" : "draw.io") : artifact.typeLabel, extensions: [extension.slice(1)] }],
     });
     if (result.canceled || !result.filePath) return { cancelled: true };
-    await fs.promises.copyFile(file, result.filePath);
+    if (diagram) {
+      const output = require("./diagram-render").exportDiagram(content, artifact.title, format);
+      await fs.promises.writeFile(result.filePath, output, "utf8");
+    } else await fs.promises.copyFile(file, result.filePath);
     return { file: result.filePath };
   });
 }

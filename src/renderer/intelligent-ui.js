@@ -4,7 +4,7 @@
 window.IntelligentUI = (() => {
   let ctx = null;
   const mounted = new Set();
-  const isInteractive = (type) => type === "html" || type === "svg";
+  const isInteractive = (type) => type === "html" || type === "svg" || type === "diagram";
   const validId = (id) => /^[a-f0-9]{12}$/.test(id || "");
 
   function init(context) {
@@ -109,7 +109,7 @@ window.IntelligentUI = (() => {
   }
 
   function complete(tool) {
-    if (!ctx || tool.name !== "artifact") return false;
+    if (!ctx || !isArtifactTool(tool.name)) return false;
     const info = artifactToolInfo(tool);
     if (info.action === "read" || !isInteractive(info.type || typeOf(info.id))) return false;
     let entry = currentEntry(ctx.state.blocks, tool.toolCallId, info.id);
@@ -130,7 +130,7 @@ window.IntelligentUI = (() => {
   /** 历史回放也生成相同的块，工具结果不必展开即可操作；同轮更新不重复挂载。 */
   function replay(blocks, tool) {
     const info = artifactToolInfo(tool);
-    if (tool.status !== "done" || info.action === "read" || !isInteractive(info.type) || !validId(info.id)) return;
+    if (!isArtifactTool(tool.name) || tool.status !== "done" || info.action === "read" || !isInteractive(info.type) || !validId(info.id)) return;
     let entry = currentEntry(blocks, tool.toolCallId, info.id);
     if (!entry) {
       entry = newEntry(tool.toolCallId);

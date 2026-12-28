@@ -16,7 +16,7 @@ function activityToolName(item) {
 function isLocalLookup(item) {
   const name = activityToolName(item);
   if (LOOKUP_TOOLS.has(name)) return true;
-  if (name === "artifact") return item.args?.action === "read";
+  if (name === "artifact" || name === "draw_diagram") return item.args?.action === "read";
   if (!SHELL_TOOLS.has(name)) return false;
   // 只识别简单查阅命令。重定向、命令组合、执行外部程序的选项等保留命令摘要。
   const command = item.args?.command ?? item.args?.cmd;

@@ -13,6 +13,7 @@ const TYPES = Object.freeze({
   html: { extension: ".html", label: "HTML" },
   markdown: { extension: ".md", label: "文档" },
   svg: { extension: ".svg", label: "SVG" },
+  diagram: { extension: ".json", label: "图解" },
 });
 const MAX_CONTENT_BYTES = 2 * 1024 * 1024;
 const MAX_TITLE_LENGTH = 120;
@@ -41,6 +42,7 @@ function assertContent(content, type) {
   const bytes = Buffer.byteLength(content, "utf8");
   if (bytes > MAX_CONTENT_BYTES) throw new Error(`Artifact 内容超过 ${MAX_CONTENT_BYTES / 1024 / 1024}MB 上限`);
   if (type === "svg" && !/<svg[\s>]/i.test(content)) throw new Error("SVG Artifact 必须包含 <svg> 根元素");
+  if (type === "diagram") require("./diagram").graphOf(JSON.parse(content));
   return bytes;
 }
 

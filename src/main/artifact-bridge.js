@@ -63,6 +63,16 @@ class ArtifactBridge {
   /** 执行一次工具请求；返回值原样回给扩展。 */
   handle(body) {
     const action = body && body.action;
+    if (action === "draw_diagram") {
+      const result = require("./diagram").runDiagram(this.store, body.args, {
+        sessionFile: this.mapAgentPath(body.sessionFile || ""),
+        cwd: this.mapAgentPath(body.cwd || ""),
+        toolCallId: body.toolCallId,
+      });
+      const { id, version, action: change } = result.details;
+      if (change !== "read") this.onChange({ id, version, action: change });
+      return { ok: true, ...result };
+    }
     if (action === "read") {
       const { artifact, version, content } = this.store.read(body.id);
       this.store.markAgentSeen(body.id);

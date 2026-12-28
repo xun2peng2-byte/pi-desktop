@@ -27,6 +27,7 @@ function createChannelManager(deps) {
     resolvePiCli,
     PiRpcClient,
     codexKernel = null,
+    artifactBridge = null,
     getKernelMode = null,
     AntigravityAcpClient = null,
     antigravityAcp = null,
@@ -412,7 +413,7 @@ function createChannelManager(deps) {
         permissionMode: antigravityAcp && typeof antigravityAcp.getPermissionMode === "function" ? antigravityAcp.getPermissionMode() : "inherit",
         getSessionConfig: getAcpSessionConfig,
       })
-      : isCodex ? new CodexAdapter({ sessionsRoot: getSessionsRoot(), codexKernel }) : new PiRpcClient();
+      : isCodex ? new CodexAdapter({ sessionsRoot: getSessionsRoot(), codexKernel, artifactBridge }) : new PiRpcClient();
     const channel = {
       client,
       remoteOnly,

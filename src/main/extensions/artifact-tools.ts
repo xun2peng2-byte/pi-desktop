@@ -13,6 +13,8 @@ type ArtifactSummary = {
 
 type BridgeResult = {
   ok: boolean;
+  details?: { type: "diagram"; action: string; id: string; title: string; version: number };
+  graph?: unknown;
   error?: string;
   action?: string;
   version?: number;
@@ -49,6 +51,25 @@ function pendingText(artifact: ArtifactSummary): string {
 }
 
 export default function artifactToolsExtension(pi: ExtensionAPI) {
+  const { diagramTool, diagramGuidance } = require("./diagram-spec.js");
+  pi.registerTool({
+    name: diagramTool.name,
+    ...require("./tool-policy.js").toolPolicy("artifact"),
+    label: "绘制图解",
+    description: diagramTool.description,
+    promptSnippet: "Draw and edit flowcharts, architecture, sequence and relationship diagrams inline in Intelligent UI",
+    promptGuidelines: [diagramGuidance],
+    parameters: diagramTool.inputSchema,
+    async execute(toolCallId, args, signal, _onUpdate, ctx) {
+      const { details, graph } = await callBridge({
+        action: diagramTool.name, args, toolCallId, cwd: ctx.cwd, sessionFile: ctx.sessionManager.getSessionFile() || "",
+      }, signal);
+      if (!details) throw new Error("没有收到图解结果");
+      const text = graph ? JSON.stringify(graph) : "已显示在会话中，可以继续用相同的 id 修改或导出 draw.io 文件。";
+      return { content: [{ type: "text", text: `「${details.title}」(id: ${details.id}, v${details.version}) ${text}` }], details };
+    },
+  });
+
   pi.registerTool({
     name: "artifact",
     ...require("./tool-policy.js").toolPolicy("artifact"),
@@ -59,8 +80,8 @@ export default function artifactToolsExtension(pi: ExtensionAPI) {
       "Markdown documents open in an editable panel beside the chat. Every change becomes a new version. Artifacts are stored by the desktop app, not in the project.",
     promptSnippet: "Free-form HTML/SVG UI (games, animation, custom drawings) inline in chat, and standalone editable documents; component-based Intelligent UI uses a ```dil block instead",
     promptGuidelines: [
-      "Use Intelligent UI proactively when interaction helps answer the question. It has two coexisting forms: calculators, comparisons, configurators, forms, dashboards and data charts are written as a ```dil block in the reply text (no tool call; see the Intelligent UI / DIL section of the system prompt). Use artifact action=create type=html only when the UI needs free-form HTML/CSS/JS that DIL components cannot express: small games, animation, canvas drawing or custom visualizations; use type=svg for a diagram. Both run directly in the conversation, not in a separate side panel. Do not just paste HTML code or describe controls the user cannot use. Plain questions still deserve plain text; do not force every answer into a UI.",
-      "Choose the response format by the user's task: normal explanations, workflow descriptions and long text answers stay in chat. Use ```dil for component-based Intelligent UI, type=html for free-form interactive pages, and type=svg for diagrams; never use type=document for an interactive answer. HTML/SVG appear automatically in the conversation without an Open button, extra user click or confirmation.",
+      "Use Intelligent UI proactively when interaction helps answer the question. It has two coexisting forms: calculators, comparisons, configurators, forms, dashboards and data charts are written as a ```dil block in the reply text (no tool call; see the Intelligent UI / DIL section of the system prompt). Use artifact action=create type=html only when the UI needs free-form HTML/CSS/JS that DIL components cannot express: small games, animation, canvas drawing or custom visualizations; use draw_diagram for structured diagrams and type=svg for free-form vector artwork. Both run directly in the conversation, not in a separate side panel. Do not just paste HTML code or describe controls the user cannot use. Plain questions still deserve plain text; do not force every answer into a UI.",
+      "Choose the response format by the user's task: normal explanations, workflow descriptions and long text answers stay in chat. Use ```dil for component-based Intelligent UI, type=html for free-form interactive pages, draw_diagram for structured diagrams, and type=svg for custom illustrations; never use type=document for an interactive answer. HTML/SVG appear automatically in the conversation without an Open button, extra user click or confirmation.",
       "Keep interactive answers compact, responsive and accessible: labelled native inputs, keyboard-operable buttons, validation and live results. Match the user's language. Put CSS and body markup before the final script so the layout can appear progressively; the preview is read-only until the full artifact is saved. Avoid fixed page heights and body min-height:100vh. Local calculations and controls need no extra model request. Never invent real-time data or imply that a button can access host files, databases or execute agent tools: the sandbox has no such access.",
       "Inline UI is part of the answer, not a website in a card: use a transparent page, zero body padding and full available width; do not add an outer border, shadow, centered max-width container, repeated app title bar or project/version badges. Individual charts, fields and purposeful panels may still have structure. Prefer the host CSS variables --pi-fg, --pi-bg, --pi-muted, --pi-line, --pi-soft and --pi-accent (with standalone fallbacks) and inherit the body font. Keep explanatory prose as ordinary chat text around the UI.",
       "Use type=document only for a standalone deliverable the user wants to edit, export or reuse outside the chat, such as a report, plan, proposal, guide or spec. Do not create a document just because an answer is long, or as a substitute for an inline explanation or Intelligent UI. Do not use artifact for changes to project files (use edit/write) or files the user asked for inside the project.",
@@ -78,7 +99,7 @@ export default function artifactToolsExtension(pi: ExtensionAPI) {
       id: Type.Optional(Type.String({ description: "Artifact id returned by create (required for fill, update, rewrite and read)" })),
       section: Type.Optional(Type.String({ description: "Section key from the outline to fill (action=fill), e.g. s1" })),
       title: Type.Optional(Type.String({ maxLength: 120, description: "Short human-readable title (required for create; optional rename on update/rewrite)" })),
-      type: Type.Optional(StringEnum(["document", "html", "svg"] as const, { description: "Required for create: html = interactive UI automatically inline in chat; svg = diagram automatically inline; document = standalone editable document in a separate panel (not an interactive answer)" })),
+      type: Type.Optional(StringEnum(["document", "html", "svg"] as const, { description: "Required for create: html = interactive UI automatically inline in chat; svg = free-form vector illustration inline; document = standalone editable document in a separate panel (not an interactive answer)" })),
       outline: Type.Optional(Type.Array(Type.Object({
         key: Type.Optional(Type.String({ description: "Short section key, defaults to s1, s2…" })),
         intent: Type.String({ description: "What this section will hold, or what you will look up for it, e.g. \"Risks: what could slip and the fallback\"" }),
@@ -161,7 +182,7 @@ export default function artifactToolsExtension(pi: ExtensionAPI) {
     return {
       message: {
         customType: "pi-desktop-artifact-edits",
-        content: `用户在上一轮之后直接编辑了这些 Artifact：${list}。修改它们之前先用 artifact action=read 查看最新内容，保留用户的改动。`,
+        content: `用户在上一轮之后直接编辑了这些 Artifact：${list}。修改它们之前先用对应工具（图解用 draw_diagram，其余用 artifact）action=read 查看最新内容，保留用户的改动。`,
         display: false,
       },
     };

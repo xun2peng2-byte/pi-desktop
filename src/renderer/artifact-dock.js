@@ -228,7 +228,7 @@ window.ArtifactDock = (() => {
     if (!dock || !part || !part.id) return;
     if (ended) {
       pendingParts.delete(part.id);
-      route(part.id, part.arguments || {}, true);
+      route(part.id, toolArgs(part.name, part.arguments), true);
       return;
     }
     pendingParts.set(part.id, part);
@@ -237,9 +237,14 @@ window.ArtifactDock = (() => {
     requestAnimationFrame(() => {
       frameQueued = false;
       for (const [toolCallId, pending] of pendingParts) {
-        route(toolCallId, pending.partialJson ? ArtifactDoc.parsePartialJson(pending.partialJson) : pending.arguments || {}, false);
+        const args = pending.partialJson ? ArtifactDoc.parsePartialJson(pending.partialJson) : pending.arguments;
+        route(toolCallId, toolArgs(pending.name, args), false);
       }
     });
+  }
+
+  function toolArgs(name, args) {
+    return name === "draw_diagram" ? { ...args, type: "diagram" } : args || {};
   }
 
   function route(toolCallId, args, ended) {
@@ -271,12 +276,12 @@ window.ArtifactDock = (() => {
 
   /** 工具开始执行时参数已完整（不支持流式参数的模型也会走到这里）。 */
   function onToolStart(block) {
-    if (!block || block.name !== "artifact") return;
-    route(block.toolCallId, block.args || {}, true);
+    if (!block || !isArtifactTool(block.name)) return;
+    route(block.toolCallId, toolArgs(block.name, block.args), true);
   }
 
   function onToolEnd(block) {
-    if (!dock || !block || block.name !== "artifact") return;
+    if (!dock || !block || !isArtifactTool(block.name)) return;
     const details = block.details && typeof block.details === "object" ? block.details : {};
     if (window.IntelligentUI && IntelligentUI.complete(block)) return;
     const failed = block.status === "error" || !ID_RE.test(details.id || "");

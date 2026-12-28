@@ -79,6 +79,7 @@ function injectHead(html, inline = false) {
 }
 
 function buildArtifactPage({ type, title, content, inline = false }, renderMarkdown) {
+  if (type === "diagram") return injectHead(require("./diagram-page").diagramPage(content, title, inline), inline);
   if (type === "html") return injectHead(content, inline);
   if (type === "svg") {
     const page = `<!doctype html><html><head><title>${escapeHtml(title)}</title><style>` +

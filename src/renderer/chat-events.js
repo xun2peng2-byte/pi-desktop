@@ -11,7 +11,7 @@ function forwardArtifactToolCall(message, assistantEvent) {
   const part = Array.isArray(message.content) ? message.content[assistantEvent.contentIndex] : null;
   if (!part || part.type !== "toolCall") return;
   if (part.name === "exit_plan_mode" && window.PlanMode) PlanMode.onToolCallPart(part);
-  if (part.name !== "artifact" || !window.ArtifactDock) return;
+  if (!isArtifactTool(part.name) || !window.ArtifactDock) return;
   ArtifactDock.onToolCallPart(part, evType === "toolcall_end");
 }
 
@@ -511,7 +511,7 @@ function handleToolExecutionStartEvent(event) {
     } else rerenderBlock(block);
   } else if (!block.group) appendToolBlock(block, { startedAt: block.startedAt });
   else rerenderBlock(block);
-  if (block.name === "artifact" && window.ArtifactDock) ArtifactDock.onToolStart(block);
+  if (isArtifactTool(block.name) && window.ArtifactDock) ArtifactDock.onToolStart(block);
   updateRunIndicator();
   scrollToBottom();
 }
@@ -569,7 +569,7 @@ function handleToolExecutionEndEvent(event, meta = {}) {
   }
   if (block.group && (block.group.endedAt == null || endedAt > block.group.endedAt)) block.group.endedAt = endedAt;
   if (isTodoTool(event.toolName) && !logicalError) applyTodoDetails(block.details);
-  if (block.name === "artifact" && window.ArtifactDock) ArtifactDock.onToolEnd(block);
+  if (isArtifactTool(block.name) && window.ArtifactDock) ArtifactDock.onToolEnd(block);
   else if (window.Worktrees && /^(edit|write|apply_patch|bash)$/.test(block.name || "")) Worktrees.refresh(600);
   if (/^(edit|write|apply_patch)$/.test(block.name || "") && typeof markSessionFileChangesDirty === "function") {
     markSessionFileChangesDirty();
