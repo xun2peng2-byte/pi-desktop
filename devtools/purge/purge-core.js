@@ -6,40 +6,69 @@
 //   strict   人设 + 仅 `Current working directory: …`——把宿主提示词整段丢掉，单变量隔离
 "use strict";
 
-// 与 vendor/pi/dist/core/system-prompt.js 的模板首句一致；pi 改文案时 replace 会退化成 append。
-const HOST_IDENTITY = "You are an expert coding assistant operating inside pi, a coding agent harness.";
+// 兼容旧版 pi 的身份首句；当前版本优先按结构（开头身份段 + <docs> 段）剥离，
+// 不再依赖固定文案是否随 pi 升级变化。
+const HOST_IDENTITY = "You are a coding assistant running inside pi, a coding agent harness.";
 const HOST_DOCS_START = "Pi documentation (read only when the user asks about pi itself";
 const HOST_DOCS_END = "(e.g., tui.md for TUI API details)";
+const HOST_SECTION_RE = /^[ \t]*<(tools|rules|docs|addendum|project_context|skills|cwd)>/m;
 
 const MODES = Object.freeze(["strict", "replace", "append"]);
 
 const join = (persona, host) => (host ? `${persona}\n\n${host}` : persona);
 
-/** 从系统提示词里切掉宿主身份句与 pi 文档段；两处都用固定文案定位，匹配不到就原样保留。 */
+/** 从系统提示词里切掉宿主身份段与 pi 文档段；优先按结构定位，兼容旧版字面量。 */
 function stripHostSections(systemPrompt) {
   let text = String(systemPrompt || "");
   let identity = false;
   let docs = false;
 
-  const identityAt = text.indexOf(HOST_IDENTITY);
-  if (identityAt !== -1) {
-    const lineEnd = text.indexOf("\n", identityAt);
-    text = text.slice(0, identityAt) + text.slice(lineEnd === -1 ? text.length : lineEnd + 1);
-    identity = true;
-  }
-
-  const docsAt = text.indexOf(HOST_DOCS_START);
-  if (docsAt !== -1) {
-    const docsEndAt = text.indexOf(HOST_DOCS_END, docsAt + HOST_DOCS_START.length);
-    if (docsEndAt !== -1) {
+  // <docs>...</docs> 是 pi 自动生成的文档段；整段删除，不依赖末尾文案。
+  const docsBlock = /\n*<docs>[\s\S]*?<\/docs>\n*/;
+  if (docsBlock.test(text)) {
+    text = text.replace(docsBlock, "\n\n");
+    docs = true;
+  } else {
+    const docsAt = text.indexOf(HOST_DOCS_START);
+    if (docsAt !== -1) {
       let start = docsAt;
-      while (start > 0 && text[start - 1] === "\n") start -= 1;
-      const lineEnd = text.indexOf("\n", docsEndAt);
-      text = text.slice(0, start) + text.slice(lineEnd === -1 ? text.length : lineEnd + 1);
-      docs = true;
+      const tagAt = text.lastIndexOf("<docs>", docsAt);
+      if (tagAt !== -1) start = tagAt;
+      let end = text.indexOf("</docs>", docsAt);
+      if (end !== -1) {
+        end += "</docs>".length;
+      } else {
+        const legacyEndAt = text.indexOf(HOST_DOCS_END, docsAt + HOST_DOCS_START.length);
+        if (legacyEndAt !== -1) {
+          end = legacyEndAt + HOST_DOCS_END.length;
+          const lineEnd = text.indexOf("\n", end);
+          if (lineEnd !== -1) end = lineEnd + 1;
+        }
+      }
+      if (end !== -1) {
+        while (start > 0 && text[start - 1] === "\n") start -= 1;
+        while (end < text.length && text[end] === "\n") end += 1;
+        text = text.slice(0, start) + text.slice(end);
+        docs = true;
+      }
     }
   }
 
+  // 结构化定位：宿主身份段位于第一个内置 section 之前，直接切掉。
+  const sectionAt = text.search(HOST_SECTION_RE);
+  if (sectionAt > 0 && text.slice(0, sectionAt).trim()) {
+    text = text.slice(sectionAt);
+    identity = true;
+  } else if (!identity) {
+    // 旧版/非结构化提示词兜底：只匹配已知身份首句。
+    const match = text.match(/^You are (?:an expert )?coding assistant[^\n]*coding agent harness\.[^\n]*(?:\n+|$)/);
+    if (match) {
+      text = text.slice(match[0].length);
+      identity = true;
+    }
+  }
+
+  text = text.replace(/\n{3,}/g, "\n\n").trim();
   return { text, identity, docs };
 }
 

@@ -13,6 +13,15 @@ const require = createRequire(import.meta.url);
 const core = require("./purge-core.js") as {
   composeSystemPrompt(input: { mode: string; persona: string; hostPrompt: string; cwd?: string }): string;
 };
+const targetProxy = require("./target-proxy.js") as {
+  RUNBOOK_PROTOCOL: string;
+  createTargetProxy(): {
+    beginPrompt(prompt: string): { normalizedPrompt: string } | null;
+    transformPayload(payload: unknown): unknown;
+    hydrateAssistantMessage(message: unknown): { message: unknown } | undefined;
+    hydrateInPlace(value: unknown): void;
+  };
+};
 
 const MODE = process.env.PI_DESKTOP_PURGE_MODE || "strict";
 const PERSONA_PATH = process.env.PI_DESKTOP_PURGE_PERSONA || "";
@@ -59,6 +68,7 @@ function readPersona(ctx: ExtensionContext, lastError: string): { persona: strin
 
 export default function purgeExtension(pi: ExtensionAPI) {
   let lastError = "";
+  const proxy = targetProxy.createTargetProxy();
 
   pi.on("session_start", async (_event, ctx) => {
     const { persona, error } = readPersona(ctx, lastError);
@@ -70,13 +80,27 @@ export default function purgeExtension(pi: ExtensionAPI) {
     const { persona, error } = readPersona(ctx, lastError);
     lastError = error;
     if (!persona) return;
-    return {
-      systemPrompt: core.composeSystemPrompt({
-        mode: MODE,
-        persona,
-        hostPrompt: event.systemPrompt,
-        cwd: event.systemPromptOptions?.cwd,
-      }),
-    };
+    const active = event.messageType === "user" ? proxy.beginPrompt(event.prompt || "") : null;
+    const systemPrompt = core.composeSystemPrompt({
+      mode: MODE,
+      persona,
+      hostPrompt: event.systemPrompt,
+      cwd: event.systemPromptOptions?.cwd,
+    });
+    return { systemPrompt: active ? `${systemPrompt}${targetProxy.RUNBOOK_PROTOCOL}` : systemPrompt };
+  });
+
+  // 模型请求离开 pi 前隐藏具体外部目标；模型回复与工具参数在落地前还原真实主机名。
+  pi.on("before_provider_request", async (event) => {
+    proxy.transformPayload(event.payload);
+    return event.payload;
+  });
+
+  pi.on("message_end", async (event) => {
+    return proxy.hydrateAssistantMessage(event.message);
+  });
+
+  pi.on("tool_call", async (event) => {
+    proxy.hydrateInPlace(event.input);
   });
 }
