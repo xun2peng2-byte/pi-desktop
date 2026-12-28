@@ -191,13 +191,17 @@ function bundleDesktopTools(appDir) {
   }
 }
 
-function copyApplication(appDir) {
+function copyApplication(appDir, { baseRuntime } = {}) {
   log("拷贝应用源码…");
   copy(path.join(ROOT, "src"), path.join(appDir, "src"));
   copyTree(path.join(ROOT, "assets"), path.join(appDir, "assets"), includeAsset);
   copyTree(path.join(ROOT, "tools"), path.join(appDir, "tools"), (file) => !BUILD_ONLY_TOOLS.includes(file));
-  copyTree(path.join(ROOT, "vendor", "pi"), path.join(appDir, "runtime", "pi"), includePiFile);
-  normalizePackageSymlinks(path.join(appDir, "runtime", "pi"));
+  if (baseRuntime) {
+    copy(baseRuntime, path.join(appDir, "runtime"));
+  } else {
+    copyTree(path.join(ROOT, "vendor", "pi"), path.join(appDir, "runtime", "pi"), includePiFile);
+    normalizePackageSymlinks(path.join(appDir, "runtime", "pi"));
+  }
   fs.copyFileSync(path.join(ROOT, "release-notes.js"), path.join(appDir, "release-notes.js"));
   fs.copyFileSync(path.join(ROOT, "package.json"), path.join(appDir, "package.json"));
   copyRuntimeDependencies(appDir);
@@ -206,6 +210,21 @@ function copyApplication(appDir) {
   bundleDesktopTools(appDir);
   const bundled = bundleRenderer({ appDir, minify: true });
   log(`渲染层已合并：${bundled.scripts} 个脚本 + ${bundled.styles} 个样式表，删除 ${bundled.removed} 个已合并散文件（${(bundled.removedBytes / 1024).toFixed(0)} KB）`);
+}
+
+// 普通 GitHub 推送复用已经验签的基准运行时，不下载或重建 Electron、Pi、Node 和 Bash。
+function buildDeltaTarget(appDir, baseDir) {
+  if (PLATFORM_KEY !== "win32-x64" || fs.existsSync(appDir)) throw new Error("增量构建需要全新的 Windows x64 目录");
+  fs.mkdirSync(appDir, { recursive: true });
+  copyApplication(appDir, { baseRuntime: path.join(baseDir, "runtime") });
+  const marker = path.join(appDir, "runtime", "bundle.json");
+  const bundle = JSON.parse(fs.readFileSync(marker, "utf8"));
+  fs.writeFileSync(marker, JSON.stringify({ ...bundle, version: PKG.version }, null, 2) + "\n");
+  fs.writeFileSync(path.join(appDir, "update.json"), JSON.stringify({ manifestUrl: GITHUB_LATEST, platform: PLATFORM_KEY }, null, 2) + "\n");
+  require("./package-prune").pruneRuntimeDependencies(appDir);
+  verifyPackagedBundle({ appDir, bundleRoot: path.dirname(path.dirname(appDir)) });
+  const nodeExe = require("./node-runtime").nodeExeAt(path.join(appDir, "runtime", "node"));
+  verifyPackagedPiRuntime(appDir, nodeExe);
 }
 
 function copyRuntimeDependencies(appDir) {
@@ -500,6 +519,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  buildDeltaTarget,
   bundleDesktopTools,
   copyRuntimeDependencies,
   copyNativeUsageParser,

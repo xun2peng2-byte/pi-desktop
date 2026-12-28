@@ -146,7 +146,10 @@ function renderUpdateDialog() {
         `<div class="upd-summary"><span class="upd-badge">新版本 v${escapeHtml(s.latestVersion)}</span>` +
         `<span class="upd-branch mono">当前 v${escapeHtml(s.currentVersion || "?")}</span></div>`;
       if (s.notes) html += `<div class="modal-message" style="white-space:pre-wrap">${escapeHtml(s.notes)}</div>`;
-      html += `<div class="modal-message" style="margin:8px 0 0">更新将下载安装包并自动重启应用。</div>`;
+      const download = s.packageType === "app-delta"
+        ? `增量更新约 ${(s.size / 1048576).toFixed(2)} MB。若本机文件不匹配，将先查找缓存，必要时补下载基准包。`
+        : "将下载更新包。";
+      html += `<div class="modal-message" style="margin:8px 0 0">${download}更新完成后自动重启。</div>`;
     } else {
       html += `<div class="modal-message">已是最新版本（v${escapeHtml(s.currentVersion || "?")}）。</div>`;
     }

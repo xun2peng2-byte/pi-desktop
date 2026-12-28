@@ -342,7 +342,11 @@ node tools/pack.js --update --update-url=https://你的服务器/update/<平台-
 
 推送到 `xun2peng2-byte/pi-desktop` 的 `main` 分支后，`.github/workflows/windows-update.yml` 在 Windows x64 上构建并检查 Pi RPC。也可以从 Actions 手动运行。连续推送时只发布仍在分支顶端的提交。
 
-工作流以 `package.json` 版本为下限，若已有同版或更高的 GitHub Release，则递增补丁号。版本只写入本次构建目录。上传 `latest.json` 与 `app-<版本>.zip` 后才公开仓库内的正式版。GitHub 更新使用独立的 Ed25519 密钥，私钥由 Actions Secret `PI_GITHUB_UPDATE_SIGNING_KEY_PEM` 提供，公钥固定在 `src/main/github-updates.js`，不与静态站点混用。
+工作流以 `package.json` 版本为下限，若已有同版或更高的 GitHub Release，则递增补丁号。版本只写入本次构建目录。GitHub 更新使用独立的 Ed25519 密钥，私钥由 Actions Secret `PI_GITHUB_UPDATE_SIGNING_KEY_PEM` 提供，公钥固定在 `src/main/github-updates.js`，不与静态站点混用。
+
+普通推送只发布签名清单 `latest.json` 和累计增量包 `patch-<版本>.zip`。构建机从最近一次完整发布复用已验签的运行时，不重新下载并构建 Electron、Pi、Node、SSH 和 Git Bash。增量包包含新增及修改的文件，以及未变文件的 SHA-256 清单。客户端在临时目录中重建新版本，不再保留已删除的旧文件。只有本机文件缺失或校验不匹配时，才需要读取缓存或下载对应的完整基准包。允许跨版本更新。
+
+运行时构建输入变化、首次发布或手动选中 Actions 的 `refresh_runtime` 时会构建完整基准包。请保留基准发布及附件。为兼容 v1.5.27，过渡版同时提供完整包和增量包。GitHub 的 Latest 标记指向最新完整包，支持增量更新的客户端从最近的正式发布中选择最高版本。
 
 私有仓库需要本机 Git 已保存有仓库读取权限的 GitHub 登录，也可通过 `PI_DESKTOP_GITHUB_TOKEN` 指定仅授予此仓库 Contents 读取权限的令牌。不要把令牌写入安装包或 `update.json`。客户端启动约 8 秒后检查，此后每 10 分钟检查一次，也可以从“关于”手动检查。用户确认“更新并重启”后才下载安装。
 

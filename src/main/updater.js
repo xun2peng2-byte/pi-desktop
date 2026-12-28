@@ -16,6 +16,7 @@ const { Readable, Transform } = require("stream");
 const { pipeline } = require("stream/promises");
 const { UPDATE_PUBLIC_KEY, verifyManifest } = require("./update-signature");
 const { GITHUB_LATEST, githubCandidate, downloadGithubAsset } = require("./github-updates");
+const { assembleDelta } = require("./update-delta");
 const { shellQuoteArgs } = require("./shell-quote");
 const { dependenciesOutOfDate, installDependencies } = require("../../tools/app-deps");
 const { nodeExeAt } = require("../../tools/node-runtime");
@@ -432,6 +433,7 @@ async function checkHttpUpdate(appPath, currentVersion, opts = {}) {
   base.size = manifest.size;
   base.manifestVerified = true;
   base.packageType = manifest.packageType || "app-files";
+  if (chosen.base) base.deltaBase = chosen.base;
   base.bundleName = manifest.bundleName || "PI Desktop.app";
   if (compareVersions(manifest.version, base.currentVersion) > 0) base.behind = 1;
   return base;
@@ -482,6 +484,26 @@ async function verifyDownloadedPackage(zipPath, status) {
   if ((await fileSha256(zipPath)) !== status.sha256.toLowerCase()) {
     throw new Error("更新包 SHA-256 校验失败");
   }
+}
+
+async function extractDeltaBase(status, stagingRoot, steps) {
+  const base = { ...status.deltaBase, manifestVerified: status.manifestVerified, manifestUrl: GITHUB_LATEST };
+  const zip = path.join(stagingRoot, "base.zip");
+  const cache = path.join(os.homedir(), ".pi-desktop", "update-cache", base.sha256 + ".zip");
+  try {
+    await fs.promises.copyFile(cache, zip, fs.constants.COPYFILE_EXCL);
+    await verifyDownloadedPackage(zip, base);
+    steps.push("已验证本机缓存的基准包");
+  } catch {
+    await fs.promises.rm(zip, { force: true });
+    await downloadFile(base, zip);
+    await verifyDownloadedPackage(zip, base);
+    steps.push("本地文件不匹配，已下载并验证基准包");
+  }
+  const root = path.join(stagingRoot, "base");
+  await fs.promises.mkdir(root);
+  await extractWindowsZip(zip, root);
+  return root;
 }
 
 function extractZipPs(zipPath, destDir) {
@@ -720,6 +742,11 @@ async function applyHttpUpdate(appPath, status, opts = {}) {
   try {
     if (platform === "darwin") await extractMacZip(zipPath, extractDir);
     else await extractWindowsZip(zipPath, extractDir);
+    if (status.packageType === "app-delta") {
+      if (status.manifestUrl !== GITHUB_LATEST || !status.deltaBase || platform !== "win32") throw new Error("增量更新缺少受信任的基准包");
+      const result = await assembleDelta(extractDir, appPath, () => extractDeltaBase(status, stagingRoot, steps));
+      steps.push("已校验并复用 " + result.reused + " 个未变更文件");
+    }
   } catch (err) {
     return { ok: false, error: `解压更新包失败：${err.message}`, detail: null, steps, stashed: false };
   }
@@ -739,6 +766,9 @@ async function applyHttpUpdate(appPath, status, opts = {}) {
       };
     }
     bundleNode = verifyWindowsRuntime(extractDir, status.latestVersion);
+    if (status.packageType === "app-delta" && (!bundleNode || pkg.version !== status.latestVersion)) {
+      throw new Error("增量更新未生成完整的目标版本");
+    }
   } catch (error) {
     return { ok: false, error: `更新包内容异常：${error.message}`, detail: null, steps, stashed: false };
   }

@@ -7,6 +7,7 @@ const { verifyManifest } = require("./update-signature");
 const REPOSITORY = "xun2peng2-byte/pi-desktop";
 const RELEASES = "https://api.github.com/repos/" + REPOSITORY + "/releases";
 const GITHUB_LATEST = RELEASES + "/latest";
+const LIST = RELEASES + "?per_page=30";
 const GITHUB_PUBLIC_KEY = `-----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEAtaDZVwTjsBis2SZmvQtyvWXUngWCm3/EjD9Sny9qwN8=
 -----END PUBLIC KEY-----
@@ -41,7 +42,7 @@ function assetUrl(asset) {
 }
 
 async function request(url, token, timeout, fetchFn) {
-  const binary = url !== GITHUB_LATEST;
+  const binary = url !== LIST;
   const id = url.slice((RELEASES + "/assets/").length);
   if (binary && (!/^[1-9]\d*$/.test(id) || url !== RELEASES + "/assets/" + id)) {
     throw new Error("GitHub 更新地址无效");
@@ -69,23 +70,38 @@ async function request(url, token, timeout, fetchFn) {
 
 async function githubCandidate({ credential = getCredential, fetchFn = fetch, publicKey = GITHUB_PUBLIC_KEY } = {}) {
   const token = await credential();
-  const release = await (await request(GITHUB_LATEST, token, 20000, fetchFn)).json();
-  if (release.draft || release.prerelease || !Array.isArray(release.assets)) throw new Error("GitHub 正式版信息无效");
+  // /latest 保留给仅能安装完整包的旧版。新版选择版本号最高的正式发布。
+  const releases = await (await request(LIST, token, 20000, fetchFn)).json();
+  const release = releases.filter(r => !r.draft && !r.prerelease && /^v\d+\.\d+\.\d+$/.test(r.tag_name)
+    && r.assets?.some(a => a.name === "latest.json"))
+    .sort((a, b) => b.tag_name.localeCompare(a.tag_name, "en", { numeric: true }))[0];
+  if (!release) throw new Error("没有可见的 GitHub 正式版。" + LOGIN_HELP);
   const metadata = release.assets.find((asset) => asset.name === "latest.json");
   const url = assetUrl(metadata);
   if (metadata.size < 1 || metadata.size > 128 * 1024) throw new Error("GitHub 更新清单大小异常");
-  const manifest = await (await request(url, token, 20000, fetchFn)).json();
-  verifyManifest(manifest, publicKey);
-  if (manifest.platform !== process.platform || manifest.arch !== process.arch || manifest.packageType !== "app-files") {
+  const signed = await (await request(url, token, 20000, fetchFn)).json();
+  verifyManifest(signed, publicKey);
+  const manifest = signed.delta ? { ...signed, ...signed.delta, packageType: "app-delta" } : signed;
+  const delta = manifest.packageType === "app-delta";
+  if (manifest.platform !== process.platform || manifest.arch !== process.arch || (!delta && manifest.packageType !== "app-files")) {
     throw new Error("GitHub 更新包平台或类型不匹配");
   }
-  if (release.tag_name !== "v" + manifest.version || manifest.url !== "app-" + manifest.version + ".zip") {
+  if (release.tag_name !== "v" + manifest.version || manifest.url !== (delta ? "patch-" : "app-") + manifest.version + ".zip") {
     throw new Error("GitHub 发布版本或附件名与签名清单不符");
   }
   const file = release.assets.find((asset) => asset.name === manifest.url);
   const packageUrl = assetUrl(file);
   if (file.size !== manifest.size) throw new Error("GitHub 更新包大小与签名清单不符");
-  return { manifestUrl: GITHUB_LATEST, manifest, packageUrl, error: null };
+  let base;
+  if (delta) {
+    const ref = manifest.base;
+    if (!Number.isSafeInteger(ref?.size) || ref.size <= 0 || !/^[a-f0-9]{64}$/.test(ref.sha256)
+      || !/^[a-f0-9]{64}$/.test(manifest.sha256) || !Number.isSafeInteger(manifest.size) || manifest.size <= 0) {
+      throw new Error("增量更新或基准包信息无效");
+    }
+    base = { size: ref.size, sha256: ref.sha256, url: assetUrl({ id: ref.assetId, state: "uploaded" }) };
+  }
+  return { manifestUrl: GITHUB_LATEST, manifest, packageUrl, base, error: null };
 }
 
 async function downloadGithubAsset(url) {

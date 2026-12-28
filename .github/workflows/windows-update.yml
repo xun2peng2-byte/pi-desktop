@@ -3,6 +3,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      refresh_runtime:
+        description: Rebuild the full runtime baseline
+        type: boolean
+        default: false
 
 concurrency:
   group: pi-desktop-windows-release
@@ -29,16 +34,23 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - name: Select release version
+        id: plan
         run: node .github/scripts/windows-release.js version
         env:
           GH_TOKEN: ${{ github.token }}
+          REFRESH_RUNTIME: ${{ inputs.refresh_runtime || false }}
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - run: pnpm install --frozen-lockfile
+      - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: node --test .github/scripts/check-updates.js
       - name: Prepare and verify Pi runtime
+        if: steps.plan.outputs.refresh == 'true'
         run: node -e "require('./tools/pi-runtime').ensureHealthyVendored().catch(e => { console.error(e.message); process.exitCode = 1 })"
       - name: Build Windows x64 and check packaged Pi RPC
-        run: node tools/pack.js
+        if: steps.plan.outputs.refresh == 'true'
+        run: |
+          pnpm exec install-electron
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tools/pack.js
       - run: node .github/scripts/windows-release.js archive
       - name: Sign and verify manifest
         run: node .github/scripts/windows-release.js sign

@@ -2,6 +2,11 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { assembleDelta, INDEX } = require("../../src/main/update-delta");
+const { buildPatch } = require("./delta");
 const { generateKeyPairSync } = require("node:crypto");
 const { nextVersion } = require("./windows-release");
 const { githubCandidate, GITHUB_LATEST, GITHUB_PUBLIC_KEY } = require("../../src/main/github-updates");
@@ -27,7 +32,7 @@ function fixture({ data = manifest, tag = "v1.5.27", size = 420, location, code 
     publicKey, credential: () => "fake-auth",
     fetchFn: async (url, opts) => {
       headers.push(opts.headers);
-      if (url === GITHUB_LATEST) return Response.json(release, { status: code });
+      if (url === GITHUB_LATEST.replace("/latest", "?per_page=30")) return Response.json([release], { status: code });
       if (url === GITHUB_LATEST.replace(/latest$/, "assets/12")) {
         if (location) return new Response(null, { status: 302, headers: { location } });
         return Response.json(data);
@@ -89,5 +94,49 @@ test("apply refuses downgrade before touching the filesystem", async () => {
     }, { currentVersion: "1.5.27" });
     assert.equal(result.ok, false);
     assert.match(result.error, /更高版本/);
+  }
+});
+
+test("cumulative patch rebuilds the target, ignores deleted files and fetches the base at most once", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-delta-check-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const base = path.join(root, "base");
+  const next = path.join(root, "next");
+  fs.mkdirSync(path.join(base, "sub"), { recursive: true });
+  fs.writeFileSync(path.join(base, "remove"), "obsolete");
+  fs.writeFileSync(path.join(base, "sub", "keep"), "runtime");
+  fs.writeFileSync(path.join(base, "keep2"), "unchanged");
+  fs.writeFileSync(path.join(base, "change"), "old");
+  fs.cpSync(base, next, { recursive: true });
+  fs.rmSync(path.join(next, "remove"));
+  fs.writeFileSync(path.join(next, "change"), "new");
+  fs.writeFileSync(path.join(next, "add"), "added");
+  for (const repair of [false, true]) {
+    const patch = path.join(root, "patch-" + repair);
+    const installed = path.join(root, "installed-" + repair);
+    fs.cpSync(base, installed, { recursive: true });
+    if (repair) {
+      fs.writeFileSync(path.join(installed, "sub", "keep"), "corrupted");
+      fs.rmSync(path.join(installed, "keep2"));
+    }
+    buildPatch(next, base, patch);
+    assert.equal(fs.existsSync(path.join(patch, "keep2")), false);
+    let downloads = 0;
+    await assembleDelta(patch, installed, async () => { downloads++; return base; });
+    assert.equal(downloads, repair ? 1 : 0);
+    assert.equal(fs.existsSync(path.join(patch, INDEX)), false);
+    assert.equal(fs.existsSync(path.join(patch, "remove")), false);
+    for (const f of ["sub/keep", "keep2", "change", "add"]) {
+      assert.deepEqual(fs.readFileSync(path.join(patch, f)), fs.readFileSync(path.join(next, f)));
+    }
+  }
+});
+
+test("invalid reuse index never traverses outside staging or accepts a wrong baseline", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-delta-invalid-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (const file of ["../bad", "C:/bad", "bad\\file", "missing"]) {
+    fs.writeFileSync(path.join(root, INDEX), JSON.stringify([[file, "a".repeat(64)]]));
+    await assert.rejects(assembleDelta(root, root, async () => root), /路径无效|基准包/);
   }
 });
