@@ -1,0 +1,50 @@
+name: Windows update
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: pi-desktop-windows-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main' && github.repository == 'xun2peng2-byte/pi-desktop'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
+      PI_DESKTOP_RELEASE_DIR: ${{ github.workspace }}\release
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Select release version
+        run: node .github/scripts/windows-release.js version
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - run: pnpm install --frozen-lockfile
+      - run: node --test .github/scripts/check-updates.js
+      - name: Prepare and verify Pi runtime
+        run: node -e "require('./tools/pi-runtime').ensureHealthyVendored().catch(e => { console.error(e.message); process.exitCode = 1 })"
+      - name: Build Windows x64 and check packaged Pi RPC
+        run: node tools/pack.js
+      - run: node .github/scripts/windows-release.js archive
+      - name: Sign and verify manifest
+        run: node .github/scripts/windows-release.js sign
+        env:
+          PI_GITHUB_UPDATE_SIGNING_KEY_PEM: ${{ secrets.PI_GITHUB_UPDATE_SIGNING_KEY_PEM }}
+      - name: Publish GitHub Release
+        run: node .github/scripts/windows-release.js publish
+        env:
+          GH_TOKEN: ${{ github.token }}

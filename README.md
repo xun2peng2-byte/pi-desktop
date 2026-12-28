@@ -308,7 +308,9 @@ APPLE_NOTARY_PROFILE="pi-desktop-notary" pnpm pack:dmg
 
 **发布应用更新：**
 
-更新清单使用 Ed25519 签名。唯一生产私钥默认位于
+Windows x64 普通打包默认接收 GitHub 更新，发布方式见下文。使用 `--update --update-url=...` 时仍由指定站点下发更新。
+
+静态站点更新清单使用 Ed25519 签名。站点私钥默认位于
 `~/.pi-desktop/update-signing-private.pem`，也可用 `PI_UPDATE_SIGNING_KEY` 指向发布机上的同一私钥文件。
 私钥必须保存在发布机密钥存储并做离线加密备份，不能提交仓库；加载时会验证其公钥与客户端内置公钥一致，误用其他私钥会直接中止发布。
 
@@ -321,7 +323,7 @@ node tools/pack.js --update --update-url=https://你的服务器/update/<平台-
 #    app-<版本>.zip     Windows 完整应用与运行时包，或 macOS 完整签名 App ZIP
 ```
 
-应用自更新按运行环境自动选路（开发 = git 拉取，绿色版 = HTTP 完整应用更新）：
+应用自更新按运行环境自动选路。
 
 | 环境 | 机制 |
 |------|------|
@@ -336,7 +338,17 @@ node tools/pack.js --update --update-url=https://你的服务器/update/<平台-
 - 更新后 `update.json` 随新包保留，更新渠道配置不丢；也可用环境变量 `PI_DESKTOP_UPDATE_URL` 覆盖
 - 日常应用、Pi 与 Node 更新无需重装。当前 Electron 外壳固定为 43.2.0；跨 Electron 外壳版本升级仍需发布完整程序包，与本次依赖恢复无关
 
-## 推送自动发布
+## GitHub 自动发布 Windows 更新
+
+推送到 `xun2peng2-byte/pi-desktop` 的 `main` 分支后，`.github/workflows/windows-update.yml` 在 Windows x64 上构建并检查 Pi RPC。也可以从 Actions 手动运行。连续推送时只发布仍在分支顶端的提交。
+
+工作流以 `package.json` 版本为下限，若已有同版或更高的 GitHub Release，则递增补丁号。版本只写入本次构建目录。上传 `latest.json` 与 `app-<版本>.zip` 后才公开仓库内的正式版。GitHub 更新使用独立的 Ed25519 密钥，私钥由 Actions Secret `PI_GITHUB_UPDATE_SIGNING_KEY_PEM` 提供，公钥固定在 `src/main/github-updates.js`，不与静态站点混用。
+
+私有仓库需要本机 Git 已保存有仓库读取权限的 GitHub 登录，也可通过 `PI_DESKTOP_GITHUB_TOKEN` 指定仅授予此仓库 Contents 读取权限的令牌。不要把令牌写入安装包或 `update.json`。客户端启动约 8 秒后检查，此后每 10 分钟检查一次，也可以从“关于”手动检查。用户确认“更新并重启”后才下载安装。
+
+老版客户端需要先安装一次带 GitHub 更新器的 Windows 包。新版本的 `resources/app/update.json` 指向 `https://api.github.com/repos/xun2peng2-byte/pi-desktop/releases/latest`。如曾设置 `PI_DESKTOP_UPDATE_URL`，环境变量会优先于包内配置。
+
+## 旧版 OneDev 站点发布
 
 OneDev 通过 `.onedev-buildspec.yml` 监听 `main` 分支上的 semver tag（例如 `v1.5.3`）。
 流水线在 Windows 构建机上准备 Electron/pi 运行时、执行单元测试，再用 `tools/ci-release.ps1`

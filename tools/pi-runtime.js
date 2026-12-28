@@ -261,7 +261,7 @@ function installFromOfflineTgz(current) {
 function npmEnv() {
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
-  env.npm_config_registry = MIRROR_REGISTRY;
+  env.npm_config_registry = env.GITHUB_ACTIONS === "true" ? NPM_REGISTRY : MIRROR_REGISTRY;
   env.npm_config_electron_mirror = "https://npmmirror.com/mirrors/electron/";
   return env;
 }

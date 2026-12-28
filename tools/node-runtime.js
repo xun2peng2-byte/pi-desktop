@@ -15,7 +15,9 @@ const BUNDLED_ROOT = process.env.PI_DESKTOP_BUNDLED_ROOT || path.join(__dirname,
 const ROOT = process.env.PI_DESKTOP_RUNTIME_ROOT || BUNDLED_ROOT;
 const NODE_DIR = path.join(ROOT, "vendor", "node");
 const BUNDLED_NODE_DIR = bundledRuntimeDir(BUNDLED_ROOT, "node");
-const NODE_DOWNLOAD_BASES = ["https://npmmirror.com/mirrors/node", "https://nodejs.org/dist"];
+const NODE_DOWNLOAD_BASES = process.env.GITHUB_ACTIONS === "true"
+  ? ["https://nodejs.org/dist"]
+  : ["https://npmmirror.com/mirrors/node", "https://nodejs.org/dist"];
 // 与 Electron 43 内置 Node 同代，保证稳定；如需升级改这里即可
 const FALLBACK_NODE_VERSION = "v24.11.0";
 

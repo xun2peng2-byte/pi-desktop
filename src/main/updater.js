@@ -15,6 +15,7 @@ const { spawn, spawnSync } = require("child_process");
 const { Readable, Transform } = require("stream");
 const { pipeline } = require("stream/promises");
 const { UPDATE_PUBLIC_KEY, verifyManifest } = require("./update-signature");
+const { GITHUB_LATEST, githubCandidate, downloadGithubAsset } = require("./github-updates");
 const { shellQuoteArgs } = require("./shell-quote");
 const { dependenciesOutOfDate, installDependencies } = require("../../tools/app-deps");
 const { nodeExeAt } = require("../../tools/node-runtime");
@@ -305,8 +306,8 @@ function compareVersions(a, b) {
   return 0;
 }
 
-async function httpGet(url) {
-  const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+async function httpGet(url, timeout = FETCH_TIMEOUT_MS) {
+  const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(timeout) });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response;
 }
@@ -315,10 +316,13 @@ async function fetchJson(url) {
   return (await httpGet(url)).json();
 }
 
-async function downloadFile(url, dest, expectedSize) {
-  const response = await httpGet(url);
-  const contentLength = Number(response.headers.get("content-length"));
-  if (Number.isSafeInteger(contentLength) && contentLength !== expectedSize) {
+async function downloadFile(status, dest) {
+  const expectedSize = status.size;
+  const response = status.manifestUrl === GITHUB_LATEST
+    ? await downloadGithubAsset(status.url)
+    : await httpGet(status.url, 15 * 60 * 1000);
+  const contentLength = response.headers.get("content-length");
+  if (contentLength !== null && Number(contentLength) !== expectedSize) {
     throw new Error("更新包 Content-Length 与清单不一致");
   }
   let received = 0;
@@ -366,6 +370,7 @@ function updateManifestUrls(cfg) {
 async function readManifestCandidate(manifestUrl, opts) {
   let manifest;
   try {
+    if (manifestUrl === GITHUB_LATEST) return await githubCandidate();
     manifest = await fetchJson(manifestUrl);
     verifyManifest(manifest, opts.updatePublicKey || UPDATE_PUBLIC_KEY);
   } catch (err) {
@@ -694,6 +699,9 @@ async function applyHttpUpdate(appPath, status, opts = {}) {
   if (!status || !status.url) {
     return { ok: false, error: "缺少更新包下载地址", detail: null, steps, stashed: false };
   }
+  if (!status.manifestVerified || compareVersions(status.latestVersion, opts.currentVersion || readPkgVersion(appPath)) <= 0) {
+    return { ok: false, error: "没有经过验证的更高版本", detail: null, steps, stashed: false };
+  }
   const stagingRoot = opts.stagingRoot || path.join(os.tmpdir(), `pi-desktop-update-${Date.now()}`);
   const extractDir = path.join(stagingRoot, "app");
   fs.rmSync(stagingRoot, { recursive: true, force: true });
@@ -701,7 +709,7 @@ async function applyHttpUpdate(appPath, status, opts = {}) {
 
   const zipPath = path.join(stagingRoot, "update.zip");
   try {
-    await downloadFile(status.url, zipPath, status.size);
+    await downloadFile(status, zipPath);
     await verifyDownloadedPackage(zipPath, status);
   } catch (err) {
     return { ok: false, error: `下载更新包失败：${err.message}`, detail: status.url, steps, stashed: false };

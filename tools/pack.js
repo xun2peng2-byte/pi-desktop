@@ -19,6 +19,7 @@ const {
 const { ARCHIVE_NAME } = require("./runtime-supplement");
 const { bundleRenderer } = require("./renderer-bundle");
 const { signManifest } = require("../src/main/update-signature");
+const { GITHUB_LATEST } = require("../src/main/github-updates");
 const { loadUpdateSigningKey } = require("./update-signing-key");
 const {
   NATIVE_ROOT,
@@ -445,7 +446,9 @@ async function main() {
   fs.mkdirSync(outDir, { recursive: true });
 
   const bundle = process.platform === "darwin" ? createMacBundle(outDir) : buildWindowsBundle(outDir);
-  const nodeExe = await populateApp(bundle.appDir, args.includes("--update") ? manifestUrl : "", mirrors);
+  // 普通 Windows 包默认接收 GitHub 更新。站点发布仍由 --update-url 指定原渠道。
+  const defaultUrl = PLATFORM_KEY === "win32-x64" ? GITHUB_LATEST : "";
+  const nodeExe = await populateApp(bundle.appDir, manifestUrl || defaultUrl, mirrors);
   const pruneReport = prunePackagedBundle({
     appDir: bundle.appDir,
     bundleRoot: process.platform === "darwin" ? bundle.appPath : outDir,
