@@ -1,3 +1,4 @@
+@layer desktop {
 /* 侧边聊天与主聊天共享窗口标题栏和主题，独立滚动。 */
 .session-workspace.has-side-chat #topbar { padding-right: 10px; }
 #btn-side-chat[aria-expanded="true"] { color: var(--text); background: var(--dsh-nav-active); }
@@ -133,3 +134,4 @@ pi-table-chart + .md-table-wrap[hidden] { display: none; }
   border: 1px solid var(--border-strong); border-radius: 8px; padding: 5px 8px;
 }
 .visual-plot { padding: 14px 12px 6px; margin-top: 8px; border: 1px solid var(--border); border-radius: var(--r-lg); }
+}

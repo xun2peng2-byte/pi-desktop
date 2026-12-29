@@ -11,7 +11,14 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
-const { spawn, spawnSync } = require("child_process");
+const { spawn, execFile } = require("child_process");
+
+function runCommandAsync(executable, args, options) {
+  return new Promise(resolve => {
+    execFile(executable, args, { timeout: 60000, ...options }, (error, stdout, stderr) =>
+      resolve({ status: error ? error.code || -1 : 0, error, stdout, stderr }));
+  });
+}
 const { Readable, Transform } = require("stream");
 const { pipeline } = require("stream/promises");
 const { UPDATE_PUBLIC_KEY, verifyManifest } = require("./update-signature");
@@ -552,12 +559,12 @@ function launcherPid() {
 async function spawnHelper(config, { sync = false } = {}) {
   const root = path.dirname(config.src);
   const script = path.join(root, "apply-update.cjs");
-  fs.copyFileSync(path.join(__dirname, "windows-update-helper.js"), script, fs.constants.COPYFILE_EXCL);
+  await fs.promises.copyFile(path.join(__dirname, "windows-update-helper.js"), script, fs.constants.COPYFILE_EXCL);
   const args = [script, JSON.stringify({ ...config, excludes: UPDATE_EXCLUDES, excludeDirs: UPDATE_EXCLUDE_DIRS })];
   const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
   delete env.NODE_OPTIONS;
   const options = { windowsHide: true, cwd: root, env };
-  if (sync) return spawnSync(process.execPath, args, { ...options, timeout: 300000, encoding: "utf8" });
+  if (sync) return runCommandAsync(process.execPath, args, { ...options, timeout: 300000, encoding: "utf8" });
 
   const child = spawn(process.execPath, args, { ...options, detached: true, stdio: ["ignore", "pipe", "ignore"] });
   await new Promise((resolve, reject) => {
@@ -618,7 +625,7 @@ function writeMacHelperScript(scriptPath, options) {
 
 function spawnMacHelper(scriptPath, sync) {
   if (sync) {
-    return spawnSync("/bin/sh", [scriptPath], {
+    return runCommandAsync("/bin/sh", [scriptPath], {
       timeout: 300000,
       encoding: "utf8",
       env: { ...process.env, PI_UPDATE_SKIP_WAIT: "1", PI_UPDATE_SKIP_LAUNCH: "1" },
@@ -629,8 +636,8 @@ function spawnMacHelper(scriptPath, sync) {
   return child;
 }
 
-function macCodeIdentity(bundle, runCommand) {
-  const result = runCommand("/usr/bin/codesign", ["-d", "--verbose=4", bundle], { encoding: "utf8" });
+async function macCodeIdentity(bundle, runCommand) {
+  const result = await runCommand("/usr/bin/codesign", ["-d", "--verbose=4", bundle], { encoding: "utf8" });
   if (result.status !== 0) throw new Error(`无法读取应用签名身份：${String(result.stderr || "").trim()}`);
   const output = String(result.stderr || result.stdout || "");
   return {
@@ -639,21 +646,21 @@ function macCodeIdentity(bundle, runCommand) {
   };
 }
 
-function validateMacPublisher(installedBundle, updateBundle, runCommand = spawnSync) {
-  const signature = runCommand("/usr/bin/codesign", ["--verify", "--deep", "--strict", updateBundle], { encoding: "utf8" });
+async function validateMacPublisher(installedBundle, updateBundle, runCommand = runCommandAsync) {
+  const signature = await runCommand("/usr/bin/codesign", ["--verify", "--deep", "--strict", updateBundle], { encoding: "utf8" });
   if (signature.status !== 0) throw new Error(`应用代码签名无效：${String(signature.stderr || "").trim()}`);
-  const installed = macCodeIdentity(installedBundle, runCommand);
-  const update = macCodeIdentity(updateBundle, runCommand);
+  const installed = await macCodeIdentity(installedBundle, runCommand);
+  const update = await macCodeIdentity(updateBundle, runCommand);
   if (installed.identifier !== "com.cortexkit.pi-desktop" || update.identifier !== installed.identifier) {
     throw new Error("应用 Bundle ID 不匹配");
   }
   if (!installed.teamIdentifier || !update.teamIdentifier) throw new Error("应用签名缺少 TeamIdentifier");
   if (update.teamIdentifier !== installed.teamIdentifier) throw new Error("应用签名发布团队不匹配");
-  const assessment = runCommand("/usr/sbin/spctl", ["--assess", "--type", "execute", "--verbose=4", updateBundle], { encoding: "utf8" });
+  const assessment = await runCommand("/usr/sbin/spctl", ["--assess", "--type", "execute", "--verbose=4", updateBundle], { encoding: "utf8" });
   if (assessment.status !== 0) throw new Error(`应用未通过 Gatekeeper/公证校验：${String(assessment.stderr || "").trim()}`);
 }
 
-function validateMacBundle(extractDir, status, installedBundle) {
+async function validateMacBundle(extractDir, status, installedBundle) {
   const requestedName = status.bundleName || "PI Desktop.app";
   const bundleName = path.basename(requestedName);
   if (!bundleName.endsWith(".app") || bundleName !== requestedName) throw new Error("更新清单应用包名称不合法");
@@ -663,7 +670,7 @@ function validateMacBundle(extractDir, status, installedBundle) {
   if (status.latestVersion && compareVersions(pkg.version, status.latestVersion) !== 0) {
     throw new Error(`更新包版本不一致（清单 v${status.latestVersion}，包内 v${pkg.version || "?"}）`);
   }
-  validateMacPublisher(installedBundle, bundle);
+  await validateMacPublisher(installedBundle, bundle);
   return bundle;
 }
 
@@ -672,7 +679,7 @@ async function applyMacHttpUpdate(appPath, status, opts, prepared) {
   if (!target) return { ok: false, error: "无法确定当前 macOS 应用包路径", detail: appPath, steps: prepared.steps };
   let source;
   try {
-    source = validateMacBundle(prepared.extractDir, status, target);
+    source = await validateMacBundle(prepared.extractDir, status, target);
   } catch (error) {
     return { ok: false, error: `更新包内容异常：${error.message}`, detail: null, steps: prepared.steps };
   }
@@ -680,7 +687,7 @@ async function applyMacHttpUpdate(appPath, status, opts, prepared) {
   const scriptPath = path.join(prepared.stagingRoot, "apply-update.sh");
   const pid = String(opts.pid || launcherPid());
   writeMacHelperScript(scriptPath, { source, target, stagingRoot: prepared.stagingRoot, pid });
-  const result = spawnMacHelper(scriptPath, !!opts.syncHelper);
+  const result = await spawnMacHelper(scriptPath, !!opts.syncHelper);
   if (opts.syncHelper && (!result || result.status !== 0)) {
     const detail = result ? String(result.stderr || result.stdout || "").trim() : null;
     return { ok: false, error: `应用替换失败（辅助脚本退出码 ${result?.status ?? "?"}）`, detail, steps: prepared.steps };
@@ -693,7 +700,7 @@ async function applyMacHttpUpdate(appPath, status, opts, prepared) {
  * http 模式更新：下载 → 解压 → 校验 → 安排辅助脚本。
  * 返回后由 main.js 退出进程（不 relaunch），辅助脚本完成替换并拉起新实例。
  */
-function verifyWindowsRuntime(appPath, expectedVersion) {
+async function verifyWindowsRuntime(appPath, expectedVersion) {
   const marker = path.join(appPath, "runtime", "bundle.json");
   if (!fs.existsSync(marker)) return null; // 兼容旧版签名包；正式新版均携带完整运行时。
   const bundle = JSON.parse(fs.readFileSync(marker, "utf8"));
@@ -703,7 +710,7 @@ function verifyWindowsRuntime(appPath, expectedVersion) {
   const nodeExe = nodeExeAt(path.join(appPath, "runtime", "node"));
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
-  const checked = spawnSync(nodeExe, [path.join(appPath, "tools", "pi-runtime-worker.js"), "verify-bundle"], {
+  const checked = await runCommandAsync(nodeExe, [path.join(appPath, "tools", "pi-runtime-worker.js"), "verify-bundle"], {
     cwd: appPath, env, encoding: "utf8", timeout: 60000, maxBuffer: 1024 * 1024, windowsHide: true,
   });
   if (checked.error || checked.status !== 0) throw new Error(`包内 Pi/Node 校验失败：${checked.error?.message || checked.stderr || checked.stdout}`);
@@ -719,10 +726,11 @@ async function applyHttpUpdate(appPath, status, opts = {}) {
   if (!status.manifestVerified || compareVersions(status.latestVersion, opts.currentVersion || readPkgVersion(appPath)) <= 0) {
     return { ok: false, error: "没有经过验证的更高版本", detail: null, steps, stashed: false };
   }
-  const stagingRoot = opts.stagingRoot || fs.mkdtempSync(path.join(os.tmpdir(), "pi-desktop-update-"));
+  const stagingRoot = opts.stagingRoot || await fs.promises.mkdtemp(path.join(os.tmpdir(), "pi-desktop-update-"));
   const extractDir = path.join(stagingRoot, "app");
-  if (fs.existsSync(stagingRoot) && fs.readdirSync(stagingRoot).length) throw new Error("更新暂存目录非空");
-  fs.mkdirSync(extractDir, { recursive: true });
+  if (opts.stagingRoot) await fs.promises.mkdir(stagingRoot, { recursive: true });
+  if ((await fs.promises.readdir(stagingRoot)).length) throw new Error("更新暂存目录非空");
+  await fs.promises.mkdir(extractDir);
 
   const zipPath = path.join(stagingRoot, "update.zip");
   try {
@@ -760,7 +768,7 @@ async function applyHttpUpdate(appPath, status, opts = {}) {
   }
   let bundleNode;
   try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(extractDir, "package.json"), "utf8"));
+    const pkg = JSON.parse(await fs.promises.readFile(path.join(extractDir, "package.json"), "utf8"));
     if (status.latestVersion && pkg.version && compareVersions(pkg.version, status.latestVersion) !== 0) {
       return {
         ok: false,
@@ -770,7 +778,7 @@ async function applyHttpUpdate(appPath, status, opts = {}) {
         stashed: false,
       };
     }
-    bundleNode = verifyWindowsRuntime(extractDir, status.latestVersion);
+    bundleNode = await verifyWindowsRuntime(extractDir, status.latestVersion);
     if (status.packageType === "app-delta" && (!bundleNode || pkg.version !== status.latestVersion)) {
       throw new Error("增量更新未生成完整的目标版本");
     }

@@ -1,3 +1,4 @@
+@layer terminal {
 /* Integrated PTY terminal panel. */
 
 .terminal-panel {
@@ -342,4 +343,5 @@ body.terminal-row-resizing .terminal-panel { transition: none; }
   .terminal-panel,
   .terminal-panel * { transition: none; }
   .terminal-suggest-item.busy .terminal-suggest-icon { animation: none; }
+}
 }

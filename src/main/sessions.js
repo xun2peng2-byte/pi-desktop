@@ -17,9 +17,17 @@ const META_CACHE_VERSION = 2;
 const SESSION_CONTENT_TYPES = new Set(["message", "custom_message", "branch_summary", "compaction"]);
 const META_BUFFER_FAST_LIMIT = 2 * 1024 * 1024;
 const SESSION_INFO_NEEDLE = Buffer.from('"session_info"');
-const USER_NEEDLE = Buffer.from('"user"');
-const ASSISTANT_NEEDLE = Buffer.from('"assistant"');
+const ROLE_KEY_NEEDLE = Buffer.from('"role"');
+const USER_ROLE_TAIL = Buffer.from('user"');
+const ASSISTANT_ROLE_TAIL = Buffer.from('assistant"');
 const UNICODE_ESC_NEEDLE = Buffer.from("\\u");
+const ESCAPED_ROLE_KEY_NEEDLES = [
+  Buffer.from('"\\u0072'),
+  Buffer.from('"r\\u'),
+  Buffer.from('"ro\\u'),
+  Buffer.from('"rol\\u'),
+];
+const SEARCH_LIST_CACHE_TTL_MS = 1500;
 
 // 会话列表元数据跨重启复用。正文变化时仍由 size + mtime 精确失效。
 const metaCache = new Map();
@@ -29,11 +37,20 @@ let metaCacheDirty = false;
 let metaCacheSavePromise = Promise.resolve();
 let configuredSessionsRoot = null;
 let sessionPathMapper = (value) => value;
+let searchSessionListCache = null;
 
-function configureSessionPathMapper(mapper) { sessionPathMapper = mapper; }
+function invalidateSessionListCache() {
+  searchSessionListCache = null;
+}
+
+function configureSessionPathMapper(mapper) {
+  sessionPathMapper = mapper;
+  searchSessionListCache = null;
+}
 
 function configureSessionStorageRoot(root) {
   configuredSessionsRoot = typeof root === "string" && root.trim() ? path.resolve(root) : null;
+  searchSessionListCache = null;
 }
 
 function sessionStorageEnvironment() {
@@ -174,12 +191,16 @@ async function readSessionMeta(file, { size, previous = null } = {}) {
   return meta ? { ...meta, scannedBytes, title: meta.name || meta.firstTitle || "(empty session)" } : null;
 }
 
+let saveTimer;
 function configureSessionMetadataCache(file) {
+  clearTimeout(saveTimer);
+  saveTimer = null;
   metaCacheFile = typeof file === "string" && file ? path.resolve(file) : null;
   metaCache.clear();
   metaCacheLoadPromise = null;
   metaCacheDirty = false;
   metaCacheSavePromise = Promise.resolve();
+  searchSessionListCache = null;
 }
 
 function validCachedEntry(entry) {
@@ -225,7 +246,9 @@ async function writeMetadataCache() {
   }
 }
 
-function persistMetadataCache() {
+function flushMetadataCache() {
+  clearTimeout(saveTimer);
+  saveTimer = null;
   metaCacheSavePromise = metaCacheSavePromise.then(writeMetadataCache, writeMetadataCache);
   return metaCacheSavePromise;
 }
@@ -285,7 +308,11 @@ async function listSessions() {
   const entries = await mapConcurrent(files, sessionListEntry);
   const sessions = entries.filter(Boolean);
   sessions.sort((a, b) => b.mtime - a.mtime);
-  await persistMetadataCache();
+  searchSessionListCache = { root, at: Date.now(), sessions };
+  if (metaCacheDirty && !saveTimer) {
+    saveTimer = setTimeout(() => { saveTimer = null; void flushMetadataCache(); }, 400);
+    saveTimer.unref?.();
+  }
   return sessions;
 }
 
@@ -394,22 +421,114 @@ function cacheSearchText(file, entry) {
   return entry;
 }
 
+function isJsonWhitespaceByte(byte) {
+  return byte === 32 || byte === 9 || byte === 10 || byte === 13;
+}
+
+function matchesBufferAt(buf, offset, needle) {
+  if (offset + needle.length > buf.length) return false;
+  for (let i = 0; i < needle.length; i += 1) {
+    if (buf[offset + i] !== needle[i]) return false;
+  }
+  return true;
+}
+
+const SEARCH_BUFFER_FAST_LIMIT = 4 * 1024 * 1024;
+
+function isSearchableRoleAt(buf, roleKeyPos, limitEnd) {
+  let cursor = roleKeyPos + ROLE_KEY_NEEDLE.length;
+  while (cursor < limitEnd && isJsonWhitespaceByte(buf[cursor])) cursor += 1;
+  if (cursor >= limitEnd || buf[cursor] !== 58) return false; // ':'
+  cursor += 1;
+  while (cursor < limitEnd && isJsonWhitespaceByte(buf[cursor])) cursor += 1;
+  if (cursor >= limitEnd || buf[cursor] !== 34) return false; // '"'
+  const valStart = cursor + 1;
+  if (matchesBufferAt(buf, valStart, USER_ROLE_TAIL) || matchesBufferAt(buf, valStart, ASSISTANT_ROLE_TAIL)) {
+    return true;
+  }
+  const closeQuote = buf.indexOf(34, valStart);
+  const bound = closeQuote === -1 || closeQuote > limitEnd ? limitEnd : closeQuote;
+  const esc = buf.indexOf(92, valStart);
+  return esc !== -1 && esc < bound;
+}
+
+/**
+ * 字节级预过滤：仅放行包含 `"role": "user"|"assistant"`（或其转义形式）的 JSONL 行，
+ * 避免 toolResult 中大量 ANSI `\u001b` 或正文文本里的 `"user"` 触发整行 UTF-8 解码与 JSON.parse。
+ */
+function mayBeSearchableMessageLine(line) {
+  let pos = line.indexOf(ROLE_KEY_NEEDLE, 0);
+  while (pos !== -1) {
+    if (isSearchableRoleAt(line, pos, line.length)) return true;
+    pos = line.indexOf(ROLE_KEY_NEEDLE, pos + ROLE_KEY_NEEDLE.length);
+  }
+  // 极少数键名本身使用 \u 转义的情形（如 "\u0072ole"）。
+  if (line.length <= 4096) return line.includes(UNICODE_ESC_NEEDLE);
+  for (const needle of ESCAPED_ROLE_KEY_NEEDLES) {
+    if (line.includes(needle)) return true;
+  }
+  return false;
+}
+
+function parseSearchableLine(line, parts) {
+  let entry;
+  try { entry = JSON.parse(line.toString("utf8")); } catch { return; }
+  const role = entry?.message?.role;
+  if (entry?.type !== "message" || (role !== "user" && role !== "assistant")) return;
+  const text = messageText(entry.message);
+  if (text) parts.push(text);
+}
+
+/** 单遍 Buffer 扫描：按 `"role"` 定位候选行，避免对海量 toolResult 行逐行切片与重复扫盘。 */
+function collectSearchPartsFromBuffer(buffer, parts) {
+  const len = buffer.length;
+  const hasEscapedRoleKey = ESCAPED_ROLE_KEY_NEEDLES.some((needle) => buffer.includes(needle));
+  if (hasEscapedRoleKey) {
+    let cursor = 0;
+    while (cursor < len) {
+      const nl = buffer.indexOf(10, cursor);
+      const end = nl === -1 ? len : nl;
+      const line = stripCr(buffer.subarray(cursor, end));
+      if (line.length && mayBeSearchableMessageLine(line)) parseSearchableLine(line, parts);
+      if (nl === -1) break;
+      cursor = nl + 1;
+    }
+    return;
+  }
+  let pos = buffer.indexOf(ROLE_KEY_NEEDLE, 0);
+  while (pos !== -1) {
+    const nextNl = buffer.indexOf(10, pos);
+    const lineEnd = nextNl === -1 ? len : nextNl;
+    if (isSearchableRoleAt(buffer, pos, lineEnd)) {
+      const prevNl = buffer.lastIndexOf(10, pos);
+      const lineStart = prevNl === -1 ? 0 : prevNl + 1;
+      parseSearchableLine(stripCr(buffer.subarray(lineStart, lineEnd)), parts);
+      if (nextNl === -1) break;
+      pos = buffer.indexOf(ROLE_KEY_NEEDLE, nextNl + 1);
+      continue;
+    }
+    pos = buffer.indexOf(ROLE_KEY_NEEDLE, pos + ROLE_KEY_NEEDLE.length);
+  }
+}
+
 /** 会话的 user/assistant 正文及其小写副本（供大小写不敏感搜索），按 mtime+size 缓存 */
 async function sessionSearchText({ file, mtime, size }, signal) {
   const hit = searchTextCache.get(file);
   if (hit && hit.mtimeMs === mtime && hit.size === size) return cacheSearchText(file, hit);
   const parts = [];
   try {
-    await scanLines(file, (line) => {
-      // 先在字节上排除工具输出、图片等大行；转义过的角色名仍交给 JSON 解析。
-      if (!line.includes(USER_NEEDLE) && !line.includes(ASSISTANT_NEEDLE) && !line.includes(UNICODE_ESC_NEEDLE)) return;
-      let entry;
-      try { entry = JSON.parse(line.toString("utf8")); } catch { return; }
-      const role = entry?.message?.role;
-      if (entry?.type !== "message" || (role !== "user" && role !== "assistant")) return;
-      const text = messageText(entry.message);
-      if (text) parts.push(text);
-    }, { endExclusive: size, signal });
+    if (Number.isSafeInteger(size) && size > 0 && size <= SEARCH_BUFFER_FAST_LIMIT) {
+      if (signal?.aborted) return null;
+      const raw = await fsp.readFile(file, signal ? { signal } : undefined);
+      if (signal?.aborted) return null;
+      const buffer = raw.length > size ? raw.subarray(0, size) : raw;
+      collectSearchPartsFromBuffer(buffer, parts);
+    } else {
+      await scanLines(file, (line) => {
+        if (!mayBeSearchableMessageLine(line)) return;
+        parseSearchableLine(line, parts);
+      }, { endExclusive: size, signal });
+    }
   } catch (error) {
     if (!signal?.aborted && error.code !== "ENOENT") console.warn(`[pi-desktop] session search failed: ${error.message}`);
     return null;
@@ -428,75 +547,133 @@ function searchSnippet(text, at, needleLen) {
   );
 }
 
+function matchSessionEntry(session, entry, needle) {
+  if (!entry?.text) return null;
+  const { text, hay } = entry;
+  const at = hay.indexOf(needle);
+  if (at === -1) return null;
+  let count = 1;
+  let from = at + needle.length;
+  while (count < 99 && (from = hay.indexOf(needle, from)) !== -1) {
+    count++;
+    from += needle.length;
+  }
+  return {
+    file: session.file,
+    title: session.title,
+    cwd: session.cwd,
+    mtime: session.mtime,
+    snippet: searchSnippet(text, at, needle.length),
+    count,
+  };
+}
+
+async function listSessionsForSearch() {
+  const root = getSessionsRoot();
+  if (
+    searchSessionListCache
+    && searchSessionListCache.root === root
+    && Date.now() - searchSessionListCache.at < SEARCH_LIST_CACHE_TTL_MS
+  ) {
+    return searchSessionListCache.sessions;
+  }
+  return listSessions();
+}
+
 /** 在全部会话的 user/assistant 正文中搜索 query，按 mtime 倒序返回至多 limit 条。 */
 async function searchSessionContents(query, { limit = 30, signal } = {}) {
   const needle = String(query || "").trim().toLowerCase();
   if (!needle || signal?.aborted) return [];
-  const sessions = await listSessions(); // 复用标题/cwd/mtime 元数据
+  const sessions = await listSessionsForSearch(); // 复用短 TTL 列表快照与标题/cwd/mtime 元数据
   const matches = [];
-  await mapConcurrent(sessions, async (session) => {
-    if (signal?.aborted || matches.length >= limit || session.size > SEARCH_FILE_SIZE_LIMIT) return;
-    const entry = await sessionSearchText(session, signal);
-    if (!entry?.text) return;
-    const { text, hay } = entry;
-    const at = hay.indexOf(needle);
-    if (at === -1) return;
-    let count = 1;
-    let from = at + needle.length;
-    while (count < 99 && (from = hay.indexOf(needle, from) ) !== -1) {
-      count++;
-      from += needle.length;
+
+  // 同步快路径：按 mtime 倒序直接消费已命中 searchTextCache 的前缀会话，避免突发按键时的无谓异步调度。
+  let next = 0;
+  while (next < sessions.length && matches.length < limit) {
+    if (signal?.aborted) return [];
+    const session = sessions[next];
+    if (session.size > SEARCH_FILE_SIZE_LIMIT) {
+      next += 1;
+      continue;
     }
-    matches.push({
-      file: session.file,
-      title: session.title,
-      cwd: session.cwd,
-      mtime: session.mtime,
-      snippet: searchSnippet(text, at, needle.length),
-      count,
-    });
-  });
+    const hit = searchTextCache.get(session.file);
+    if (!hit || hit.mtimeMs !== session.mtime || hit.size !== session.size) break;
+    next += 1;
+    const matched = matchSessionEntry(session, cacheSearchText(session.file, hit), needle);
+    if (matched) matches.push(matched);
+  }
+  if (matches.length >= limit || next >= sessions.length) {
+    return signal?.aborted ? [] : matches;
+  }
+
+  const workerCount = Math.min(8, sessions.length - next);
+  async function worker() {
+    while (next < sessions.length) {
+      if (signal?.aborted || matches.length >= limit) break;
+      const session = sessions[next++];
+      if (session.size > SEARCH_FILE_SIZE_LIMIT) continue;
+      const entry = await sessionSearchText(session, signal);
+      if (signal?.aborted) break;
+      const matched = matchSessionEntry(session, entry, needle);
+      if (matched) matches.push(matched);
+    }
+  }
+  await Promise.all(Array.from({ length: workerCount }, worker));
   if (signal?.aborted) return [];
   matches.sort((a, b) => b.mtime - a.mtime);
   return matches.slice(0, limit);
 }
 
 /** 导出会话为 Markdown：只含 user/assistant 正文（工具调用/思考不导出）。 */
-async function sessionToMarkdown(file, { title } = {}) {
-  const raw = await fsp.readFile(file, "utf8");
-  let cwd = "";
-  let started = "";
-  const parts = [];
-  for (const line of raw.split("\n")) {
-    if (!line.trim()) continue;
-    let entry;
-    try {
-      entry = JSON.parse(line);
-    } catch {
-      continue;
+async function* markdownChunks(file, { title } = {}) {
+  const stream = fs.createReadStream(file, { encoding: "utf8" });
+  const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
+  let header = "# " + (title || "会话导出") + "\n";
+  let started = false;
+  try {
+    for await (const line of rl) {
+      let entry;
+      try { entry = JSON.parse(line); } catch { continue; }
+      if (!started && entry?.type === "session") {
+        if (entry.cwd) header += "\n- 项目：`" + entry.cwd + "`";
+        if (entry.timestamp) header += "\n- 开始时间：" + entry.timestamp;
+      }
+      if (entry?.type !== "message" || !["user", "assistant"].includes(entry.message?.role)) continue;
+      const text = messageText(entry.message).trim();
+      if (!text) continue;
+      if (!started) yield header;
+      started = true;
+      yield "\n\n---\n\n## " + (entry.message.role === "user" ? "❯ 用户" : "pi") + "\n\n" + text;
     }
-    if (entry.type === "session") {
-      cwd = entry.cwd || cwd;
-      started = entry.timestamp || started;
-      continue;
-    }
-    if (entry.type !== "message" || !entry.message) continue;
-    const role = entry.message.role;
-    if (role !== "user" && role !== "assistant") continue;
-    const text = messageText(entry.message).trim();
-    if (!text) continue;
-    parts.push(`## ${role === "user" ? "❯ 用户" : "pi"}\n\n${text}`);
+    if (!started) yield header + "\n\n---\n\n";
+    yield "\n";
+  } finally {
+    rl.close();
+    stream.destroy();
   }
-  const meta = [
-    `# ${title || "会话导出"}`,
-    "",
-    cwd ? `- 项目：\`${cwd}\`` : null,
-    started ? `- 开始时间：${started}` : null,
-  ].filter((line) => line !== null).join("\n");
-  return meta + "\n\n---\n\n" + parts.join("\n\n---\n\n") + "\n";
+}
+
+async function sessionToMarkdown(file, options = {}) {
+  if (!options.destination) {
+    let text = "";
+    for await (const chunk of markdownChunks(file, options)) text += chunk;
+    return text;
+  }
+  const { pipeline } = require("node:stream/promises");
+  const destination = path.resolve(options.destination);
+  if (destination.toLowerCase() === path.resolve(file).toLowerCase()) throw new Error("不能覆盖原会话");
+  const temp = destination + "." + require("node:crypto").randomUUID() + ".tmp";
+  try {
+    await pipeline(markdownChunks(file, options), fs.createWriteStream(temp, { flags: "wx" }));
+    await fsp.rename(temp, destination);
+  } finally {
+    await fsp.rm(temp, { force: true }).catch(() => {});
+  }
 }
 
 module.exports = {
+  flushMetadataCache,
+  invalidateSessionListCache,
   configureSessionPathMapper,
   configureSessionStorageRoot,
   sessionStorageEnvironment,

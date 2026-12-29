@@ -511,6 +511,13 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         String file = payload.optString("file");
         switch (payload.optString("type")) {
             case "device_ready", "screen_state" -> tools.update(payload.optJSONObject("screen"));
+            case "agent_status", "automation_result" -> {
+                String notice = payload.optString("alert", payload.optString("title") + " " + payload.optString("status"));
+                if (!notice.trim().isEmpty()) {
+                    if (foreground) ui.toast(notice);
+                    else MessageService.notifyUser("settled", file);
+                }
+            }
             case "phone_notice" -> {
                 if (!foreground) MessageService.notifyUser(payload.optString("kind"), file);
             }

@@ -55,8 +55,9 @@ function asTool(item) {
       return { name: "web_search", args: { query: item.query || item.action?.query }, output: item.action?.url || item.query };
     case "mcpToolCall":
     case "dynamicToolCall": {
-      if (item.type === "dynamicToolCall" && !item.namespace && item.tool === "draw_diagram") {
-        const output = item.contentItems?.[0]?.text || "";
+      const localTool = (item.type === "dynamicToolCall" && !item.namespace) || item.server === "pi_desktop_session";
+      if (localTool && ["draw_diagram", "artifact", "exit_plan_mode"].includes(item.tool)) {
+        const output = item.contentItems?.[0]?.text || item.result?.content?.[0]?.text || "";
         let details;
         if (item.status === "completed" && item.success !== false && output) {
           try { details = JSON.parse(output)?.details; } catch { /* Old or foreign thread result. */ }
@@ -65,7 +66,7 @@ function asTool(item) {
           failed: item.status === "failed" || item.success === false || (item.status === "completed" && !details) };
       }
       return { name: [item.server || item.namespace, item.tool].filter(Boolean).join("/") || "tool",
-        args: item.arguments || {}, failed: !!item.error || item.status === "failed",
+        args: item.arguments || {}, failed: !!item.error || item.status === "failed" || item.success === false,
         output: item.error?.message || (item.result?.content || item.contentItems || []).map(i => i.text).filter(Boolean).join("\n") };
     }
     default: return null;

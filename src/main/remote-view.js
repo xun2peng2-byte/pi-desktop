@@ -14,7 +14,7 @@ function publicModel(model) {
   if (!model) return null;
   const { id, provider, name, input, reasoning } = model;
   return { id, provider, name, input, reasoning,
-    ...(provider === "codex-app-server" && { fastAvailable: !!model.fastTier }) };
+    ...(["codex-app-server", "antigravity-acp"].includes(provider) && { fastAvailable: !!model.fastTier }) };
 }
 
 function mobileMessage(message, cwd, withImages = true, complete = true, outcomes, describe) {
@@ -99,6 +99,8 @@ function remoteBundle(bundle, describe) {
     state: state && {
       sessionFile: state.sessionFile, sessionName: state.sessionName, backend: state.backend, model: publicModel(state.model),
       isStreaming: state.isStreaming, thinkingLevel: state.thinkingLevel, selectionError: state.selectionError,
+      permissionMode: state.permissionMode, acpMode: state.acpMode, planMode: !!state.planMode,
+      acpModes: state.acpModes?.map(m => ({ id: m.id, name: m.name })),
       fastMode: state.fastMode === true && !!state.model?.fastTier,
     },
     models: Array.isArray(bundle.models) ? bundle.models.map(publicModel).filter(Boolean) : [],

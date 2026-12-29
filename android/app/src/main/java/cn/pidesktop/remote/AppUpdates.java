@@ -25,6 +25,7 @@ final class AppUpdates {
     private static volatile boolean idle = true;
     private final MainActivity a;
     private TextView banner, status, primary, permission;
+    private static final boolean PREVIEW = "preview".equals(BuildConfig.BUILD_TYPE);
     private boolean busy, continueInstall;
     private String message = "";
 
@@ -39,6 +40,7 @@ final class AppUpdates {
     static File apk(Context context) { return new File(context.getCacheDir(), "pi-update.apk"); }
 
     static UpdateFeed ready(Context context) {
+        if (PREVIEW) return null;
         String json = prefs(context).getString("ready", "");
         if (!json.isEmpty()) {
             try {
@@ -50,7 +52,7 @@ final class AppUpdates {
         return null;
     }
 
-    static boolean automatic(Context context) { return prefs(context).getBoolean("automatic", true); }
+    static boolean automatic(Context context) { return !PREVIEW && prefs(context).getBoolean("automatic", true); }
 
     static boolean canInstallInBackground(Context context, UpdateFeed release) {
         return Build.VERSION.SDK_INT >= 31 && idle && automatic(context)
@@ -60,6 +62,7 @@ final class AppUpdates {
 
     // Serialized with installs and JobScheduler checks. Never trust cached metadata alone.
     static UpdateFeed check(Context context, boolean force) throws Exception {
+        if (PREVIEW) return null;
         SharedPreferences prefs = prefs(context);
         File file = apk(context);
         UpdateFeed cached = ready(context);
@@ -98,7 +101,7 @@ final class AppUpdates {
     void start() {
         idle = false;
         active = new WeakReference<>(a);
-        UpdateJob.schedule(a, false);
+        if (!PREVIEW) UpdateJob.schedule(a, false);
         refresh();
         if (automatic(a) && !busy && !continueInstall) run(false, false);
     }
@@ -124,6 +127,11 @@ final class AppUpdates {
         Ui ui = a.ui;
         Ui.Sheet sheet = ui.new Sheet("应用更新");
         sheet.detail("PI Remote   ·   当前版本 " + BuildConfig.VERSION_NAME);
+        if (PREVIEW) {
+            sheet.detail("预览版与正式版可以同时安装，配对数据相互独立。此版本请手动安装新预览包。");
+            sheet.show();
+            return;
+        }
         status = sheet.detail("");
         primary = ui.add(sheet.body, ui.button("", true, () -> {
             if (ready(a) == null) run(true, false);

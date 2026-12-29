@@ -1,3 +1,4 @@
+@layer ssh-workspace {
 /* SSH 工作区：左 SFTP 文件 / 中远程终端 / 右终端 AI 助手 */
 
 .ssh-workspace {
@@ -421,3 +422,4 @@ body.sshw-resizing, body.sshw-resizing * { cursor: col-resize !important; user-s
 .sshw-ai-send.stop { background: var(--text); color: var(--bg); }
 .sshw-ai-send:disabled { opacity: 0.4; cursor: default; }
 .sshw-ai-foot { flex: none; padding: 0 12px 9px; color: var(--text-faint); font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}

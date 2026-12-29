@@ -2076,6 +2076,10 @@ class TerminalSwarmService {
     return records;
   }
 
+  async coordinationRecords() {
+    return (await this._scanAll()).filter(r => r.summary?.boundTerminalId && r.summary.hasLiveProcess);
+  }
+
   async listSwarms() {
     const records = await this._scanAll();
     return records.map((r) => r.summary);

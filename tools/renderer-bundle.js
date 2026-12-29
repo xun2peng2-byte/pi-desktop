@@ -120,10 +120,22 @@ function removeBundledSources(appDir, rendererDir, files) {
   return { kept, removed, removedBytes };
 }
 
+function bundleWorkbench(rendererDir, minify) {
+  const dir = path.join(rendererDir, "workbench");
+  if (!fs.existsSync(dir)) return;
+  const entryPoints = fs.readdirSync(dir).filter(name => name.endsWith(".mjs") && name !== "ui.mjs")
+    .map(name => path.join(dir, name));
+  if (!entryPoints.length) return;
+  require("esbuild").buildSync({ entryPoints, bundle: true, splitting: true, format: "esm", target: "chrome120",
+    charset: "utf8", minify, allowOverwrite: true, outdir: dir, chunkNames: "shared/[name]-[hash]",
+    outExtension: { ".js": ".mjs" } });
+}
+
 function bundleRenderer({ appDir, minify = false }) {
   const rendererDir = path.join(appDir, "src", "renderer");
   const htmlFile = path.join(rendererDir, "index.html");
   const html = fs.readFileSync(htmlFile, "utf8");
+  bundleWorkbench(rendererDir, minify);
   const script = buildScriptBundle(rendererDir);
   const style = buildStyleBundle(rendererDir, html);
   if (minify) {

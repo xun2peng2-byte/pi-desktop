@@ -135,4 +135,4 @@ function createWorkspaceEntrySearch({ fs, path, git, cacheMs = DEFAULT_CACHE_MS,
   };
 }
 
-module.exports = { createWorkspaceEntrySearch, fileEntries, isSearchableFile };
+module.exports = { walkFiles, createWorkspaceEntrySearch, fileEntries, isSearchableFile };

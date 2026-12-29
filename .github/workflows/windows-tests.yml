@@ -1,0 +1,57 @@
+name: Windows checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: windows-2025
+    env:
+      ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.20.0
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Install locked dependencies
+        run: pnpm.cmd install --frozen-lockfile
+      - name: Prepare Electron
+        run: node tools/prepare-electron.js
+      - name: Prepare Pi
+        run: node -e "require('./tools/pi-runtime').ensureHealthyVendored().catch(error => { console.error(error); process.exit(1); })"
+      - name: Build the native usage parser for parity tests
+        run: node tools/build-native-usage.js --required
+      - name: Check source, IPC and regression tests
+        run: pnpm.cmd test
+      - name: Exercise the hidden desktop workbench
+        run: pnpm.cmd run smoke:workbench
+      - name: Exercise the mobile browser and local relay
+        run: pnpm.cmd run smoke:mobile
+
+  android:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Install Android 37 platform and build tools
+        run: |
+          & (Join-Path $env:ANDROID_HOME 'cmdline-tools\latest\bin\sdkmanager.bat') 'platforms;android-37.0' 'build-tools;36.0.0'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check PI Remote and build debug, preview and release packages
+        run: .\android\gradlew.bat -p android --no-daemon --no-configuration-cache --console=plain :app:test :app:lintRelease :app:lintPreview :app:assembleDebug :app:assemblePreview :app:assembleRelease

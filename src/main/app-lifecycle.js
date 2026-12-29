@@ -37,17 +37,28 @@ async function removeMessagelessSessions({ channelManager, listMessagelessSessio
 }
 
 function schedulePiMaintenance({ startupWarmup, piMaintenance, smokeLog }) {
-  startupWarmup.then(() => setTimeout(() => {
-    piMaintenance.ensureAndUpdate().then(({ health, update }) => {
-      if (health.action && health.action !== "none") smokeLog(`vendored pi ${health.action}: v${health.version || "?"}`);
-      if (update && update.updated) smokeLog(`pi background-updated to v${update.version}`);
-    }).catch((error) => smokeLog(`pi bootstrap failed: ${error && error.message}`));
-  }, 3000));
+  let stopped = false;
+  let timer;
+  startupWarmup.then(() => {
+    if (stopped) return;
+    timer = setTimeout(() => {
+      piMaintenance.ensureAndUpdate().then(({ health, update }) => {
+        if (health.action && health.action !== "none") smokeLog(`vendored pi ${health.action}: v${health.version || "?"}`);
+        if (update && update.updated) smokeLog(`pi background-updated to v${update.version}`);
+      }).catch((error) => smokeLog(`pi bootstrap failed: ${error && error.message}`));
+    }, 3000);
+    timer.unref?.();
+  });
+  return () => { stopped = true; clearTimeout(timer); };
 }
 
 function scheduleUpdateChecks(checkForUpdatesAndNotify) {
-  setTimeout(() => checkForUpdatesAndNotify(), 8000);
-  setInterval(() => checkForUpdatesAndNotify(), 10 * 60 * 1000);
+  const check = () => Promise.resolve().then(checkForUpdatesAndNotify).catch(error => console.warn(errorText(error)));
+  const initial = setTimeout(check, 8000);
+  const recurring = setInterval(check, 10 * 60 * 1000);
+  initial.unref?.();
+  recurring.unref?.();
+  return () => { clearTimeout(initial); clearInterval(recurring); };
 }
 
 async function initializeStartup(rawOptions) {
@@ -125,8 +136,8 @@ async function initializeStartup(rawOptions) {
     .then(() => resolvePiCli() ? prepareProject(startupCwd) : undefined)
     .catch((error) => smokeLog(`startup prewarm failed: ${error && error.message}`));
   if (!silentTest) {
-    schedulePiMaintenance({ startupWarmup, piMaintenance, smokeLog });
-    scheduleUpdateChecks(checkForUpdatesAndNotify);
+    startup.stopMaintenance = schedulePiMaintenance({ startupWarmup, piMaintenance, smokeLog });
+    startup.stopUpdates = scheduleUpdateChecks(checkForUpdatesAndNotify);
   }
   scheduleSmokeActions(options);
   app.on("activate", () => {
@@ -143,67 +154,50 @@ function registerShutdown(options) {
   let shutdownStarted = false;
   let shutdownCompleted = false;
 
+  app.on("will-quit", () => options.smokeLog?.("will quit"));
+  app.on("quit", (_event, exitCode) => options.smokeLog?.("quit code=" + exitCode));
   app.on("window-all-closed", () => {
+    options.smokeLog?.("all windows closed");
     if (processRef.platform !== "darwin") app.quit();
   });
+  const state = options.startup || {};
   app.on("before-quit", (event) => {
+    options.smokeLog?.("before quit completed=" + shutdownCompleted);
     if (shutdownCompleted) return;
-    if (shutdownStarted) {
-      if (event && typeof event.preventDefault === "function") event.preventDefault();
-      return;
-    }
-    if (typeof confirmExit === "function" && !confirmExit()) {
-      if (event && typeof event.preventDefault === "function") event.preventDefault();
-      return;
-    }
-    shutdownStarted = true;
-    const current = typeof options.getServices === "function"
-      ? { ...options, ...(options.getServices() || {}) }
-      : options;
-    const {
-      devReloader, piMaintenance, frontendPackager, sitePublisher, dbManager,
-      visionBridge, browserManager, imageGenerationBridge, artifactBridge, memoryService, sshManager,
-      externalMcp, piWorkerBridge, piWorkerManager, remoteControl, channelManager, terminalManager,
-    } = current;
-    if (devReloader) devReloader.stop();
-    if (piMaintenance) piMaintenance.shutdown();
-    if (frontendPackager) frontendPackager.shutdown();
-    if (sitePublisher) sitePublisher.shutdown();
-    if (dbManager) dbManager.shutdown();
-    if (piWorkerManager) piWorkerManager.shutdown();
-    if (remoteControl) remoteControl.shutdown();
-    if (terminalManager) terminalManager.killAll();
-    if (channelManager) channelManager.killAllChannels();
-
-    const asyncTasks = [
-      visionBridge?.shutdown?.(),
-      browserManager?.close?.(),
-      imageGenerationBridge?.shutdown?.(),
-      artifactBridge?.shutdown?.(),
-      memoryService?.shutdown?.(),
-      sshManager?.shutdown?.(),
-      externalMcp?.shutdown?.(),
-      piWorkerBridge?.shutdown?.(),
-    ]
-      .filter((task) => task && typeof task.then === "function")
-      .map((task) => task.catch(() => {}));
-
-    if (!asyncTasks.length || !event || typeof event.preventDefault !== "function" || typeof app.quit !== "function") {
-      shutdownCompleted = true;
-      return;
-    }
-
     event.preventDefault();
-    let timer = null;
-    const deadline = new Promise((resolve) => {
-      timer = setTimeout(resolve, Math.max(100, Number(shutdownTimeoutMs) || SHUTDOWN_TIMEOUT_MS));
-      if (typeof timer.unref === "function") timer.unref();
-    });
-    Promise.race([Promise.allSettled(asyncTasks), deadline]).finally(() => {
-      if (timer) clearTimeout(timer);
-      shutdownCompleted = true;
-      app.quit();
-    });
+    if (shutdownStarted || state.confirming) return;
+    shutdownStarted = true;
+    Promise.resolve().then(() => confirmExit?.() ?? true).then(confirmed => {
+      if (!confirmed) { shutdownStarted = false; return; }
+      state.quitting = true;
+      state.stopMaintenance?.();
+      state.stopUpdates?.();
+      const s = { ...options, ...options.getServices?.() };
+      const actions = [
+        () => s.devReloader?.stop(), () => s.piMaintenance?.shutdown(),
+        () => s.frontendPackager?.shutdown(), () => s.sitePublisher?.shutdown(),
+        () => s.automation?.shutdown(), () => s.piWorkerManager?.shutdown(),
+        () => s.remoteControl?.shutdown(), () => s.terminalSwarm?.shutdown(),
+        () => s.terminalManager?.killAll(), () => s.channelManager?.killAllChannels(),
+        () => s.dbManager?.shutdown(), () => s.visionBridge?.shutdown(),
+        () => s.browserManager?.close(), () => s.imageGenerationBridge?.shutdown(),
+        () => s.artifactBridge?.shutdown(), () => s.memoryService?.shutdown(),
+        () => s.sshManager?.shutdown(), () => s.externalMcp?.shutdown(),
+        () => s.flushMetadataCache?.(), () => s.workspaceCheckpoints?.flush(),
+      ];
+      let timer;
+      const deadline = new Promise(resolve => {
+        timer = setTimeout(resolve, Math.max(100, Number(shutdownTimeoutMs) || SHUTDOWN_TIMEOUT_MS));
+        timer.unref?.();
+      });
+      const cleanup = Promise.allSettled(actions.map(action => Promise.resolve().then(action)));
+      return Promise.race([cleanup, deadline]).finally(() => {
+        clearTimeout(timer);
+        shutdownCompleted = true;
+        options.smokeLog?.("services stopped");
+        setImmediate(() => app.quit());
+      });
+    }).catch(error => { shutdownStarted = false; console.error("退出失败", error); });
   });
 }
 
@@ -214,7 +208,7 @@ function startAppLifecycle(options) {
 
 function scheduleSmokeActions({ processRef = process, getWindow, smokeLog, app, fs }) {
   const quitMs = Number(processRef.env.PI_DESKTOP_SMOKE_QUIT_MS || 0);
-  const shotPath = processRef.env.PI_DESKTOP_SMOKE_SHOT;
+  const shotPath = !app.isPackaged && processRef.env.PI_DESKTOP_SMOKE_SHOT;
   if (quitMs > 0 && shotPath) {
     setTimeout(() => {
       const win = getWindow();
@@ -231,7 +225,7 @@ function scheduleSmokeActions({ processRef = process, getWindow, smokeLog, app, 
   }
   const evaluateAt = (name, delay, expression) => {
     const value = processRef.env[name];
-    if (quitMs <= 0 || !value) return;
+    if (app.isPackaged || !(quitMs > 0) || !value) return;
     setTimeout(() => {
       const win = getWindow();
       if (win && !win.isDestroyed()) win.webContents.executeJavaScript(expression(value));
@@ -246,4 +240,4 @@ function scheduleSmokeActions({ processRef = process, getWindow, smokeLog, app, 
   }, quitMs);
 }
 
-module.exports = { createStartupState, startAppLifecycle };
+module.exports = { createStartupState, startAppLifecycle, registerShutdown, scheduleSmokeActions, scheduleUpdateChecks };

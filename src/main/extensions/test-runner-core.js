@@ -2,7 +2,7 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn, spawnSync } = require("node:child_process");
+const { spawn } = require("node:child_process");
 const { resolveGitBashPath } = require("./desktop-tools-core");
 const DEFAULT_TIMEOUT_MS = 120000;
 const APP_START_TIMEOUT_MS = 60000;
@@ -189,10 +189,11 @@ async function waitForDevToolsPort(app, userData, signal) {
 function killTree(child, force = false) {
   if (!child || child.exitCode !== null) return;
   if (process.platform === "win32") {
-    spawnSync("taskkill.exe", ["/F", "/T", "/PID", String(child.pid)], {
+    const taskkill = spawn("taskkill.exe", ["/F", "/T", "/PID", String(child.pid)], {
       stdio: "ignore",
       windowsHide: true,
     });
+    taskkill.once("error", () => child.kill());
     return;
   }
   try {

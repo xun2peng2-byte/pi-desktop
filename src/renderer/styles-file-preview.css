@@ -1,3 +1,4 @@
+@layer file-preview {
 /* ==========================================================================
    右侧栏内的项目文件树和预览
    标签栏 · 路径与操作 · 预览正文（代码 / Markdown / 表格 / 图片 / PDF / 音视频 / HTML）
@@ -137,3 +138,4 @@
 .fp-diff-head.single { grid-template-columns: 1fr; }
 .fp-editor .cm-mergeView { height: 100%; overflow: auto; }
 .fp-editor .cm-mergeViewEditor + .cm-mergeViewEditor { border-left: 1px solid var(--border); }
+}

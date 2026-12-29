@@ -92,6 +92,7 @@ window.GitPanelEvents = {
     if (id === "gp-init-repo") return initRepo(btn);
     if (id === "gp-open-project") return document.getElementById("btn-add-project")?.click();
     if (id === "gp-clone-repo") return cloneRepository();
+    if (id === "gp-stashes") return openGitHistory({ root: gp.cwd, refresh: refreshAll });
     if (id === "gp-refresh" || id === "gp-retry") return refreshAll();
     if (id === "gp-frontend-pack") return openFrontendPack();
     if (id === "gp-site-publish") return openSitePublish();
@@ -460,6 +461,7 @@ window.GitPanelEvents = {
   // ---------------------------------------------------------------------------
 
   function dispatchFileAction(act, m) {
+    if (act === "history") return openGitHistory({ root: gp.cwd, file: m.path });
     if (act === "commit") return focusCommitFor(m.key);
     if (act === "diff") {
       const row = panelEl().querySelector(`.gp-file[data-key="${CSS.escape(m.key)}"]`);

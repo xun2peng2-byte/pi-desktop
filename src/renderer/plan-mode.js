@@ -1,4 +1,4 @@
-// 计划模式（交互参照 Claude Code），只有 Pi 内核支持（依赖会话里的 pi 扩展）：
+// 计划模式（交互参照 Claude Code），三个内核共享会话计划开关：
 // - 进入 / 退出：输入框里 Shift+Tab、工具栏「计划」开关、命令面板，或发送「/plan 要做的事」；
 //   模型也可以对大改动主动进入（enter_plan_mode）。开关按会话记录，开着时输入框显示计划模式提示；
 // - 模型调研完调用 exit_plan_mode：方案以卡片显示在聊天里，下面是「1 按方案执行 / 2 编辑方案后执行 / 3 继续完善」；
@@ -22,7 +22,7 @@ window.PlanMode = (() => {
   let defaultPlaceholder = "";
 
   const button = () => document.getElementById("plan-mode-toggle");
-  const supported = () => !state.session?.backend || state.session.backend === "pi";
+  const supported = () => !state.session?.backend || ["pi", "codex", "antigravity-acp"].includes(state.session.backend);
   const realFile = (value) => typeof value === "string" && !!value && !value.startsWith("ephemeral");
 
   // -------------------------------------------------------------------------

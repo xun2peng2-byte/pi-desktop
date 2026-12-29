@@ -1,0 +1,77 @@
+"use strict";
+
+const path = require("node:path");
+const fs = require("node:fs");
+const { errorText } = require("./error-text");
+const { forkUserMessage, sendCommand: sendAgentCommand } = require("./agent-ipc");
+const { ExternalMcpServer } = require("./external-mcp");
+const { RemoteControlManager } = require("./remote-control");
+const { createRemoteFileReader } = require("./remote-files");
+
+function createRemoteServices({ app, ipcMain, configStore, credentialCodec, channelManager, emptyProjectCwd, sendToRenderer, dbManager, sshManager, browserManager, memoryService, visionBridge, imageGenerationBridge, piWorkerManager, nativeImage, powerMonitor, powerSaveBlocker, getProjects, listSessions, listedSession, shell, workspaceCheckpoints, getWindow }) {
+  const externalMcp = new ExternalMcpServer({
+    configStore,
+    codec: credentialCodec,
+    homeDir: app.getPath("home"),
+    version: app.getVersion(),
+    getDefaultCwd: () => channelManager.getCurrentCwd() || emptyProjectCwd,
+    sendToRenderer,
+    dbManager,
+    sshManager,
+    browserManager,
+    memoryService,
+    visionBridge,
+    imageGenerationBridge,
+    piWorkerManager,
+  });
+  externalMcp.registerIpc(ipcMain);
+  const remoteFileReader = createRemoteFileReader({ fs, path, nativeImage });
+  const remoteControl = new RemoteControlManager({
+    configStore,
+    attachmentRoot: path.join(app.getPath("userData"), "remote-attachments"),
+    powerMonitor, powerSaveBlocker,
+    codec: credentialCodec,
+    sendToRenderer,
+    getSnapshot: () => channelManager.getActiveBundle(),
+    getNavigation: async () => ({ projects: getProjects(), sessions: await listSessions() }),
+    listedSession,
+    getPendingUi: () => channelManager.getActivePendingUi(),
+    sendCommand: (command) => sendAgentCommand(channelManager, command),
+    switchProject: (cwd) => channelManager.connectProject(cwd),
+    switchSession: (file) => channelManager.switchToSession(file),
+    newSession: (cwd) => channelManager.newSession(cwd),
+    createRemoteSession: (cwd) => channelManager.createRemoteSession(cwd),
+    changeRemoteSetting: (...args) => channelManager.changeRemoteSetting(...args),
+    readOlderPage: (file, cursor) => channelManager.historyStore.readOlderPage(file, cursor),
+    hostName: require("node:os").hostname(),
+    readProjectFile: ({ cwd, path: target }) => remoteFileReader.read({ cwd, target }),
+    readProjectFileChunk: ({ cwd, path: target, offset, expectedSize, expectedMtime }) =>
+      remoteFileReader.readChunk({ cwd, target, offset, expectedSize, expectedMtime }),
+    editMessage: async ({ selector, message }) => {
+      const result = await forkUserMessage(channelManager, fs, shell, configStore, { ...selector, discardSource: true }, workspaceCheckpoints);
+      if (!result.ok) throw new Error(result.error || "编辑消息失败");
+      const response = await sendAgentCommand(channelManager, { type: "prompt", message });
+      if (!response || response.success === false) throw new Error(response && response.error || "重新发送消息失败");
+      return response;
+    },
+    isActiveSession: (file) => {
+      const active = channelManager.activeChannel();
+      return !!active && active.sessionFile === file;
+    },
+    // 手机可以打开任意会话：后台无头挂载，桌面当前显示的会话不受影响。
+    mountSession: (file) => channelManager.mountSessionHeadless(file),
+    getSessionBundle: (file) => channelManager.getSessionBundle(file),
+    getSessionPendingUi: (file) => channelManager.getSessionPendingUi(file),
+    channelStates: () => channelManager.channelStates(),
+    pendingUiByFile: () => channelManager.pendingUiByFile(),
+    isDesktopFocused: () => !!getWindow()?.isFocused(),
+    defaultRelayUrl: process.env.PI_DESKTOP_REMOTE_RELAY_URL || require("./site-endpoints").relayUrl,
+    defaultLanRelayUrl: process.env.PI_DESKTOP_REMOTE_LAN_RELAY_URL || "",
+    defaultWebUrl: process.env.PI_DESKTOP_REMOTE_WEB_URL || require("./site-endpoints").webUrl,
+  });
+  remoteControl.registerIpc(ipcMain);
+  remoteControl.resume().catch((error) => console.warn("[remote-control] resume failed:", errorText(error)));
+  return { externalMcp, remoteControl };
+}
+
+module.exports = { createRemoteServices };

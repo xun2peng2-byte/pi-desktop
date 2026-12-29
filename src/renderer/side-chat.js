@@ -53,7 +53,7 @@ window.SideChat = (() => {
     groups.delete(previousKey);
   }
 
-  function open(selection = "", draft = "", create = false) {
+  function open(selection = "", draft = "", create = false, submit = false) {
     sync();
     if (!group) {
       group = { tabs: [], active: null, open: false };
@@ -73,6 +73,7 @@ window.SideChat = (() => {
     group.open = true;
     display();
     input.focus();
+    if (submit && draft) void send(tab, draft, true);
   }
 
   function collapse() {
@@ -387,5 +388,5 @@ window.SideChat = (() => {
       else button("collapse").click();
     }
   });
-  return { open, collapse, sync, adopt };
+  return { open, collapse, sync, adopt, sideModel };
 })();

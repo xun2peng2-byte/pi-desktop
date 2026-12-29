@@ -449,7 +449,8 @@ function buildToolDefinitions() {
         inputSchema: {
           type: "object",
           properties: {
-            action: { type: "string", enum: ["list", "save", "delete"] },
+            action: { type: "string", enum: ["list", "save", "delete", "search"] },
+            query: { type: "string", maxLength: 4096 },
             id: { type: "string", description: "Existing memory id for update/delete" },
             revision: { type: "integer", minimum: 1, description: "Latest revision from list, required for update/delete" },
             scope: { type: "string", enum: ["global", "project"] },
@@ -747,7 +748,8 @@ class ExternalMcpServer {
         timeoutMs: CLAUDE_CLI_TIMEOUT_MS,
       });
     } catch (error) {
-      throw new Error(`无法启动 Claude Code CLI（${cli}）：${errorText(error)}`, { cause: error });
+      const message = secret ? errorText(error).split(secret).join(maskToken(secret)) : errorText(error);
+      throw new Error(`无法启动 Claude Code CLI（${cli}）：${message}`);
     }
     if (result.timedOut) throw new Error(`Claude Code CLI 执行超时（${Math.round(CLAUDE_CLI_TIMEOUT_MS / 1000)} 秒）`);
     const output = `${result.stderr || ""}\n${result.stdout || ""}`.trim();
@@ -865,7 +867,7 @@ class ExternalMcpServer {
       claudeCode: this.inspectClaudeCodeConfig(),
       claudeCommand: this.claudeCommand({ revealToken }),
       snippet: JSON.stringify(this.clientSnippet({ revealToken }), null, 2),
-      rawSnippet: JSON.stringify(this.clientSnippet({ revealToken: true }), null, 2),
+      ...(revealToken ? { rawSnippet: JSON.stringify(this.clientSnippet({ revealToken: true }), null, 2) } : {}),
     };
   }
 
@@ -1213,13 +1215,17 @@ class ExternalMcpServer {
       };
     }
 
+    return this.invokeService(name, args, context);
+  }
+
+  async invokeService(name, args, context) {
     try {
       if (name === "database") return await this.callDatabase(args, context.signal);
       if (name === "ssh_list") return this.callSshList();
       if (name === "ssh_exec") return await this.callSshExec(args, context.signal);
       if (name === "ssh_transfer") return await this.callSshTransfer(args, context.signal);
       if (name === "browser") return await this.callBrowser(args, context);
-      if (name === "memory") return this.callMemory(args);
+      if (name === "memory") return await this.callMemory(args);
       if (name === "describe_image") return await this.callVision(args);
       if (name === "generate_image") return await this.callImage(args);
       if (name.startsWith("pi_worker_")) return await executeWorkerTool(this.services.worker, name, args, { signal: context.signal });
@@ -1318,10 +1324,10 @@ class ExternalMcpServer {
     return { content };
   }
 
-  callMemory(args) {
+  async callMemory(args) {
     const memory = this.services.memory;
     const cwd = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd.trim() : this.getDefaultCwd();
-    const result = memory.handle({ ...args, cwd, sessionFile: "" }, true);
+    const result = await memory.handle({ ...args, cwd, sessionFile: "" }, true);
     return { content: [{ type: "text", text: JSON.stringify(result) }] };
   }
 
@@ -1371,6 +1377,7 @@ module.exports = {
   FEATURE_SPECS,
   SERVER_NAME,
   SUPPORTED_PROTOCOLS,
+  TOOL_CATALOG,
   claudeCliEnv,
   findClaudeCli,
   formatDatabaseResult,

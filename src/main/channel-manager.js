@@ -321,12 +321,15 @@ function createChannelManager(deps) {
     getSwitchChannelBackend: () => switchChannelBackend,
   });
 
-  function rekeyChannel(channel, sessionFile) {
+  function rekeyChannel(channel, sessionFile, reportedId) {
     const previousFile = channel.sessionFile;
     const wasActive = state.activeKey === previousFile;
     if (previousFile && pool.get(previousFile) === channel) pool.delete(previousFile);
     channel.sessionFile = sessionFile;
-    if (workspaceCheckpoints) workspaceCheckpoints.rekeySession(previousFile, sessionFile);
+    // The same RPC process can switch to a different conversation. Its
+    // checkpoints belong to the original session, not to the process.
+    if (workspaceCheckpoints && reportedId && reportedId === channel.sessionId &&
+        previousFile?.startsWith("ephemeral-")) workspaceCheckpoints.rekeySession(previousFile, sessionFile);
     const settings = sessionSettings.get(sessionFile);
     channel.settings = settings ? sessionSettingsApi.cloneSessionSettings(settings) : null;
     channel.settingsSyncToken = (channel.settingsSyncToken || 0) + 1;
@@ -406,14 +409,19 @@ function createChannelManager(deps) {
     const resolvedInitialThinkingLevel = (isAcp || isCodex) && !resumeSessionFile && typeof getLastSelectedThinkingLevel === "function"
       ? getLastSelectedThinkingLevel()
       : null;
+    const desktop = (isAcp || isCodex || deps.workersEnabled?.()) ? deps.createDesktopTools?.(() => ({
+      backend: targetBackend, cwd, sessionFile: client.session?.file || client.sessionFile || channel.sessionFile,
+      mode: client.session?.permissionMode || client.acpState?.currentMode,
+      running: client.running && !channel.dead, busy: client.busy || client.streaming || channel.streaming || channel.promptPending,
+    }), !isAcp && !isCodex) : null;
     const client = isAcp
       ? new AntigravityAcpClient({
         sessionsRoot: typeof getSessionsRoot === "function" ? getSessionsRoot() : null,
         binaryPath: antigravityAcp && typeof antigravityAcp.resolveBinary === "function" ? antigravityAcp.resolveBinary() : null,
         permissionMode: antigravityAcp && typeof antigravityAcp.getPermissionMode === "function" ? antigravityAcp.getPermissionMode() : "inherit",
-        getSessionConfig: getAcpSessionConfig,
+        desktop, getSessionConfig: getAcpSessionConfig,
       })
-      : isCodex ? new CodexAdapter({ sessionsRoot: getSessionsRoot(), codexKernel, artifactBridge }) : new PiRpcClient();
+      : isCodex ? new CodexAdapter({ sessionsRoot: getSessionsRoot(), codexKernel, artifactBridge, desktop }) : new PiRpcClient();
     const channel = {
       client,
       remoteOnly,
@@ -437,6 +445,10 @@ function createChannelManager(deps) {
       settings: null,
       operationTail: null,
     };
+    if (desktop) {
+      client.desktop = desktop;
+      desktop.emitUi = event => runtime.forwardChannelEvent(channel, event);
+    }
     client.on("event", (msg) => runtime.forwardChannelEvent(channel, msg));
     client.on("session_updated", () => {
       channel.bundleCache.invalidate();
@@ -445,6 +457,7 @@ function createChannelManager(deps) {
       if (isAcp || isCodex) channel.staticExtrasPromise = null;
     });
     client.on("exit", (info) => {
+      void desktop?.shutdown();
       startingChannels.delete(channel);
       channel.dead = true;
       channel.pendingUi.clear();
@@ -481,7 +494,12 @@ function createChannelManager(deps) {
         });
         smokeLog(`${targetBackend} started cwd=${cwd}`);
       } else {
-        client.start({ cwd, cliPath, env: agentEnvironment, forkFrom });
+        if (desktop) {
+          const endpoint = await desktop.attach();
+          agentEnvironment.PI_DESKTOP_WORKER_URL = endpoint.url;
+          agentEnvironment.PI_DESKTOP_WORKER_AUTH = endpoint.headers[0].value;
+        }
+        client.start({ cwd, cliPath, env: { ...agentEnvironment, ...deps.getHookEnvironment?.() }, forkFrom });
         smokeLog(`rpc started cwd=${cwd}`);
       }
       const stateRes = await client.sendCommand({ type: "get_state" }, { timeoutMs: 30000 });
@@ -498,6 +516,7 @@ function createChannelManager(deps) {
         }
       }
       channel.sessionFile = stateRes.data.sessionFile || `ephemeral-${channel.id}`;
+      channel.sessionId = stateRes.data.sessionId;
       channel.freshEmpty = !forkFrom && !resumeSessionFile && !(stateRes.data && stateRes.data.messageCount > 0);
       channel.initialStateResponse = stateRes;
       sessionSettingsApi.replaceSessionSettings(channel, stateRes.data);
@@ -525,6 +544,7 @@ function createChannelManager(deps) {
       return channel;
     } catch (err) {
       client.stop();
+      await desktop?.shutdown();
       startupError = err;
     } finally {
       startingChannels.delete(channel);
@@ -648,7 +668,7 @@ function createChannelManager(deps) {
       return {
         ...bundle,
         // RPC 快照不包含桌面端自动续跑的等待期，重挂时以频道的实时状态为准。
-        state: bundle.state && { ...bundle.state, backend: channel.backend, isStreaming: channel.streaming,
+        state: bundle.state && { ...bundle.state, planMode: !!deps.planModeStore?.isOn(channel.sessionFile), backend: channel.backend, isStreaming: channel.streaming,
           ...(channel.selectionError ? { model: null, selectionError: channel.selectionError } : {}) },
         errors: channel.selectionError ? [...bundle.errors, channel.selectionError] : bundle.errors,
         kernels: kernels.describe(),
@@ -841,6 +861,7 @@ function createChannelManager(deps) {
   });
 
   const remoteChannels = createRemoteChannels({
+    planModeStore: deps.planModeStore, broadcastPlanMode: deps.broadcastPlanMode,
     pool, state, kernels, isChannelBusy, spawnChannel, disposeChannel, getPreferredBackend,
     mountSessionHeadless: navigation.mountSessionHeadless, runChannelOperation,
     syncSessionSettings: sessionSettingsApi.syncSessionSettings, channelBundle, sendToRenderer, now,

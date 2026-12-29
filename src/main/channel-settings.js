@@ -63,7 +63,8 @@ function createChannelSettings({ sessionSettings, getLastSelectedModel, getLastS
         if (clearOnFailure) clear(channel, expectedSessionFile);
         return { ok: false, settings: null, stale: true, stateResponse: response, sessionFile: channel.sessionFile };
       }
-      if (reportedFile !== channel.sessionFile) rekeyChannel(channel, reportedFile);
+      if (reportedFile !== channel.sessionFile) rekeyChannel(channel, reportedFile, response.data.sessionId);
+      channel.sessionId = response.data.sessionId;
       const settings = replace(channel, response.data);
       if (invalidateBundle) channel.bundleCache.invalidate();
       return { ok: true, settings, stateResponse: response, sessionFile: channel.sessionFile };

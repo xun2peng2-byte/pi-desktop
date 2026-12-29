@@ -1,3 +1,4 @@
+@layer session-inspector {
 .session-workspace {
   --session-inspector-width: 360px;
   position: relative;
@@ -301,4 +302,5 @@ body.col-resizing-inspector * { cursor: col-resize !important; }
 
 @media (max-width: 700px) {
   .session-workspace.inspector-open .chat-surface { visibility: hidden; pointer-events: none; }
+}
 }

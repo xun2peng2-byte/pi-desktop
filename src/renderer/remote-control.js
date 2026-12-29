@@ -10,9 +10,9 @@ let remotePoll = null;
 let remoteRevision = 0;
 let remoteConfirm = null;
 let remoteThreads = null;
-const DEFAULT_REMOTE_RELAY_URL = "wss://140.233.175.39/pi-desktop/remote-ws";
-const DEFAULT_REMOTE_WEB_URL = "https://140.233.175.39/pi-desktop/remote/";
-const REMOTE_ANDROID_URL = "https://140.233.175.39/pi-desktop/android/";
+const DEFAULT_REMOTE_RELAY_URL = "wss://sub.superlower.bond/pi-desktop/remote-ws";
+const DEFAULT_REMOTE_WEB_URL = "https://sub.superlower.bond/pi-desktop/remote/";
+const REMOTE_ANDROID_URL = "https://sub.superlower.bond/pi-desktop/android/";
 
 function remoteButton(label, className, action) {
   const button = document.createElement("button");
@@ -495,7 +495,7 @@ function renderRemoteControl() {
   const fields = document.createElement("div");
   fields.className = "remote-control-fields";
   const relay = remoteField("中继 WebSocket", status.relayUrl || DEFAULT_REMOTE_RELAY_URL, "wss://example.com/remote-ws");
-  const lan = remoteField("局域网中继（可选，直连加速）", status.lanRelayUrl || "", "ws://192.168.1.10:18789/remote-ws");
+  const lan = remoteField("局域网中继（可选，直连加速）", status.lanRelayUrl || "", "ws://relay.local:18789/remote-ws");
   const web = remoteField("手机控制页面", status.webUrl || DEFAULT_REMOTE_WEB_URL, "https://example.com/remote/");
   relay.input.disabled = !!status.active;
   lan.input.disabled = !!status.active;

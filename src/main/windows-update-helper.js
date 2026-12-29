@@ -22,7 +22,7 @@ async function waitForExit(pid) {
   throw new Error("等待 PI Desktop 退出超时，未替换文件");
 }
 
-async function run({ src, dst, pid, exe, nodeRelative, excludes, excludeDirs }) {
+async function run({ src, dst, pid, exe, nodeRelative, excludes, excludeDirs, restart = true }) {
   const root = path.dirname(src);
   const backup = path.join(root, "backup-app");
   const log = fs.openSync(path.join(root, "apply-update.log"), "a");
@@ -45,6 +45,7 @@ async function run({ src, dst, pid, exe, nodeRelative, excludes, excludeDirs }) 
       "/XJ", "/NFL", "/NDL", "/NJH", "/NJS", "/NP", "/R:3", "/W:1", "/MT:8"], 7, 300000);
   }
   async function relaunch() {
+    if (!restart) return;
     const child = spawn(exe, [], { cwd: path.dirname(exe), detached: true, stdio: "ignore", env });
     await once(child, "spawn");
     child.unref();

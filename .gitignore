@@ -17,13 +17,12 @@ native/usage-parser/target/
 
 *.log
 
-# 测试文件仅在本地保留，不提交到仓库
-# 已被 Git 跟踪的测试文件需取消跟踪，以下忽略规则才会生效
-test/
-tests/
-__tests__/
-*.test.*
-*.spec.*
+# 自动化用例纳入版本管理，调试脚本和截图仍只留在本机
+/test/*
+!/test/*.test.js
+!/test/*-smoke.js
+!/test/fixtures/
+!/test/helpers/
 
 # 测试 / 调试副产物
 # .tmp-e2e：cdp-db-result-tabs-check.js 的临时数据库

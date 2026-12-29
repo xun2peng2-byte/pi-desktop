@@ -121,6 +121,11 @@ function randomBytes(size) {
   return value;
 }
 
+function migrateRelay(relay) {
+  return /^wss:\/\/140\.233\.175\.39\/pi-desktop\/remote-ws$/.test(relay)
+    ? "wss://sub.superlower.bond/pi-desktop/remote-ws" : relay;
+}
+
 function assertRelayUrl(relayUrl) {
   const relay = new URL(relayUrl);
   const local = ["localhost", "127.0.0.1", "[::1]"].includes(relay.hostname)
@@ -142,7 +147,7 @@ function pairingFromHash() {
   if (!SESSION_ID_PATTERN.test(pairing.sessionId)) throw new Error("配对会话无效");
   const relayUrls = Array.isArray(pairing.relayUrls) && pairing.relayUrls.length ? pairing.relayUrls : [pairing.relayUrl];
   for (const relayUrl of relayUrls) assertRelayUrl(relayUrl);
-  return { sessionId: pairing.sessionId, secret: pairing.secret, relayUrls, hostName: pairing.hostName };
+  return { sessionId: pairing.sessionId, secret: pairing.secret, relayUrls: relayUrls.map(migrateRelay), hostName: pairing.hostName };
 }
 
 function pairingStorageKey() {
@@ -164,7 +169,8 @@ function recallPairing() {
     if (!raw) return null;
     const pairing = JSON.parse(raw);
     if (!pairing || !SESSION_ID_PATTERN.test(pairing.sessionId) || typeof pairing.secret !== "string") return null;
-    for (const relayUrl of pairing.relayUrls || []) assertRelayUrl(relayUrl);
+    pairing.relayUrls = (pairing.relayUrls || []).map(migrateRelay);
+    for (const relayUrl of pairing.relayUrls) assertRelayUrl(relayUrl);
     return pairing;
   } catch {
     return null;
@@ -558,6 +564,15 @@ function applyPayload(payload) {
   if (!acceptSeq(payload)) return undefined;
   if (payload.type === "screen_state") return updateScreen(payload.screen);
   if (payload.type === "session_index") return applyIndex(payload.index);
+  if (payload.type === "agent_status" && payload.file === state.current) {
+    if (payload.alert) { showNotice("协作任务 · " + payload.alert); notifyUser(payload.alert); }
+    return;
+  }
+  if (payload.type === "automation_result") {
+    showNotice(payload.title + " · " + payload.status);
+    notifyUser(payload.title + " · " + payload.status);
+    return;
+  }
   if (payload.type === "session_snapshot") return applySessionSnapshot(payload);
   if (payload.type === "snapshot") return applyDesktopSnapshot(payload);
   if (payload.type === "events") return applyEvents(payload);
@@ -2823,15 +2838,15 @@ function renderSessionHeader() {
 function renderComposer(entry = currentSession()) {
   const online = state.desktopOnline && entry?.loaded;
   const running = !!entry?.running;
-  const canSteer = entry?.bundle?.state?.backend !== "antigravity-acp";
+  const acp = entry?.bundle?.state?.backend === "antigravity-acp";
   const hasText = !!elements.prompt.value.trim();
   elements.abort.hidden = !running;
   elements.abort.disabled = !online;
-  elements.submit.hidden = running && (!canSteer || !hasText);
-  elements.submit.disabled = !online || !!entry?.interaction || !hasText || (running && !canSteer);
+  elements.submit.hidden = running && !hasText;
+  elements.submit.disabled = !online || !!entry?.interaction || !hasText;
   elements.submit.setAttribute("aria-label", running ? "补充指令" : "发送");
   elements.prompt.placeholder = !online ? "等待电脑连接…" : entry.interaction ? "请先处理待确认请求"
-    : running ? (canSteer ? "补充指令" : "等待本轮完成") : "发送消息";
+    : running ? (acp ? "中断生成并补充指令" : "补充指令") : "发送消息";
 }
 
 // --- 发送与启动 -----------------------------------------------------------
@@ -2947,15 +2962,79 @@ if (elements.newSession) elements.newSession.addEventListener("click", () => req
 if (elements.themeToggle) elements.themeToggle.addEventListener("click", () => cycleTheme());
 elements.sessionBack.addEventListener("click", () => elements.back.click());
 elements.sessionCreate.addEventListener("click", requestNewSession);
+async function remoteSetting(command, file) {
+  try {
+    const result = await requestDesktop(command, file).promise;
+    if (file !== state.current) return;
+    if (result?.file && result.file !== file) return openSession(result.file);
+    showNotice("已更新");
+  } catch (error) { showNotice(error.message, "error"); }
+}
+
+function sessionSettings() {
+  const bundle = currentSession()?.bundle;
+  const session = bundle?.state;
+  if (!session) return;
+  const file = state.current;
+  const options = [{ value: "plan", label: session.planMode ? "关闭计划模式" : "开启计划模式" },
+    { value: "model", label: "切换模型与内核", note: session.model?.name }];
+  if (session.model?.fastAvailable) options.push({ value: "fast", label: session.fastMode ? "关闭快速模式" : "开启快速模式",
+    note: session.backend === "antigravity-acp" ? "使用最低思考强度" : "Fast" });
+  if (bundle.thinkingLevels?.length > 1) options.push({ value: "thinking", label: "思考强度", note: session.thinkingLevel });
+  const codex = session.backend === "codex";
+  const modes = codex ? ["read-only", "workspace-write", "danger-full-access"].map(id => ({ id, name: id })) : session.acpModes;
+  if (modes?.length) options.push({ value: "permissions", label: "会话权限", note: session.permissionMode || session.acpMode });
+  openPicker({ title: "会话设置", options, onPick: key => {
+    const apply = cmd => remoteSetting(cmd, file);
+    if (key === "plan") return apply({ type: "set_plan_mode", enabled: !session.planMode });
+    if (key === "fast") return apply({ type: "set_fast_mode", enabled: !session.fastMode, modelId: session.model.id });
+    if (key === "model") return openPicker({ title: "切换模型 · 跨内核将新建会话",
+      options: bundle.models.map((m, i) => ({ value: String(i), label: m.name || m.id, note: m.provider })),
+      onPick: i => apply({ type: "set_model", provider: bundle.models[i].provider, modelId: bundle.models[i].id }) });
+    if (key === "thinking") return openPicker({ title: "思考强度", options: bundle.thinkingLevels.map(level => ({ value: level, label: level })),
+      onPick: level => apply({ type: "set_thinking_level", level }) });
+    openPicker({ title: "会话权限", options: modes.map(m => ({ value: m.id, label: m.name || m.id })),
+      onPick: mode => {
+        const confirmed = ["danger-full-access", "auto"].includes(mode);
+        if (confirmed && !window.confirm("该模式可能允许直接修改文件、执行命令和联网。确认提高权限？")) return;
+        return apply({ type: codex ? "set_codex_permission" : "set_acp_mode", mode, confirmed });
+      } });
+  } });
+}
+
+async function mobileAgents() {
+  const file = state.current;
+  try {
+    const data = await requestDesktop({ type: "agents_list" }, file).promise;
+    if (file !== state.current) return;
+    openPicker({ title: "协作任务 · " + data.budget.used + "/" + data.budget.limit + " 个进程",
+      options: data.tasks.map(task => ({ value: task.id, label: task.name + (task.alert ? " · " + task.alert : ""), note: task.status + " · " + task.model })),
+      empty: "此会话暂无协作任务", onPick: id => {
+        const task = data.tasks.find(t => t.id === id);
+        const control = (action, model) => remoteSetting({ type: "agent_control", id, action, model }, file);
+        openPicker({ title: task.name, options: [{ value: "nudge", label: "催办" }, { value: "switch-model", label: "换模型并继续" }],
+          onPick: action => {
+            if (action === "nudge") return control(action);
+            openPicker({ title: "选择模型 · 将中断并继续原任务", options: (task.kernel === "agy" ? data.swarmModels : data.models)
+              .map(label => ({ value: label, label })), onPick: model => control(action, model) });
+          } });
+      } });
+  } catch (error) { showNotice(error.message, "error"); }
+}
+
 elements.sessionMenu.addEventListener("click", () => openPicker({
   title: elements.host.textContent + " · " + elements.state.textContent,
   options: [
     { value: "refresh", label: "重新同步会话" },
+    { value: "settings", label: "模型、权限与计划" },
+    { value: "agents", label: "协作任务与蜂群" },
     { value: "power", label: "电脑电源", note: screenState?.enabled ? "熄屏在线已开启" : "熄屏在线" },
     { value: "theme", label: "切换主题", note: THEME_LABEL[RemoteStore.settings().theme] },
   ],
   onPick: value => {
     if (value === "power") return openPower();
+    if (value === "settings") return sessionSettings();
+    if (value === "agents") return mobileAgents();
     if (value === "theme") return cycleTheme();
     showNotice("正在同步会话…");
     subscribeSession(state.current);

@@ -1,6 +1,6 @@
 # PI Remote 安卓客户端
 
-安装 [PI Remote](https://140.233.175.39/pi-desktop/android/)，最低安卓版本为 8.0。它和 PI Desktop 一起使用，内核、模型账号、项目与文件仍在电脑上。无需在手机输入 ChatGPT、Google 或 API 凭据。
+安装 [PI Remote](https://sub.superlower.bond/pi-desktop/android/)，最低安卓版本为 8.0。它和 PI Desktop 一起使用，内核、模型账号、项目与文件仍在电脑上。无需在手机输入 ChatGPT、Google 或 API 凭据。
 
 ## 连接电脑
 
@@ -15,7 +15,7 @@
 
 从 1.0.5 起，打开应用时自动检查更新，成功后 30 分钟内复用结果。安卓还会安排约每 6 小时一次的联网检查，实际时间受系统调度和省电策略影响。安装包来自固定的 HTTPS 下载站，连接自建中继时也会使用这个更新源。更新无需打开电脑。
 
-1. 旧版先从[下载页](https://140.233.175.39/pi-desktop/android/)覆盖安装一次，保留原应用和配对记录。
+1. 旧版先从[下载页](https://sub.superlower.bond/pi-desktop/android/)覆盖安装一次，保留原应用和配对记录。
 2. 点会话列表左上角的电脑名称 →「应用更新」。未配对时可从欢迎页进入。这里可以手动检查或关闭自动更新。
 3. Android 12 及以上点「允许 PI Remote 安装更新」，在系统设置中允许该来源。应用退到后台且没有草稿、上传或后台同步时，会尝试免确认安装。Android 8 至 11 和需要确认的系统可点会话列表顶部的更新提示，跟随系统完成安装。安装会关闭应用。
 
@@ -28,6 +28,14 @@
 手机通过加密会话分块上传原文件，电脑校验 SHA-256 后把本地路径交给该会话。已提交的文件保存在 PI Desktop 用户数据目录的 `remote-attachments` 下，Windows 默认为 `%APPDATA%\pi-desktop\remote-attachments`。清理前请确认后续会话不再需要这些文件。上传中可以取消。网络中断时请先核对电脑是否已收到，再决定是否重发。
 
 使用支持 Fast 的 Codex 模型时，点输入框旁的闪电，或点模型 →「速度」选择标准或 Fast。也支持 `/fast`、`/fast on`、`/fast off` 和 `/fast status`。速度只影响当前会话接下来的请求，不改变思考强度。已发送消息的会话会记住选择。Fast 可能更快消耗订阅额度，具体档位由模型服务决定。
+
+### 权限、计划与协作
+
+在会话右上角「⋮」中可以打开计划模式，也可按当前内核选择 Codex 权限或 Antigravity 模式。切换前先等本轮结束。提高权限时手机会要求确认。计划模式下桌面工具限制写操作，计划提交后可在手机审阅。
+
+「协作任务」列出当前会话的执行任务和同项目在线蜂群，支持催办与切换模型，卡住或配额不足时会标记。切换执行模型会停止原任务，保留已有文件并在原目录继续。开启通知的自动化规则可发回结果摘要，请勿让任务输出凭据。手机端所有操作均需电脑端保持运行并已配对。
+
+Antigravity 的 Fast 会临时使用当前模型支持的较低思考档位，关闭后还原。运行中补充指令会中断当前生成并在原会话带上补充内容继续。
 
 ### 让电脑熄屏工作
 
@@ -63,9 +71,11 @@
 本次构建环境使用 JDK 21、Android SDK 37、Build Tools 36.0.0 和仓库内的 Gradle Wrapper。设置 `JAVA_HOME` 与 `ANDROID_HOME`。以下命令在本目录下运行。
 
 ```powershell
-.\gradlew.bat :app:test :app:lintRelease :app:assembleDebug
+.\gradlew.bat :app:test :app:lintRelease :app:assembleDebug :app:assemblePreview
 .\build-release.ps1
 ```
+
+预览版使用独立包名 cn.pidesktop.remote.preview、调试签名和独立配对存储，可与正式版共存。安装 app/build/outputs/apk/preview/app-preview.apk 后重新扫码。预览版关闭自动更新，不申请安装权限。
 
 发布脚本会核对 ZIP 对齐和 APK 签名，默认将 APK、校验文件与 `latest.json` 置于 `../release/android`。安装包名为 `cn.pidesktop.remote`。编译、静态检查和测试不需要发布密钥。
 

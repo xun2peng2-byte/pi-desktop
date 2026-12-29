@@ -312,7 +312,7 @@ const SendMode = (() => {
 })();
 
 function steerAvailable() {
-  return !!state.isStreaming && state.session?.backend !== "antigravity-acp";
+  return !!state.isStreaming;
 }
 
 /** 本次发送的实际方式：Enter/按钮用偏好，Ctrl+Enter 用另一种；不支持插话时一律排队。 */
@@ -431,7 +431,7 @@ function queueItemChip(item, qs) {
       `</div>`;
   }
   let primary;
-  if (steerAvailable()) primary = `<button class="queue-act jump" data-act="steer" data-tip="不中断当前回复，在当前步骤结束后插入这条消息">插话</button>`;
+  if (steerAvailable()) primary = `<button class="queue-act jump" data-act="steer" data-tip="${state.session?.backend === "antigravity-acp" ? "中断生成后在原会话继续" : "在当前步骤结束后插入这条消息"}">插话</button>`;
   else if (state.isStreaming) primary = `<button class="queue-act jump" data-act="jump" data-tip="立即终止当前回复并发送此消息">插队</button>`;
   else if (qs.sending) primary = '<button class="queue-act jump" data-act="jump" disabled data-tip="正在提交上一条消息">等待中</button>';
   else primary = `<button class="queue-act jump" data-act="jump" data-tip="立即发送">发送</button>`;

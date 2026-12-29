@@ -261,6 +261,10 @@ function installFromOfflineTgz(current) {
 function npmEnv() {
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
+  // Keep runtime repair independent of the signed-in user's npm cache,
+  // which can be read-only for a CI job or an isolated desktop process.
+  if (!env.npm_config_cache && !env.NPM_CONFIG_CACHE)
+    env.npm_config_cache = path.join(ROOT, "vendor", ".pi-npm-cache");
   env.npm_config_registry = env.GITHUB_ACTIONS === "true" ? NPM_REGISTRY : MIRROR_REGISTRY;
   env.npm_config_electron_mirror = "https://npmmirror.com/mirrors/electron/";
   return env;

@@ -1,3 +1,4 @@
+@layer terminal-swarm {
 /* ============================================================================
    Antigravity 蜂群可视化工作台（TerminalSwarm）
    复用终端工作区 --tw-* 语义色变量，自动适配：
@@ -2286,4 +2287,5 @@
   0% { opacity: 0.55; transform: scale(1); }
   70% { opacity: 0.08; transform: scale(1.24); }
   100% { opacity: 0; transform: scale(1.28); }
+}
 }

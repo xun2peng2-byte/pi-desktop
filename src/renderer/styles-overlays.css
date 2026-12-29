@@ -1,3 +1,4 @@
+@layer desktop {
 #em-codemode-budget { width: 110px; max-width: 100%; padding: 7px 9px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--bg); color: var(--text); font: inherit; }
 .session-branch-list { max-height: 50vh; overflow: auto; }
 .session-branch-row { display: block; width: 100%; margin: 4px 0; text-align: left; white-space: normal; }
@@ -788,3 +789,4 @@ body > .db-approval-overlay { z-index: var(--z-approval); }
 .db-approval-note { display: flex; justify-content: space-between; gap: 12px; margin: 10px 0 16px; font-size: var(--fs-sm); color: var(--text-dim); }
 .db-approval-countdown { color: var(--text-faint); font-variant-numeric: tabular-nums; }
 .notif-row.unread { box-shadow: inset 3px 0 0 var(--accent); background: color-mix(in srgb, var(--accent) 7%, transparent); }
+}

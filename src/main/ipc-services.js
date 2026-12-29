@@ -39,6 +39,8 @@ function registerGit(deps) {
     app: deps.app,
     git: deps.git,
     operations: deps.gitOps,
+    automation: deps.automation,
+    getProjects: deps.getProjects,
     packager: deps.frontendPackager,
     publisher: deps.sitePublisher,
     contextCwds: deps.contextCwds,

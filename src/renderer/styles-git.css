@@ -1,3 +1,4 @@
+@layer git {
 /* 冲突处理：三方内容与可编辑结果，不把未合并文件混入提交勾选。 */
 .gp-conflict-status { padding: 14px; border-bottom: 1px solid var(--border); }
 .gp-conflict-status p, .gp-conflict-editor > p { opacity: .8; font-size: var(--fs-sm); line-height: 1.6; }
@@ -1166,3 +1167,4 @@
 .gp-clone-bar { height: 4px; border-radius: 999px; background: var(--tint); overflow: hidden; }
 .gp-clone-bar span { display: block; height: 100%; width: 0; background: var(--accent); transition: width 0.15s var(--ease); }
 .gp-clone-stage { margin-top: 6px; font-size: var(--fs-sm); color: var(--text-dim); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}

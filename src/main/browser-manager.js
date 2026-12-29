@@ -2,22 +2,11 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { execFileSync } = require("node:child_process");
 const { BrowserSession } = require("./browser-session");
 const { redactText } = require("./browser-diagnostics");
 const { LocalBridge } = require("./local-bridge");
 
 const BODY_LIMIT = 2 * 1024 * 1024;
-function findOnPath(command, env = process.env) {
-  try {
-    const resolver = process.platform === "win32" ? "where.exe" : "which";
-    const output = execFileSync(resolver, [command], { encoding: "utf8", windowsHide: true });
-    return output.split(/\r?\n/).map((item) => item.trim()).find(Boolean) || null;
-  } catch {
-    return null;
-  }
-}
-
 function browserCandidates(env = process.env) {
   if (env.PI_DESKTOP_BROWSER_EXECUTABLE) return [env.PI_DESKTOP_BROWSER_EXECUTABLE];
   if (process.platform === "win32") {
@@ -33,7 +22,8 @@ function browserCandidates(env = process.env) {
     "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
     "/Applications/Chromium.app/Contents/MacOS/Chromium",
   ];
-  return ["google-chrome", "chromium", "chromium-browser"].map((command) => findOnPath(command)).filter(Boolean);
+  const dirs = String(env.PATH || "").split(path.delimiter).filter(dir => path.isAbsolute(dir));
+  return ["google-chrome", "chromium", "chromium-browser"].flatMap(name => dirs.map(dir => path.join(dir, name)));
 }
 
 function findBrowserExecutable(env = process.env, existsSync = fs.existsSync) {
@@ -72,10 +62,22 @@ class BrowserManager {
     const current = this.browsers.get(headless);
     if (current && current.isConnected?.() !== false) return current;
     if (this.launches.has(headless)) return this.launches.get(headless);
-    const executablePath = findBrowserExecutable(this.env, this.fs.existsSync);
+    const launch = this.launchBrowser(headless).finally(() => { this.launches.delete(headless); });
+    this.launches.set(headless, launch);
+    return launch;
+  }
+
+  async launchBrowser(headless) {
+    let executablePath;
+    for (const candidate of browserCandidates(this.env)) {
+      if (this.fs.promises ? await this.fs.promises.access(candidate, fs.constants.X_OK).then(() => true, () => false) : this.fs.existsSync(candidate)) {
+        executablePath = candidate;
+        break;
+      }
+    }
     if (!executablePath) throw new Error("未找到 Chrome、Edge 或 Chromium；请安装浏览器，或设置 PI_DESKTOP_BROWSER_EXECUTABLE");
     if (!this.playwright) this.playwright = require("playwright-core");
-    const launch = this.playwright.chromium.launch({ headless, executablePath }).then((browser) => {
+    return this.playwright.chromium.launch({ headless, executablePath }).then((browser) => {
       this.browsers.set(headless, browser);
       const disconnected = () => {
         if (this.browsers.get(headless) === browser) this.browsers.delete(headless);
@@ -86,11 +88,7 @@ class BrowserManager {
       if (browser.once) browser.once("disconnected", disconnected);
       else browser.on?.("disconnected", disconnected);
       return browser;
-    }).finally(() => {
-      this.launches.delete(headless);
     });
-    this.launches.set(headless, launch);
-    return launch;
   }
 
   async ensureSession(sessionId, cwd) {

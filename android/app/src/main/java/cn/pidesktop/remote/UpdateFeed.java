@@ -18,7 +18,7 @@ import okhttp3.Response;
 
 /** The release host is independent of pairing links, relay settings and chat messages. */
 record UpdateFeed(int code, String version, int minSdk, int size, String sha256, String notes) {
-    private static final String SITE = "https://140.233.175.39/pi-desktop/";
+    private static final String SITE = "https://sub.superlower.bond/pi-desktop/";
     private static final int MAX_APK = 32 * 1024 * 1024;
     private static final OkHttpClient HTTP = new OkHttpClient.Builder()
             .followRedirects(false).followSslRedirects(false)

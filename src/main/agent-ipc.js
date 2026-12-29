@@ -97,7 +97,8 @@ async function forkUserMessage(channelManager, fs, shell, configStore, selector,
   let restoredToken = null;
   if (request.restoreWorkspace === true) {
     if (!workspaceCheckpoints || !sourceChannel) throw new Error("当前会话没有可用的工作区检查点");
-    restoredToken = await workspaceCheckpoints.restoreBeforeMessage({ sessionFile: sourceFile, message });
+    if (!isChannelIdle(sourceChannel)) throw new Error("请等当前会话空闲再恢复文件");
+    restoredToken = await workspaceCheckpoints.restoreBeforeMessage({ sessionFile: sourceFile, message, selection: request.restoreFiles });
   }
 
   let result;
@@ -129,7 +130,7 @@ async function forkUserMessage(channelManager, fs, shell, configStore, selector,
   }
   if (request.discardSource === true && result.sourceFile) {
     try {
-      if (fs.existsSync(result.sourceFile)) await shell.trashItem(result.sourceFile);
+      if (await fs.promises.access(result.sourceFile).then(() => true, () => false)) await shell.trashItem(result.sourceFile);
       const pinned = configStore.setPinned(result.sourceFile, false);
       const archived = typeof configStore.setArchived === "function"
         ? configStore.setArchived(result.sourceFile, false).archived
@@ -151,6 +152,28 @@ async function forkUserMessage(channelManager, fs, shell, configStore, selector,
 }
 
 function registerForkIpc({ ipcMain, channelManager, fs, shell, configStore, workspaceCheckpoints, sendToRenderer }) {
+  const restoring = new Set();
+  ipcMain.handle("pi:checkpoint", async (_event, request = {}) => {
+    try {
+      const channel = channelManager.activeChannel();
+      if (!channel?.sessionFile || !workspaceCheckpoints) throw new Error("请先打开一个会话");
+      const file = channel.sessionFile;
+      assertForkSource(file, request);
+      if (request.action === "list") {
+        const message = request.selector ? await checkpointMessage(channelManager, file, request.selector) : null;
+        return { ok: true, ...await workspaceCheckpoints.timeline(file, message) };
+      }
+      if (!request.sessionFile) throw new Error("缺少会话标识");
+      if (request.action === "diff") return { ok: true, ...await workspaceCheckpoints.diff(file, request.id, request.file, request.throughHead === true) };
+      if (require("./channel-state").isChannelBusy(channel) || restoring.has(channel.cwd)) throw new Error("会话正在运行或恢复，请稍后再试");
+      restoring.add(channel.cwd);
+      try {
+        if (request.action === "undo") return { ok: true, ...await workspaceCheckpoints.undoTurn(file) };
+        if (request.action !== "restore" || !request.id || !request.selection?.length) throw new Error("无效的检查点操作");
+        return { ok: true, ...await workspaceCheckpoints.restoreTurn({ sessionFile: file, id: request.id, selection: request.selection }) };
+      } finally { restoring.delete(channel.cwd); }
+    } catch (error) { return errorResult(error); }
+  });
   ipcMain.handle("pi:workspaceRollbackPreview", async (_event, selector) => {
     try {
       const channel = channelManager.activeChannel();
@@ -174,6 +197,7 @@ function registerForkIpc({ ipcMain, channelManager, fs, shell, configStore, work
       const channel = channelManager.activeChannel();
       if (!channel || !workspaceCheckpoints) throw new Error("当前会话没有可用的工作区检查点");
       assertForkSource(channel.sessionFile, selector);
+      if (!isChannelIdle(channel)) throw new Error("请等当前会话空闲再恢复文件");
       const message = await checkpointMessage(channelManager, channel.sessionFile, selector || {});
       return { ok: true, ...(await workspaceCheckpoints.restoreTurn({ sessionFile: channel.sessionFile, message })) };
     } catch (error) {
@@ -368,8 +392,7 @@ function registerSessionArchiveIpc(deps) {
         filters: [{ name: "Markdown", extensions: ["md"] }],
       });
       if (result.canceled || !result.filePath) return { ok: true, canceled: true };
-      const md = await sessionToMarkdown(target, { title: meta?.title });
-      await fsp.writeFile(result.filePath, md, "utf8");
+      await sessionToMarkdown(target, { title: meta?.title, destination: result.filePath });
       return { ok: true, path: result.filePath };
     } catch (error) {
       return { ok: false, error: errorText(error) };

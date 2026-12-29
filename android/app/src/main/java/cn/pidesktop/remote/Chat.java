@@ -270,12 +270,11 @@ final class Chat {
     private boolean canSend() {
         return a.online && data.ready && !changing && !sending && !processing
                 && (TextUtils.getTrimmedLength(input.getText()) > 0 || !attachments.isEmpty()) && data.approvals.isEmpty()
-                && (!data.running || (!"antigravity-acp".equals(data.backend) && attachments.isEmpty()));
+                && (!data.running || attachments.isEmpty());
     }
 
     private void controls() {
         boolean allow = a.online && data.ready && !changing;
-        boolean canSteer = !"antigravity-acp".equals(data.backend);
         u.enable(send, canSend());
         boolean idle = allow && !sending && !processing && !data.running;
         u.enable(attach, idle && attachments.size() < Attachment.MAX_COUNT);
@@ -283,10 +282,10 @@ final class Chat {
         u.enable(effort, idle);
         u.enable(fast, idle);
         stop.setVisibility(data.running && allow ? View.VISIBLE : View.GONE);
-        send.setVisibility(data.running && (!canSteer || input.length() == 0) ? View.GONE : View.VISIBLE);
+        send.setVisibility(data.running && input.length() == 0 ? View.GONE : View.VISIBLE);
         send.setContentDescription(data.running ? "补充指令" : "发送");
         input.setHint(!a.online ? "等待电脑连接…" : !data.approvals.isEmpty() ? "请先处理上方的请求"
-                : data.running ? (canSteer ? "补充指令" : "等待本轮完成") : "发送消息");
+                : data.running ? (isAcp() ? "中断生成并补充指令" : "补充指令") : "发送消息");
     }
 
     void render(boolean latest) {
@@ -324,7 +323,7 @@ final class Chat {
         model.setText(data.modelLabel());
         effort.setText(levelLabel(data.effort));
         effort.setVisibility(data.levels.length() > 1 ? View.VISIBLE : View.GONE);
-        fast.setVisibility(isCodex() && !data.running ? View.VISIBLE : View.GONE);
+        fast.setVisibility((isCodex() || isAcp()) && !data.running ? View.VISIBLE : View.GONE);
         boolean enabled = data.fastMode && data.model.optBoolean("fastAvailable");
         fast.setImageDrawable(u.glyph("fast", enabled ? u.accent : u.muted, 20));
         fast.setBackground(u.ripple(enabled ? u.tint : 0, 20, 0));
@@ -338,7 +337,7 @@ final class Chat {
     private void submit() {
         if (!canSend()) return;
         String text = draft().trim();
-        if (attachments.isEmpty() && isCodex() && text.matches("(?i)/fast( +(on|off|status))?")) {
+        if (attachments.isEmpty() && (isCodex() || isAcp()) && text.matches("(?i)/fast( +(on|off|status))?")) {
             String op = text.toLowerCase(java.util.Locale.ROOT);
             if (op.endsWith("status")) u.toast(speedLabel());
             else setFast(op.endsWith("on") || !op.endsWith("off") && !data.fastMode);
@@ -388,6 +387,7 @@ final class Chat {
         });
     }
 
+    private boolean isAcp() { return "antigravity-acp".equals(data.backend); }
     private boolean isCodex() { return "codex-app-server".equals(data.model.optString("provider")) || "codex".equals(data.backend); }
 
     private String speedLabel() {
@@ -406,7 +406,7 @@ final class Chat {
     private void speeds() {
         if (!data.model.optBoolean("fastAvailable")) { u.toast(speedLabel()); return; }
         Ui.Sheet sheet = u.new Sheet("速度");
-        sheet.detail("只影响当前 Codex 会话的后续消息。Fast 可能更快消耗订阅额度。");
+        sheet.detail(isAcp() ? "快速思考使用最低强度，关闭后恢复原档位。" : "只影响当前 Codex 会话的后续消息。Fast 可能更快消耗订阅额度。");
         sheet.item("标准", !data.fastMode, () -> setFast(false));
         sheet.item("Fast", data.fastMode, () -> setFast(true));
         sheet.show();
@@ -419,14 +419,81 @@ final class Chat {
         sheet.item("重新同步", false, () -> { if (a.online) a.refresh(); else a.connect(); });
         sheet.item(a.tools.powerLabel(), false, a.tools::power);
         if (a.online && data.ready) {
+            sheet.item("协作任务与蜂群", false, this::agents);
             sheet.item("预览项目文件", false, this::pickFile);
             if (!data.running) {
+                sheet.item(data.planMode ? "关闭计划模式" : "开启计划模式", false,
+                    () -> change(obj("type", "set_plan_mode", "enabled", !data.planMode)));
+                if (isCodex() || isAcp()) sheet.item("会话权限   ·   " + data.permission, false, this::permissions);
                 sheet.item("切换模型与内核", false, this::models);
                 if (data.levels.length() > 1) sheet.item("思考强度", false, this::levels);
             }
         }
         sheet.item("管理电脑", false, a::devices);
         sheet.show();
+    }
+
+    private void permissions() {
+        Ui.Sheet sheet = u.new Sheet("会话权限");
+        if (isCodex()) {
+            for (String mode : new String[]{"read-only", "workspace-write", "danger-full-access"})
+                sheet.item(mode, data.permission.equals(mode), () -> permission(mode));
+        } else {
+            for (int i = 0; i < data.acpModes.length(); i++) {
+                JSONObject row = data.acpModes.optJSONObject(i);
+                if (row == null) continue;
+                String mode = row.optString("id");
+                sheet.item(row.optString("name", mode), data.permission.equals(mode), () -> permission(mode));
+            }
+        }
+        sheet.show();
+    }
+
+    private void permission(String mode) {
+        boolean elevated = "danger-full-access".equals(mode) || "auto".equals(mode);
+        Runnable apply = () -> change(obj("type", isCodex() ? "set_codex_permission" : "set_acp_mode",
+            "mode", mode, "confirmed", elevated));
+        if (!elevated) { apply.run(); return; }
+        Ui.Sheet sheet = u.new Sheet("确认提高权限？");
+        sheet.detail("这个模式可能允许直接修改文件、执行命令和联网。");
+        sheet.item("确认切换为 " + mode, false, apply);
+        sheet.show();
+    }
+
+    private void agents() {
+        a.command(data.file, obj("type", "agents_list"), result -> {
+            if (!a.current(this) || result == null) return;
+            JSONObject info = result.optJSONObject("data");
+            if (info == null) return;
+            JSONArray tasks = Conversation.array(info, "tasks");
+            Ui.Sheet sheet = u.new Sheet("协作任务与蜂群");
+            if (tasks.length() == 0) sheet.detail("此会话暂无协作任务");
+            for (int i = 0; i < tasks.length(); i++) {
+                JSONObject task = tasks.optJSONObject(i);
+                if (task == null) continue;
+                String id = task.optString("id");
+                sheet.item(task.optString("name") + " · " + task.optString("status") + " " + task.optString("alert"), false, () -> {
+                    Ui.Sheet actions = u.new Sheet(task.optString("model"));
+                    actions.item("催办", false, () -> agentAction(id, "nudge", ""));
+                    actions.item("切换模型并继续", false, () -> {
+                        Ui.Sheet models = u.new Sheet("选择模型 · 将中断并继续原任务");
+                        JSONArray options = Conversation.array(info, "agy".equals(task.optString("kernel")) ? "swarmModels" : "models");
+                        for (int n = 0; n < options.length(); n++) {
+                            String modelId = options.optString(n);
+                            models.item(modelId, false, () -> agentAction(id, "switch-model", modelId));
+                        }
+                        models.show();
+                    });
+                    actions.show();
+                });
+            }
+            sheet.show();
+        });
+    }
+
+    private void agentAction(String id, String action, String modelId) {
+        a.command(data.file, obj("type", "agent_control", "action", action, "id", id, "model", modelId),
+            result -> { if (result != null && a.current(this)) u.toast("已发送"); });
     }
 
     private void change(JSONObject cmd) {
@@ -444,7 +511,7 @@ final class Chat {
             }
             if (applied != null && applied.has("fastMode")) {
                 data.fastMode = applied.optBoolean("fastMode");
-                u.toast(data.fastMode ? "已开启 Fast，可能更快消耗额度" : "已切换到标准速度");
+                u.toast(isAcp() ? "已更新快速思考" : data.fastMode ? "已开启 Fast，可能更快消耗额度" : "已切换到标准速度");
             } else if (result != null) a.refresh();
             render(false);
         });
@@ -452,7 +519,7 @@ final class Chat {
 
     private void models() {
         Ui.Sheet sheet = u.new Sheet("模型与内核");
-        if (isCodex()) {
+        if (isCodex() || isAcp()) {
             TextView speed = sheet.item(speedLabel(), false, this::speeds);
             speed.setCompoundDrawablesRelativeWithIntrinsicBounds(u.glyph("fast", data.fastMode ? u.accent : u.muted, 18),
                     null, u.glyph("right", u.muted, 16), null);

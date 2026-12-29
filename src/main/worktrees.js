@@ -15,11 +15,11 @@ const UNTRACKED_COUNT_LIMIT = 200;
 const UNTRACKED_SIZE_LIMIT = 1024 * 1024;
 
 /** 文本文件的行数；过大或读不了的文件（二进制、权限）记 0。 */
-function countLines(file) {
+async function countLines(file) {
   try {
-    const stat = fs.statSync(file);
+    const stat = await fs.promises.lstat(file);
     if (!stat.isFile() || stat.size > UNTRACKED_SIZE_LIMIT) return 0;
-    const text = fs.readFileSync(file);
+    const text = await fs.promises.readFile(file);
     if (text.includes(0)) return 0;
     if (!text.length) return 0;
     let count = 0;
@@ -28,6 +28,10 @@ function countLines(file) {
   } catch {
     return 0;
   }
+}
+
+async function existsOnDisk(file) {
+  return fs.promises.access(file).then(() => true, () => false);
 }
 
 function slugify(value) {
@@ -117,7 +121,7 @@ function createWorktreeService({
   async function uniqueName(root, base) {
     for (let index = 1; index < 100; index++) {
       const name = index === 1 ? base : `${base}-${index}`;
-      if (!(await branchExists(root, BRANCH_PREFIX + name)) && !fs.existsSync(worktreeDir(root, name))) return name;
+      if (!(await branchExists(root, BRANCH_PREFIX + name)) && !await existsOnDisk(worktreeDir(root, name))) return name;
     }
     throw new Error("找不到可用的工作树名字");
   }
@@ -131,6 +135,7 @@ function createWorktreeService({
   /** 创建前的检查：仓库根目录、当前分支、主工作区是否有未提交改动（不会带进工作树）、建议的名字。 */
   async function inspect(project) {
     if (!project) throw new Error("请先选择项目");
+    if (!await existsOnDisk(project)) throw new Error("工作树项目目录不存在");
     const top = await git.repoRoot(project);
     if (!top) throw new Error("当前项目不是 Git 仓库，无法创建工作树");
     const root = path.resolve(top);
@@ -152,8 +157,8 @@ function createWorktreeService({
     const branch = BRANCH_PREFIX + slug;
     if (await branchExists(info.root, branch)) throw new Error(`分支 ${branch} 已存在，换个名字`);
     const dir = worktreeDir(info.root, slug);
-    if (fs.existsSync(dir)) throw new Error(`目录已存在：${dir}`);
-    fs.mkdirSync(path.dirname(dir), { recursive: true });
+    if (await existsOnDisk(dir)) throw new Error(`目录已存在：${dir}`);
+    await fs.promises.mkdir(path.dirname(dir), { recursive: true });
     // --relative-paths（git 2.48+）让 .git 指针用相对路径，WSL 与宿主的 git 都能解析；旧版本退回绝对路径
     let added = await git.runGit(["worktree", "add", "--relative-paths", "-b", branch, dir, "HEAD"], info.root);
     if (added.code !== 0 && /relative-paths|unknown option|usage:/i.test(`${added.stderr}${added.stdout}`)) {
@@ -161,9 +166,9 @@ function createWorktreeService({
     }
     if (added.code !== 0) throw fail("创建工作树失败", added);
     // 项目是仓库的子目录时，会话也开在工作树里对应的子目录
-    const relative = path.relative(info.root, path.resolve(project));
+    const relative = path.relative(await fs.promises.realpath(info.root), await fs.promises.realpath(project));
     const nested = relative && !relative.startsWith("..") && !path.isAbsolute(relative) ? path.join(dir, relative) : dir;
-    const cwd = fs.existsSync(nested) ? nested : dir;
+    const cwd = await existsOnDisk(nested) ? nested : dir;
     const record = {
       cwd, dir, root: info.root, project, branch, name: slug,
       base: info.branch, baseCommit: info.commit, createdAt: now(),
@@ -178,7 +183,7 @@ function createWorktreeService({
   async function status(cwd) {
     const record = store.get(cwd);
     if (!record) return null;
-    if (!fs.existsSync(record.dir)) return { ...record, missing: true };
+    if (!await existsOnDisk(record.dir)) return { ...record, missing: true };
     const lines = await changedLines(record.dir);
     const target = await currentBranch(record.root);
     const forkPoint = (await git.runGit(["merge-base", target || record.baseCommit, "HEAD"], record.dir)).stdout.trim() || record.baseCommit;
@@ -199,7 +204,7 @@ function createWorktreeService({
     const untracked = others.code === 0 ? others.stdout.split("\0").filter(Boolean) : [];
     for (const file of untracked.slice(0, UNTRACKED_COUNT_LIMIT)) {
       files.add(file);
-      additions += countLines(path.join(record.dir, file));
+      additions += await countLines(path.join(record.dir, file));
     }
     for (const file of untracked.slice(UNTRACKED_COUNT_LIMIT)) files.add(file);
     return { ...record, missing: false, target, files: files.size, additions, deletions, commits, uncommitted: lines.length };
@@ -212,7 +217,7 @@ function createWorktreeService({
   async function merge({ cwd, message = "" } = {}) {
     const record = requireRecord(cwd);
     if (isCwdBusy(cwd)) throw new Error("工作树里有会话正在运行，等它结束（或先停止）再合并");
-    if (!fs.existsSync(record.dir)) throw new Error("工作树目录已不存在，只能清理");
+    if (!await existsOnDisk(record.dir)) throw new Error("工作树目录已不存在，只能清理");
     const target = await currentBranch(record.root);
     if (!target) throw new Error("主工作区处于游离 HEAD，先切到一个分支再合并");
     if ((await git.runGit(["rev-parse", "-q", "--verify", "MERGE_HEAD"], record.root)).code === 0) {
@@ -248,7 +253,7 @@ function createWorktreeService({
   async function remove({ cwd, discard = false } = {}) {
     const record = requireRecord(cwd);
     if (isCwdBusy(cwd)) throw new Error("工作树里有会话正在运行，先停止它");
-    const exists = fs.existsSync(record.dir);
+    const exists = await existsOnDisk(record.dir);
     if (!discard && exists) {
       if ((await changedLines(record.dir)).length) throw new Error("工作树里还有未提交的改动，先合并，或选择丢弃");
       const target = await currentBranch(record.root);
@@ -267,7 +272,7 @@ function createWorktreeService({
     git.invalidateRoot(cwd);
     git.invalidateRoot(record.dir);
     try {
-      fs.rmdirSync(path.dirname(record.dir)); // 最后一个工作树清掉后，顺手删掉空的 <仓库名>.worktrees
+      await fs.promises.rmdir(path.dirname(record.dir)); // 最后一个工作树清掉后，顺手删掉空的 <仓库名>.worktrees
     } catch {
       // 还有其他工作树，或目录不为空
     }

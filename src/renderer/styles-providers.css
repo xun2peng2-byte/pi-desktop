@@ -1,3 +1,4 @@
+@layer providers {
 /* 模型与供应商（随面板懒加载）：与「设置」同一套 DSH 布局——左侧分类、右侧内容，
    子视图（添加 / 编辑 / 模型 / 导入）在右侧面板内切换，底部操作条固定。 */
 
@@ -223,4 +224,5 @@
   .prov-account-body { padding-left: 16px; }
   .prov-field, .prov-setting { grid-template-columns: 1fr; gap: 6px; }
   .prov-cost-grid { grid-template-columns: 1fr 1fr; }
+}
 }

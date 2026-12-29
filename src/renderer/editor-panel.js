@@ -309,6 +309,11 @@ window.EditorPanel = (() => {
       `    </div>` +
       `  </div>` +
       `  <div class="ui-panel-actions">` +
+      '<button type="button" class="btn" id="ep-project-search" data-tip="项目全文搜索与替换">全文</button>' +
+      '<button type="button" class="btn" id="ep-split" data-tip="与另一个已打开的文件左右分屏">分屏</button>' +
+      '<button type="button" class="btn" id="ep-ai" data-tip="发送到对话或行内修改">选区 AI</button>' +
+      '<button type="button" class="btn" id="ep-lang" data-tip="JS / TS 定义与诊断 · F12">定义</button>' +
+      '<button type="button" class="btn" id="ep-history" data-tip="当前文件的历史和逐行归属">历史</button>' +
       `    <button type="button" class="ep-quick-btn" id="ep-quick-trigger" data-tip="快速打开项目文件（${mod}P）" aria-label="快速打开文件">` +
       `      ${ICONS.search}<span class="ep-quick-btn-label">快速打开文件…</span><span class="ep-kbd">${mod}P</span>` +
       `    </button>` +
@@ -411,6 +416,9 @@ window.EditorPanel = (() => {
       }
     });
 
+    for (const name of ["project-search", "split", "ai", "lang", "history"]) {
+      el("ep-" + name)?.addEventListener("click", () => editorAction(name));
+    }
     el("ep-quick-trigger")?.addEventListener("click", () => openQuickOpen());
     el("ep-toggle-tree")?.addEventListener("click", () => {
       sidebarCollapsed = !sidebarCollapsed;
@@ -578,8 +586,58 @@ window.EditorPanel = (() => {
     if (ctxMenuState && !event.target.closest("#ep-ctx-menu")) closeCtxMenu();
   }
 
+  async function editorAction(name, jump = false) {
+    try {
+      const ws = activeWs();
+      const root = currentCwd;
+      const tab = ws.tabs.find(t => t.view?.hasFocus) || activeTab();
+      if (!root) throw new Error("请先选择项目");
+      if (name === "split") {
+        if (ws.secondary) ws.secondary = null;
+        else {
+          const other = ws.tabs.find(t => t !== tab && isTextTab(t) && !t.truncated && !t.error);
+          if (!other || !isTextTab(tab)) throw new Error("请先打开两个文本文件");
+          ws.secondary = other.token;
+        }
+        renderStage();
+        return;
+      }
+      const mod = await import("./workbench/editor.mjs");
+      const open = opts => { if (root === currentCwd) return openFile(opts); };
+      if (name === "project-search") {
+        const find = file => ws.tabs.find(t => normKey(t.displayPath) === normKey(file));
+        return await mod.searchProject({ root, open, api: ctx.api, dirty: file => !!find(file)?.dirty,
+          afterReplace: async files => {
+            for (const entry of files) {
+              const tab = find(entry.file);
+              if (tab && !tab.dirty) { destroyEditor(tab); await reloadTab(tab); }
+            }
+            renderStage();
+          } });
+      }
+      if (!tab?.view) throw new Error("请先打开源文件");
+      if (name === "lang") return await mod.language({ api: ctx.api, tab, root, open, jump });
+      if (name === "history") return await openGitHistory({ root, file: tab.resolved });
+      mod.aiSelection({ api: ctx.api, tab, model: window.SideChat?.sideModel(), compose: (code, question, side) => {
+        WorkspaceTabs.activateCurrentSession();
+        if (side) return window.SideChat.open(code, question, true);
+        appendToChatDraft(question + "\n\n" + code);
+      } });
+    } catch (error) { ctx.toast(error.message, "error"); }
+  }
+
   function onDocumentKeydown(event) {
-    if (!isOpen || event.defaultPrevented) return;
+    if (!isOpen || event.defaultPrevented || document.querySelector("dialog[open]")) return;
+    if (event.key === "F12") {
+      event.preventDefault();
+      editorAction("lang", true);
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "h") {
+      event.preventDefault();
+      editorAction("project-search");
+      return;
+    }
     if (event.key === "Escape") {
       if (quickOpen) {
         event.preventDefault();
@@ -1444,6 +1502,7 @@ window.EditorPanel = (() => {
       return;
     }
     ws.tabs.splice(idx, 1);
+    if (ws.secondary === token) ws.secondary = null;
     destroyEditor(tab);
     releaseTokenIfUnused(tab.token, currentCwd || "__none__");
     if (ws.activeToken === token) {
@@ -1799,7 +1858,27 @@ window.EditorPanel = (() => {
         : '<div class="fp-diff-head single"><span>对比上次提交（HEAD）</span></div>';
     const loading = tab.view ? "" : '<div class="fp-notice" role="status">正在加载编辑器…</div>';
     stage.innerHTML = `${notice}${caption}<div class="fp-editor">${loading}</div>`;
-    mountEditor(tab, stage.querySelector(".fp-editor"));
+    const primary = stage.querySelector(".fp-editor");
+    const other = ws.tabs.find(t => t.token === ws.secondary && t !== tab);
+    if (other && isTextTab(other) && !other.error) {
+      const split = document.createElement("div");
+      split.className = "ep-split-grid";
+      stage.append(split);
+      for (const [item, target] of [[tab, primary], [other, document.createElement("div")]]) {
+        const column = document.createElement("section");
+        const label = document.createElement("button");
+        label.textContent = item.displayPath || item.name;
+        label.type = "button";
+        label.title = "设为主编辑区";
+        label.onclick = () => {
+          if (item !== tab) { ws.secondary = tab.token; ws.activeToken = item.token; renderTabs(); renderSubhead(); renderStage(); renderStatusBar(); }
+        };
+        target.className = "fp-editor";
+        column.append(label, target);
+        split.append(column);
+        mountEditor(item, target);
+      }
+    } else mountEditor(tab, primary);
   }
 
   function renderStatusBar() {
@@ -2030,7 +2109,7 @@ window.EditorPanel = (() => {
       return;
     }
     Promise.all([ensureEditor(), tab.basePromise]).then(([E]) => {
-      if (!host || !host.isConnected || activeTab() !== tab || tab.view) return;
+      if (!host || !host.isConnected || (activeTab() !== tab && activeWs().secondary !== tab.token) || tab.view) return;
       host.replaceChildren();
       createEditor(E, tab, host, (tab.text || "").replace(/\r\n?/g, "\n"));
       if (tab.jumpPending && tab.line) jumpToPosition(tab);
@@ -2351,6 +2430,7 @@ window.EditorPanel = (() => {
     closeContext,
     onProjectChanged,
     openFile,
+    projectSearch: () => editorAction("project-search"),
     hasToken,
     isOpen: () => isOpen,
   };

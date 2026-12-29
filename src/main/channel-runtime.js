@@ -17,12 +17,13 @@ const BUNDLE_MUTATING_COMMANDS = new Set([
   "set_thinking_level",
   "set_fast_mode",
   "set_codex_permission",
+  "set_acp_mode",
   "cycle_thinking_level",
   "set_session_name",
   "set_auto_compaction",
   "set_auto_retry",
 ]);
-const SESSION_SETTING_COMMANDS = new Set(["set_model", "set_thinking_level", "set_fast_mode", "set_codex_permission"]);
+const SESSION_SETTING_COMMANDS = new Set(["set_model", "set_thinking_level", "set_fast_mode", "set_codex_permission", "set_acp_mode"]);
 
 function commandSessionFile(command) {
   return command && typeof command.__sessionFile === "string" && command.__sessionFile
@@ -183,7 +184,7 @@ function createChannelRuntime(ctx) {
   function forwardRemoteEvent(channel, event) {
     if (typeof onChannelEvent !== "function") return;
     try {
-      const pending = onChannelEvent({ sessionFile: channel.sessionFile, cwd: channel.cwd, event });
+      const pending = onChannelEvent({ sessionFile: channel.sessionFile, cwd: channel.cwd, backend: channel.backend || "pi", event });
       if (pending && typeof pending.catch === "function") {
         pending.catch((error) => smokeLog(`channel event forward failed: ${errorText(error)}`));
       }
@@ -244,13 +245,19 @@ function createChannelRuntime(ctx) {
     const isUserMessage = (isPrompt || isSteer) && !isSystemRecoveryMessage(wireCommand.message);
     if ((isPrompt || isSteer) && channel.selectionError) return { type: "response", success: false, error: channel.selectionError };
     if (state.maintenanceActive) return { type: "response", success: false, error: "Pi 正在更新，请稍后重试" };
-    if (wireCommand?.type === "set_codex_permission") {
-      if (!targetFile || channel.backend !== "codex") return { success: false, error: "请先打开 Codex 会话。" };
+    if (["set_codex_permission", "set_acp_mode"].includes(wireCommand?.type)) {
+      try { require("./desktop-policy").settingRequest(wireCommand, channel.backend); }
+      catch (error) { return { success: false, error: error.message }; }
+      if (!targetFile) return { success: false, error: "请先打开对应会话。" };
       if (isChannelBusy(channel) || channel.pendingUi?.size) return { success: false, error: "请等本轮完成后再切换权限。" };
     }
 
     // 用户主动停止：立即冻结服务端运行态、阻止自动续跑/重启复活，并建立落盘等待栅栏。
     if (isAbort) {
+      if (channel.client.desktop) {
+        channel.client.desktop.approved = null;
+        channel.client.desktop.cancelQuestions();
+      }
       const wasBusy = !!(channel.streaming || channel.promptPending);
       const targetRunId = requestedRunId || channel.activeRunId || channel.pendingRunId || "__abort__";
       channel.abortedRunId = targetRunId;
@@ -345,7 +352,9 @@ function createChannelRuntime(ctx) {
         markPromptPending(channel);
         pushPoolStatus();
       }
-      const response = await channel.client.sendCommand(wireCommand);
+      const response = wireCommand?.type === "extension_ui_response" && channel.client.desktop?.respond(wireCommand)
+        ? { type: "response", command: "extension_ui_response", success: true }
+        : await channel.client.sendCommand(wireCommand);
       if (
         isUserMessage
         && response
@@ -632,7 +641,25 @@ function createChannelRuntime(ctx) {
       channel.toolArgsByCallId?.clear();
       clearPromptPending(channel);
       channel.lastActive = now();
+      const desktop = channel.client.desktop;
+      const approved = desktop?.approved;
+      void desktop?.endTurn();
+      if (approved) channel.pendingContinue = null;
       autoRetryPending = isAbortedRunEvent ? false : scheduleAutoContinue(channel);
+      if (approved && !isAbortedRunEvent && !msg.error) {
+        setImmediate(async () => {
+          try {
+            await workspaceCheckpoints?.flush();
+            if (channel.dead || channel.sessionFile !== approved.sessionFile || isChannelBusy(channel) || desktop.isPlan()) return;
+            const result = await sendChannelCommand(channel, { type: "prompt", __sessionFile: approved.sessionFile,
+              message: "按已批准的方案继续实施，保留现有权限。\n\n" + approved.text });
+            if (!result.success) throw new Error(result.error || "发送失败");
+          } catch (error) {
+            sendToRenderer("pi:event", { type: "extension_ui_request", method: "notify", __sf: approved.sessionFile,
+              notifyType: "warning", message: "方案已批准，自动继续失败 " + errorText(error) });
+          }
+        });
+      }
       channel.streaming = autoRetryPending;
       phaseChanged = setChannelPhase(channel, autoRetryPending ? "retrying" : "idle") || phaseChanged;
       if (!autoRetryPending) {
@@ -673,8 +700,10 @@ function createChannelRuntime(ctx) {
     if (phaseChanged || (msg && ["agent_start", "agent_settled"].includes(msg.type))) pushPoolStatus();
     // 工具执行完成时由主进程登记真实来源（稳定 sourceId），随事件下发给前端。
     let extraSources = null;
+    let executedArgs;
     if (msg && msg.type === "tool_execution_end") {
       const tracked = channel.toolArgsByCallId?.get(msg.toolCallId);
+      executedArgs = tracked?.args;
       channel.toolArgsByCallId?.delete(msg.toolCallId);
       const sources = extractSourcesFromTool({
         toolName: msg.toolName || tracked?.toolName || "",
@@ -699,7 +728,7 @@ function createChannelRuntime(ctx) {
       __eventSeq: ++eventSeq,
     };
     sendToRenderer("pi:event", envelope);
-    forwardRemoteEvent(channel, { ...msg, ...retryFlag, ...(extraSources ? { __sources: extraSources } : {}) });
+    forwardRemoteEvent(channel, { ...msg, ...(executedArgs ? { args: executedArgs } : {}), ...retryFlag, ...(extraSources ? { __sources: extraSources } : {}) });
     // 运行结束后在后台重建首屏缓存，用户稍后切回来时不再等待历史与 RPC 聚合。
     if (msg && msg.type === "agent_settled" && !autoRetryPending) {
       setTimeout(() => {

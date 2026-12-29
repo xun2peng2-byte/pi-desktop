@@ -91,7 +91,9 @@ final class Conversation {
     JSONObject model = new JSONObject(), providers = new JSONObject();
     String cwd, title, backend, effort = "", issue = "", activity = "";
     boolean running, ready, hasMore;
-    boolean fileUploads, fastMode;
+    boolean fileUploads, fastMode, planMode;
+    String permission = "";
+    JSONArray acpModes = new JSONArray();
     JSONObject cursor;
     int historyVersion;
     private Row streaming;
@@ -139,6 +141,9 @@ final class Conversation {
         model = current == null ? new JSONObject() : current;
         fileUploads = payload.optBoolean("fileUploads");
         fastMode = state.optBoolean("fastMode");
+        planMode = state.optBoolean("planMode");
+        permission = state.optString("permissionMode", state.optString("acpMode"));
+        acpModes = array(state, "acpModes");
         JSONObject names = bundle.optJSONObject("providerNames");
         providers = names == null ? new JSONObject() : names;
         backend = state.optString("backend", model.optString("provider", backend));

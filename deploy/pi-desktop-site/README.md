@@ -14,13 +14,13 @@
 
 | 站点 | 地址 | SSH | 站点根目录 |
 | --- | --- | --- | --- |
-| 个人服务器 | `https://140.233.175.39/pi-desktop/` | `root@140.233.175.39:22` | `/var/www/pi-desktop`（现有 HTTPS Nginx） |
+| 个人服务器 | `https://sub.superlower.bond/pi-desktop/` | `root@sub.superlower.bond:22` | `/var/www/pi-desktop`（现有 HTTPS Nginx） |
 
 发布流程见「一键发布」；下面的容器、Nginx 与中继说明只用于自建 Nginx 部署和手机远程控制。
 
 ## 手机远程控制
 
-个人服务器上的 [PI Remote 安卓版](https://140.233.175.39/pi-desktop/android/) 和网页端共用 PI Desktop 的配对入口。在「设置 → 模型与连接 → 远程连接 → PI 手机端」生成二维码，用安卓应用扫描或在手机浏览器中打开。配对信息位于 URL 片段中，网页读取后会清掉这个片段。请勿将二维码或完整链接发给他人。
+个人服务器上的 [PI Remote 安卓版](https://sub.superlower.bond/pi-desktop/android/) 和网页端共用 PI Desktop 的配对入口。在「设置 → 模型与连接 → 远程连接 → PI 手机端」生成二维码，用安卓应用扫描或在手机浏览器中打开。配对信息位于 URL 片段中，网页读取后会清掉这个片段。请勿将二维码或完整链接发给他人。
 
 Codex 官方连接独立使用本机 Codex CLI 的远程控制协议。官方配对、客户端管理和 SSH 入口不通过个人服务器。
 
@@ -32,7 +32,7 @@ Codex 官方连接独立使用本机 Codex CLI 的远程控制协议。官方配
 | 安卓自动更新清单 | `/pi-desktop/android/latest.json` |
 | 签名 APK 与校验文件 | `/pi-desktop/downloads/pi-remote-android-<版本>.apk` 和同名 `.sha256` |
 | 手机网页 | `/pi-desktop/remote/` |
-| 手机端与电脑的 WSS 连接 | `wss://140.233.175.39/pi-desktop/remote-ws` |
+| 手机端与电脑的 WSS 连接 | `wss://sub.superlower.bond/pi-desktop/remote-ws` |
 | 本机中继健康检查 | `http://127.0.0.1:18789/healthz` |
 
 个人站点通过 `nginx-personal-download.conf` 将 WebSocket 请求转给仅监听回环地址的服务。服务单元见 `pi-desktop-remote-relay.service`。独立 Node.js 24 运行时和 `remote-relay/server.js` 分别部署在 `/opt/pi-desktop-remote/node`、`/opt/pi-desktop-remote/server.js`，服务由 systemd 的动态用户运行。更新服务后以 `systemctl is-active pi-desktop-remote-relay` 和本机健康检查确认结果。更新 Nginx 片段前先保存原件，运行 `nginx -t` 成功后再重载。
@@ -144,10 +144,10 @@ pnpm publish:site -- --build-only --notes="本次更新说明"
 
 ```bash
 node tools/pack.js --update \
-  --update-url=http://175.16.7.116/update/darwin-arm64/latest.json \
+  --update-url=https://sub.superlower.bond/pi-desktop/update/darwin-arm64/latest.json \
   --zip --dmg
 node deploy/pi-desktop-site/prepare-release.js \
-  --base-url=http://175.16.7.116 \
+  --base-url=https://sub.superlower.bond/pi-desktop \
   --notes="本次更新说明"
 ```
 
@@ -159,7 +159,7 @@ node deploy/pi-desktop-site/prepare-release.js \
 
 ## 服务器目录
 
-两个站点的根目录结构相同（体检中心 `/opt/1panel/www/sites/175.16.7.116/index`，阿里云 `/opt/pi-desktop-site/index`）：
+个人服务器站点目录为 `/var/www/pi-desktop`。
 
 ```text
 index.html  styles.css  app.js  release-notes.js

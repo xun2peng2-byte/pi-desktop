@@ -6,7 +6,7 @@
 const fs = require("fs");
 const path = require("path");
 const { app } = require("electron");
-const { spawn, spawnSync } = require("child_process");
+const { spawn } = require("child_process");
 const { createRequire } = require("module");
 
 // 驱动注册表：pkg 为 npm 依赖；builtin 表示运行时已内置（无需安装）
@@ -102,9 +102,9 @@ function requireDriver(id, sub = "") {
  * PATH 无 npm 也能工作），回退系统 PATH 上的 npm。
  * 返回 { cmd, argsPrefix }，调用 spawn(cmd, [...argsPrefix, "install", ...])。
  */
-function resolveNpm() {
+async function resolveNpm() {
   try {
-    const { resolveNodeForSpawn, npmCliPath } = require("../../tools/node-runtime");
+    const { resolveNodeForSpawn, npmCliPath } = require("../../../tools/node-runtime");
     const nodeExe = resolveNodeForSpawn();
     if (nodeExe) {
       const cli = npmCliPath(nodeExe);
@@ -116,19 +116,23 @@ function resolveNpm() {
   const win = process.platform === "win32";
   const candidates = win ? ["npm.cmd", "npm"] : ["npm"];
   for (const cmd of candidates) {
-    const r = spawnSync(cmd, ["--version"], { windowsHide: true, timeout: 8000, shell: win });
-    if (!r.error && r.status === 0) return { cmd, argsPrefix: [], shell: win };
+    const available = await new Promise(resolve => {
+      const proc = spawn(cmd, ["--version"], { windowsHide: true, timeout: 8000, shell: win, stdio: "ignore" });
+      proc.once("error", () => resolve(false));
+      proc.once("exit", code => resolve(code === 0));
+    });
+    if (available) return { cmd, argsPrefix: [], shell: win };
   }
   return null;
 }
 
-function writePackageJson() {
+async function writePackageJson() {
   const deps = {};
   for (const meta of Object.values(DRIVERS)) {
     if (meta.pkgs) Object.assign(deps, meta.pkgs);
   }
-  fs.mkdirSync(driversDir(), { recursive: true });
-  fs.writeFileSync(
+  await fs.promises.mkdir(driversDir(), { recursive: true });
+  await fs.promises.writeFile(
     pkgJsonPath(),
     JSON.stringify({ name: "pi-desktop-db-drivers", private: true, version: "1.0.0", dependencies: deps }, null, 2)
   );
@@ -138,18 +142,18 @@ function writePackageJson() {
  * 一键安装驱动（实际安装全部未装驱动，成本低且避免多次 npm install）。
  * 进度经 send({ channel, opId, phase, line }) 推给渲染进程。
  */
-function install(id, opId, send) {
+async function install(id, opId, send) {
   const meta = driverMeta(id);
   if (meta.builtin) {
     return Promise.resolve({ ok: false, error: "SQLite 依赖 Node ≥ 22.5 内置的 node:sqlite，当前 Electron 运行时不支持，无法自动安装" });
   }
   if (installedVersion(id)) return Promise.resolve({ ok: true, already: true });
 
-  const npm = resolveNpm();
+  const npm = await resolveNpm();
   if (!npm) {
     return Promise.resolve({ ok: false, error: "未找到 npm，无法自动安装驱动。请先安装 Node.js。" });
   }
-  writePackageJson();
+  await writePackageJson();
   send({ channel: "db:driverProgress", opId, phase: "start", line: `npm install（${meta.label}）…` });
 
   return new Promise((resolve) => {

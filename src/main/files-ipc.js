@@ -487,6 +487,7 @@ function registerFileIpc(deps) {
     }));
   });
 
+  require("./project-search").registerProjectSearch({ ipcMain, resolveAuthorizedRoot, git });
   ipcMain.handle("files:searchWorkspace", async (_event, payload) => {
     try {
       const cwd = String((payload && payload.cwd) || "");

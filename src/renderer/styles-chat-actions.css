@@ -1,3 +1,4 @@
+@layer desktop {
 :is(#chat, .side-log) ::selection { background: color-mix(in srgb, var(--accent) 27%, transparent); }
 .chat-selection-menu {
   position: fixed;
@@ -142,3 +143,4 @@
 .turn-files-git span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .turn-files-rollback:not(:disabled) { color: var(--red); }
 .turn-files-rollback.rolled-back { color: var(--green); opacity: 1; }
+}

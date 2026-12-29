@@ -62,7 +62,7 @@ function normalizeBaseUrl(value) {
 function matchingReleaseTarget(connection, target = PUBLISH_TARGETS[0]) {
   return Boolean(
     connection &&
-    connection.host === target.host &&
+    require("./site-endpoints").matchesSiteHost(connection.host, target.host) &&
     Number(connection.port) === target.port &&
     connection.username === target.user
   );
@@ -298,7 +298,8 @@ class SitePublisher {
   publishTargets() {
     const connections = this.publishConnections();
     return PUBLISH_TARGETS.map((target) => {
-      const connection = connections.find((item) => matchingReleaseTarget(item, target)) || null;
+      const connection = connections.find(item => item.host === target.host && matchingReleaseTarget(item, target))
+        || connections.find(item => matchingReleaseTarget(item, target)) || null;
       return {
         id: target.id,
         name: target.name,

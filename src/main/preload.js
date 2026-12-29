@@ -56,9 +56,11 @@ contextBridge.exposeInMainWorld("piDesktop", {
     return () => ipcRenderer.removeListener("externalMcp:status", listener);
   },
 
-  // ACP → Pi Worker 协作指挥模式
+  // 自动化与跨内核协作
+  automation: (request) => ipcRenderer.invoke("automation:request", request),
+  agentRequest: (request) => ipcRenderer.invoke("agents:request", request),
   piWorkerStatus: () => ipcRenderer.invoke("piWorker:status"),
-  piWorkerModels: () => ipcRenderer.invoke("piWorker:models"),
+  piWorkerModels: (refresh = false) => ipcRenderer.invoke("piWorker:models", { refresh }),
   piWorkerConfigure: (patch) => ipcRenderer.invoke("piWorker:configure", patch || {}),
   piWorkerList: () => ipcRenderer.invoke("piWorker:list"),
   piWorkerGet: (workerId) => ipcRenderer.invoke("piWorker:get", { workerId }),
@@ -80,6 +82,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   newSession: (cwd) => ipcRenderer.invoke("pi:newSession", cwd),
   forkUserMessage: (selector) => ipcRenderer.invoke("pi:forkUserMessage", selector),
   previewWorkspaceRollback: (selector) => ipcRenderer.invoke("pi:workspaceRollbackPreview", selector),
+  checkpoint: (request) => ipcRenderer.invoke("pi:checkpoint", request),
   rollbackWorkspaceTurn: (selector) => ipcRenderer.invoke("pi:rollbackWorkspaceTurn", selector),
   command: (cmd) => ipcRenderer.invoke("pi:cmd", cmd),
   onEvent: (callback) => {
@@ -429,6 +432,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   piNavigateBranch: (file, id) => ipcRenderer.invoke("pi:navigateBranch", file, id),
 
   // 项目 git 管理（当前项目仓库）
+  gitInspect: request => ipcRenderer.invoke("gitproj:inspect", request),
   gitProjStatus: () => ipcRenderer.invoke("gitproj:status"),
   gitProjBranches: () => ipcRenderer.invoke("gitproj:branches"),
   gitProjLog: (opts) => ipcRenderer.invoke("gitproj:log", opts),
@@ -556,6 +560,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   renamePath: (payload) => ipcRenderer.invoke("files:renamePath", payload || {}),
   deletePath: (payload) => ipcRenderer.invoke("files:deletePath", payload || {}),
   resolvePaths: (paths, cwd) => ipcRenderer.invoke("files:resolvePaths", { paths, cwd }),
+  projectFiles: request => ipcRenderer.invoke("files:project", request),
   searchWorkspaceEntries: (cwd, query, kind) => ipcRenderer.invoke("files:searchWorkspace", { cwd, query, kind }),
 
   // Artifacts：模型产出的独立页面 / 文档 / 图，正文由 pi-artifact:// 协议在沙箱 iframe 中加载
@@ -657,6 +662,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   dbImportFile: (id, req) => ipcRenderer.invoke("db:importFile", id, req),
   dbPickImportFile: (id) => ipcRenderer.invoke("db:pickImportFile", id),
   dbPreviewImportFile: (id, token, opts) => ipcRenderer.invoke("db:previewImportFile", id, token, opts),
+  dbSchemaObjects: (id, request) => ipcRenderer.invoke("db:schemaObjects", id, request),
   dbDdl: (id, req) => ipcRenderer.invoke("db:ddl", id, req),
   dbAiSql: (req) => ipcRenderer.invoke("db:aiSql", req),
   dbSaveExport: (payload) => ipcRenderer.invoke("db:saveExport", payload),

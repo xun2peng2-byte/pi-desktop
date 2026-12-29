@@ -1,3 +1,4 @@
+@layer remote-control {
 .remote-control-modal {
   width: min(620px, 92vw);
   max-height: min(760px, 90vh);
@@ -281,4 +282,5 @@
 .remote-device-actions .btn-small {
   padding: 3px 10px;
   font-size: var(--fs-sm);
+}
 }

@@ -15,7 +15,7 @@ window.DbEr = (() => {
 
   function create({ ctx, panel, tab }) {
     const er = {
-      ctx, panel, tab,
+      ctx, panel, tab: { ...tab },
       el: document.createElement("div"),
       tables: [], // { name, columns, fks, x, y, w, h }
       edges: [], // { from, fromCol, to, toCol, name }
@@ -28,6 +28,8 @@ window.DbEr = (() => {
     er.el.innerHTML = `
       <div class="dber-toolbar">
         <div class="dbg-find dber-find">${DbViews.icon("search")}<input class="dbg-find-input" placeholder="定位表" spellcheck="false" /></div>
+        <select class="dber-scope" aria-label="选择 Schema"></select>
+        <label class="dber-infer" data-tip="按 user_id、userId 等命名推断。虚线仅作参考，不修改数据库。"><input type="checkbox"> 推断关联</label>
         <span class="dber-summary"></span>
         <span class="db-flex-spacer"></span>
         <button class="db-icon-btn" data-eact="zoom-out" data-tip="缩小" aria-label="缩小">${DbViews.icon("minus")}</button>
@@ -37,12 +39,30 @@ window.DbEr = (() => {
         <button class="db-btn sm" data-eact="relayout" data-tip="放弃手动调整，重新自动排版">重新排版</button>
         <span class="dbg-tool-sep" aria-hidden="true"></span>
         <button class="db-icon-btn" data-eact="refresh" data-tip="重新读取结构" aria-label="刷新">${DbViews.icon("refresh")}</button>
-        <button class="db-btn sm" data-eact="export">${DbViews.icon("export")}<span>导出 SVG</span></button>
+        <button class="db-btn sm" data-eact="export">${DbViews.icon("export")}<span>SVG</span></button>
+        <button class="db-btn sm" data-eact="png">PNG</button>
+        <button class="db-btn sm" data-eact="mermaid">Mermaid</button>
       </div>
       <div class="dber-canvas"><svg class="dber-svg" xmlns="http://www.w3.org/2000/svg"><g class="dber-root"></g></svg>
         <div class="dber-status"></div></div>
       <div class="dber-foot">拖动表头移动 · 拖动空白处平移 · ${escapeHtml(PiPlatform.shortcut("Ctrl"))}+滚轮或双指缩放 · 悬停看关联 · 双击打开数据</div>`;
     bind(er);
+    const scope = er.el.querySelector(".dber-scope");
+    scope.append(new Option(tab.group || "当前 Schema", tab.group || ""));
+    panel.groupsOf(tab.sourceId).then(groups => {
+      if (!groups?.length) return;
+      scope.replaceChildren(...groups.map(group => new Option(group.name, group.name, false, group.name === er.tab.group)));
+      scope.onchange = () => {
+        const group = groups.find(g => g.name === scope.value);
+        if (!group) return;
+        Object.assign(er.tab, { group: group.name, db: group.kind === "db" ? group.name : null,
+          schema: group.kind === "schema" ? group.name : null });
+        er.tables = []; er.edges = [];
+        render(er);
+        load(er);
+      };
+    }).catch(() => {});
+    er.el.querySelector(".dber-infer input").onchange = () => refreshRelations(er);
     load(er);
     // 页签不在前台时画布宽高为 0，没法「适应窗口」：等切到前台再补做
     const focus = () => { if (er.needFit) requestAnimationFrame(() => fit(er)); };
@@ -82,12 +102,19 @@ window.DbEr = (() => {
     if (seq !== er.seq) return;
     tables.sort((a, b) => list.indexOf(a.name) - list.indexOf(b.name));
     er.tables = tables;
+    await refreshRelations(er);
+  }
+
+  async function refreshRelations(er) {
+    const mod = await import("./workbench/relations.mjs");
+    const tables = er.tables;
     buildEdges(er);
+    if (er.el.querySelector(".dber-infer input").checked) er.edges.push(...mod.infer(tables, er.edges));
     layout(er, false);
     render(er);
     fit(er);
     const fkCount = er.edges.length;
-    er.el.querySelector(".dber-summary").textContent = `${tables.length} 张表 · ${fkCount} 条外键关系${er.truncated ? `（表太多，只画前 ${MAX_TABLES} 张）` : ""}`;
+    er.el.querySelector(".dber-summary").textContent = `${tables.length} 张表 · ${fkCount} 条关系（推断 ${er.edges.filter(e => e.virtual).length}）${er.truncated ? `（表太多，只画前 ${MAX_TABLES} 张）` : ""}`;
     setStatus(er, tables.length ? (fkCount ? "" : "这些表之间没有声明外键，只按表排列") : "这个库里没有表");
   }
 
@@ -103,7 +130,7 @@ window.DbEr = (() => {
     for (const t of er.tables) {
       const seen = new Set();
       for (const fk of t.fks) {
-        if (!byName.has(fk.refTable)) continue;
+        if (!byName.has(fk.refTable) || (fk.refGroup && er.tab.group && fk.refGroup !== er.tab.group)) continue;
         const key = `${fk.constraint || fk.column}|${fk.column}`;
         if (seen.has(key)) continue;
         seen.add(key);
@@ -252,7 +279,7 @@ window.DbEr = (() => {
       const d = typeof p === "string" ? p : p.d;
       if (!d) continue;
       const fork = typeof p === "string" ? "" : `<path class="dber-fork" d="M${p.x1 + p.d1 * 10},${p.y1} L${p.x1},${p.y1 - 5} M${p.x1 + p.d1 * 10},${p.y1} L${p.x1},${p.y1 + 5}"/><circle class="dber-one" cx="${p.x2 + p.d2 * 6}" cy="${p.y2}" r="2.6"/>`;
-      parts.push(`<g class="dber-edge" data-edge="${i}" data-from="${escapeHtml(e.from)}" data-to="${escapeHtml(e.to)}"><path class="dber-line" d="${d}"/>${fork}<title>${escapeHtml(`${e.from}.${e.fromCol} → ${e.to}.${e.toCol}`)}</title></g>`);
+      parts.push(`<g class="dber-edge${e.virtual ? " dber-virtual" : ""}" data-edge="${i}" data-from="${escapeHtml(e.from)}" data-to="${escapeHtml(e.to)}"><path class="dber-line" d="${d}"/>${fork}<title>${escapeHtml(`${e.virtual ? "推断 · " : ""}${e.from}.${e.fromCol} → ${e.to}.${e.toCol}`)}</title></g>`);
     }
     for (const t of er.tables) {
       const fkCols = new Set(er.edges.filter((e) => e.from === t.name).map((e) => e.fromCol));
@@ -435,7 +462,8 @@ window.DbEr = (() => {
         render(er);
         fit(er);
       } else if (act === "refresh") load(er);
-      else if (act === "export") exportSvg(er);
+      else if (["export", "png", "mermaid"].includes(act) && er.tables.length)
+        exportSvg(er, act).catch(error => er.ctx.toast(error.message, "error"));
     });
     const find = er.el.querySelector(".dber-find input");
     find.addEventListener("keydown", (ev) => {
@@ -449,7 +477,7 @@ window.DbEr = (() => {
   }
 
   /** 导出：把当前主题下的计算样式写成属性，得到能单独打开的 SVG 文件 */
-  function exportSvg(er) {
+  async function exportSvg(er, format) {
     const svg = er.el.querySelector(".dber-svg");
     const clone = svg.cloneNode(true);
     const live = svg.querySelectorAll("*");
@@ -472,10 +500,15 @@ window.DbEr = (() => {
     const bg = getComputedStyle(er.el.querySelector(".dber-canvas")).backgroundColor;
     clone.insertAdjacentHTML("afterbegin", `<rect width="100%" height="100%" fill="${bg}"/>`);
     const content = `<?xml version="1.0" encoding="UTF-8"?>\n${new XMLSerializer().serializeToString(clone)}`;
-    const name = `${er.tab.group || "er"}-er.svg`;
-    er.ctx.api.dbSaveExport({ content, defaultName: name, filters: [{ name: "SVG", extensions: ["svg"] }] }).then((r) => {
-      if (r && r.ok && !r.canceled) er.ctx.toast(`已导出到 ${r.filePath}`, "info", 3000);
-    });
+    const mod = await import("./workbench/relations.mjs");
+    const ext = format === "mermaid" ? "mmd" : format === "png" ? "png" : "svg";
+    const name = (er.tab.group || "er") + "-er." + ext;
+    const output = ext === "mmd" ? mod.mermaid(er.tables, er.edges)
+      : ext === "png" ? await mod.rasterize(content, b.w + pad * 2, b.h + pad * 2) : content;
+    const result = await er.ctx.api.dbSaveExport({ content: output, defaultName: name,
+      filters: [{ name: format === "mermaid" ? "Mermaid" : ext.toUpperCase(), extensions: [ext] }] });
+    if (!result?.ok) throw new Error(result?.error || "导出失败");
+    if (!result.canceled) er.ctx.toast("已导出到 " + result.filePath, "info", 3000);
   }
 
   return { create };

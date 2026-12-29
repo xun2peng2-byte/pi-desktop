@@ -1,3 +1,4 @@
+@layer desktop {
 /* 会话工作台的导航、全局工具和输入区控制。 */
 
 /* 小窗模式（标签页拆分出去的独立窗口）：隐藏侧边栏，只留会话工作区 */
@@ -685,4 +686,5 @@ html[data-platform="mac"]:not([data-fullscreen="true"]) body.popout #topbar { pa
 }
 html:not([data-platform="mac"]) body[data-view]:not([data-view="session"]) #window-drag-bar {
   display: block;
+}
 }

@@ -85,13 +85,18 @@ module.exports = [
     linterOptions: { reportUnusedDisableDirectives: false },
   },
   {
-    files: ["src/main/**/*.js", "tools/**/*.js", "devtools/**/*.js", "test/*.test.js", "eslint.config.js"],
+    files: ["src/main/**/*.js", "tools/**/*.js", "devtools/**/*.js", "test/*.test.js", "test/*-smoke.js", "test/helpers/*.js", "eslint.config.js"],
     ignores: ["devtools/panel.js"],
     languageOptions: {
       ecmaVersion: "latest",
       sourceType: "commonjs",
       globals: globals.node,
     },
+    rules: { ...correctnessRules, "no-undef": "error", "no-unused-vars": unusedVars },
+  },
+  {
+    files: ["src/renderer/**/*.mjs"],
+    languageOptions: { ecmaVersion: "latest", sourceType: "module", globals: globals.browser },
     rules: { ...correctnessRules, "no-undef": "error", "no-unused-vars": unusedVars },
   },
   {
@@ -104,5 +109,10 @@ module.exports = [
     },
     // 顶层声明是跨脚本共享的全局，只检查函数内的局部变量是否闲置。
     rules: { ...correctnessRules, "no-undef": "error", "no-unused-vars": [unusedVars[0], { ...unusedVars[1], vars: "local" }] },
+  },
+  {
+    files: ["src/renderer/terminal-workspace.js"],
+    languageOptions: { sourceType: "module", globals: globals.browser },
+    rules: { "no-unused-vars": unusedVars },
   },
 ];

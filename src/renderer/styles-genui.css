@@ -1,3 +1,4 @@
+@layer genui {
 /* 智能界面（DIL）的宿主组件样式。沙箱只能输出标签与属性，所有视觉决定都在这里：
    设计 token 映射到应用主题变量，生成的界面随 6 套主题与强调色变化，与聊天正文同字体同宽度。
    组件样式移植自 Disdjj/intelligent-ui-demo（MIT，见 src/main/genui/LICENSE.intelligent-ui-demo）。 */
@@ -551,3 +552,4 @@
 
 /* 智能界面里的 pi:// 模块链接（无 href，由 module-links.js 委托处理） */
 .dil-link[data-module-link] { cursor: pointer; }
+}

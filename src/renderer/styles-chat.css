@@ -1,3 +1,4 @@
+@layer desktop {
 /* 嵌套调用归属父工具；历史只恢复有界摘要，不伪造完整输出。 */
 .tool-nested-calls { margin: 4px 0 4px 30px; color: var(--text-muted); font-size: var(--fs-sm); }
 .tool-nested-calls summary { cursor: pointer; }
@@ -2340,4 +2341,5 @@ button.cm-pill:focus-visible { outline: 2px solid var(--accent-border); outline-
   .chat-widget-controls { grid-template-columns: minmax(0, 1fr); }
   .chat-scroll-bottom { bottom: 10px; min-height: 36px; padding: 0 12px; }
   .chat-scroll-bottom .chat-scroll-live-label { display: inline; }
+}
 }

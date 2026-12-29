@@ -1,3 +1,4 @@
+@layer subagent {
 /* ==========================================================================
    子代理工作区 —— 点击聊天中的 subagent 运行条后打开
    ========================================================================== */
@@ -162,4 +163,5 @@
   .sa-metric:nth-child(n) { border-top: 0; }
   .sa-metric:nth-child(n+3) { border-top: 1px solid var(--border); }
   .sa-metric:nth-child(odd) { border-left: 0; }
+}
 }

@@ -31,7 +31,7 @@ function installAgentIntegrations({ ipcMain, dialog, configStore, userData, getA
     if (!purge.enabled) return {};
     return { PI_DESKTOP_PURGE: "1", PI_DESKTOP_PURGE_MODE: purge.mode, PI_DESKTOP_PURGE_PERSONA: purge.persona };
   };
-  const setPurge = (patch) => {
+  const setPurge = async (patch) => {
     const input = patch && typeof patch === "object" ? patch : {};
     const next = readPurge();
     if ("enabled" in input) next.enabled = input.enabled === true;
@@ -45,16 +45,16 @@ function installAgentIntegrations({ ipcMain, dialog, configStore, userData, getA
       next.persona = value ? value : PURGE_PERSONA_DEFAULT;
     }
     if (next.enabled && !fs.existsSync(next.persona)) throw new Error(`人设文件不存在：${next.persona}`);
-    if (!confirmRunningSessions("切换破限提示词")) return { canceled: true };
+    if (!await confirmRunningSessions("切换破限提示词")) return { canceled: true };
     configStore.update((config) => { config.purge = next; });
     // 与系统代理同一条重启路径：闲置频道立即重建，忙碌的等本轮结束后重连。
     restartChannels("purge-changed");
     return { canceled: false };
   };
   ipcMain.handle("purge:get", () => ({ ok: true, ...readPurge() }));
-  ipcMain.handle("purge:set", (_event, patch) => {
+  ipcMain.handle("purge:set", async (_event, patch) => {
     try {
-      return { ok: true, ...setPurge(patch), ...readPurge() };
+      return { ok: true, ...await setPurge(patch), ...readPurge() };
     } catch (error) {
       return { ok: false, error: errorText(error), ...readPurge() };
     }
@@ -77,7 +77,7 @@ function installAgentIntegrations({ ipcMain, dialog, configStore, userData, getA
     // *_DIR 结尾：WSL 内核下 agentEnv 会自动换成 /mnt/... 路径。
     return { PI_DESKTOP_METIS: "1", PI_DESKTOP_METIS_DIR: metis.root, PI_DESKTOP_METIS_SKILL: metis.skill ? "1" : "0" };
   };
-  const setMetis = (patch) => {
+  const setMetis = async (patch) => {
     const input = patch && typeof patch === "object" ? patch : {};
     const current = readMetis();
     const next = { ...current };
@@ -99,14 +99,14 @@ function installAgentIntegrations({ ipcMain, dialog, configStore, userData, getA
     const save = () => configStore.update((config) => { config.metis = { enabled: next.enabled, skill: next.skill, root: next.root }; });
     // 关着时改目录或技能不影响任何会话，不必打断。
     if (!current.enabled && !next.enabled) { save(); return { canceled: false }; }
-    if (!confirmRunningSessions("切换 metis-reverse")) return { canceled: true };
+    if (!await confirmRunningSessions("切换 metis-reverse")) return { canceled: true };
     save();
     restartChannels("metis-changed");
     return { canceled: false };
   };
-  const metisResult = (fn) => {
+  const metisResult = async (fn) => {
     try {
-      return { ok: true, ...fn(), ...readMetis() };
+      return { ok: true, ...await fn(), ...readMetis() };
     } catch (error) {
       return { ok: false, error: errorText(error), ...readMetis() };
     }
@@ -144,7 +144,7 @@ function installAgentIntegrations({ ipcMain, dialog, configStore, userData, getA
     if (!seep.enabled) return {};
     return { PI_DESKTOP_SEEP: "1", PI_DESKTOP_SEEP_DIR: seep.root, PI_DESKTOP_SEEP_PYTHON_PATH: seep.python };
   };
-  const setSeepAgent = (patch) => {
+  const setSeepAgent = async (patch) => {
     const enabled = !!(patch && patch.enabled === true);
     if (enabled === readSeepAgent().enabled) return { canceled: false };
     if (enabled) {
@@ -153,15 +153,15 @@ function installAgentIntegrations({ ipcMain, dialog, configStore, userData, getA
       const problem = metisCore.piSettingsProblem(getAgentDir());
       if (problem) throw new Error(problem);
     }
-    if (!confirmRunningSessions("切换 Seep 交给模型")) return { canceled: true };
+    if (!await confirmRunningSessions("切换 Seep 交给模型")) return { canceled: true };
     configStore.update((config) => { config.seepAgent = { enabled }; });
     restartChannels("seep-changed");
     return { canceled: false };
   };
   ipcMain.handle("seepAgent:get", () => ({ ok: true, ...readSeepAgent() }));
-  ipcMain.handle("seepAgent:set", (_event, patch) => {
+  ipcMain.handle("seepAgent:set", async (_event, patch) => {
     try {
-      return { ok: true, ...setSeepAgent(patch), ...readSeepAgent() };
+      return { ok: true, ...await setSeepAgent(patch), ...readSeepAgent() };
     } catch (error) {
       return { ok: false, error: errorText(error), ...readSeepAgent() };
     }

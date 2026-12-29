@@ -36,9 +36,10 @@ function effortFor(model, requested) {
 // The channel participates in the same pool as Pi/ACP. Empty tabs and parked
 // spares do not create remote threads, launch MCP servers or use model quota.
 class CodexAdapter extends EventEmitter {
-  constructor({ sessionsRoot, codexKernel, artifactBridge }) {
+  constructor({ sessionsRoot, codexKernel, artifactBridge, desktop }) {
     super();
     this.root = sessionsRoot;
+    this.desktop = desktop;
     this.kernel = codexKernel;
     this.artifactBridge = artifactBridge;
     this.running = false;
@@ -100,9 +101,19 @@ class CodexAdapter extends EventEmitter {
     server?.stop();
   }
 
-  // Only the local diagram tool is exposed. Never forward arbitrary app-server
-  // arguments as bridge operations, paths or session identifiers.
-  diagramRequest({ id, method, params }) {
+  desktopRequest({ id, method, params }) {
+    if (this.desktop && method === "item/tool/call" && params && !params.namespace &&
+        this.turn && params.threadId === this.session.threadId && params.turnId === this.turn.id) {
+      const server = this.server;
+      this.desktop.callTool(params.tool, params.arguments || {}, { toolCallId: params.callId }).then(reply => {
+        if (server !== this.server) return;
+        const contentItems = reply.content.map(part => part.type === "image"
+          ? { type: "inputImage", imageUrl: "data:" + part.mimeType + ";base64," + part.data }
+          : { type: "inputText", text: part.text });
+        server.write({ id, result: { success: !reply.isError, contentItems } });
+      }).catch(error => { if (server === this.server) server.unsupported(id); this.emit("stderr", error.message); });
+      return true;
+    }
     if (!this.artifactBridge || method !== "item/tool/call" || params?.tool !== diagramTool.name ||
         params.namespace || params.threadId !== this.session.threadId || params.turnId !== this.turn?.id || !this.turn) return false;
     let result;
@@ -127,8 +138,9 @@ class CodexAdapter extends EventEmitter {
         if (this.server === server) this.notify(method, params);
       });
       server.on("request", request => {
-        if (this.server === server && !this.diagramRequest(request) &&
-            !this.ui.receive(request, session.threadId, session.permissionMode)) server.unsupported(request.id);
+        if (this.server === server && !this.desktopRequest(request) &&
+            !this.ui.receive(request, session.threadId, this.desktop?.planTurn ? "read-only" : session.permissionMode,
+              this.desktop && !session.desktopTools ? this.turn?.id : null)) server.unsupported(request.id);
       });
       server.on("exit", info => {
         if (this.server !== server) return;
@@ -148,13 +160,20 @@ class CodexAdapter extends EventEmitter {
     if (!this.attached) {
       const previous = session.threadId;
       const { approvalPolicy, approvalsReviewer } = codexPermissions(session.permissionMode);
+      // The app-server only accepts dynamicTools when starting a new thread.
+      // Legacy threads can mount the session's loopback tools via a per-thread
+      // configuration override without writing a global Codex configuration.
+      const endpoint = previous && !session.desktopTools && this.desktop ? await this.desktop.attach() : null;
       const info = await this.server.request(previous ? "thread/resume" : "thread/start", {
         ...(previous ? { threadId: previous, excludeTurns: true } : {}),
-        ...(!previous && this.artifactBridge ? { dynamicTools: [{ type: "function", ...diagramTool, deferLoading: false }] } : {}),
+        ...(endpoint ? { config: { mcp_servers: { pi_desktop_session: { url: endpoint.url, http_headers: { Authorization: endpoint.headers[0].value } } } } } : {}),
+        ...(!previous && this.artifactBridge ? { dynamicTools: (this.desktop?.definitions() || [diagramTool]).map(({ name, description, inputSchema }) =>
+          ({ type: "function", name, description, inputSchema, deferLoading: false })) } : {}),
         cwd: this.cwd, model: session.modelId, modelProvider: "openai",
         approvalPolicy, approvalsReviewer, sandbox: session.permissionMode,
         developerInstructions: "你在 PI Desktop 中工作。请使用用户的语言回复，保留实际文件路径，使用 Markdown 展示结果。" +
-          (this.artifactBridge ? "若工具列表包含 draw_diagram，" + diagramGuidance : "") +
+          (endpoint ? "恢复旧会话时，桌面工具可通过 tool_search 检索 pi_desktop_session 下的工具名。" : "") +
+          (this.desktop ? this.desktop.guidance() : this.artifactBridge ? "若工具列表包含 draw_diagram，" + diagramGuidance : "") +
           (process.platform === "win32" ? "网页调试优先用无头 Playwright。用户要求调试项目内 Windows 程序时，可在项目目录运行 node \"" +
             require("node:path").join(__dirname, "window-debug.js") +
             "\" inspect|screenshot|invoke|select|toggle|fill PID [ref] [value]。只操作获授权的测试窗口，先 inspect 获取控件 ref，截图按项目文件路径返回，勿输入隐私数据。" : ""),
@@ -164,6 +183,7 @@ class CodexAdapter extends EventEmitter {
         throw new Error("Codex 会话或供应商校验失败，已停止发送。");
       }
       session.threadId = info.thread.id;
+      if (!previous && this.desktop) session.desktopTools = true;
       if (previous && session.lastTurnId) await this.restoreRemoteTurns();
       this.attached = true;
     }
@@ -251,10 +271,13 @@ class CodexAdapter extends EventEmitter {
       const tier = speed && this.model.fastTier ? this.model.fastTier : null;
       const level = this.session.thinkingLevel;
       const clientId = randomUUID();
+      const context = await this.desktop?.context(cmd.message);
+      const additionalContext = context ? { pi_desktop: { kind: "untrusted", value: context } } : undefined;
+      if (start.cancelled) throw Object.assign(new Error("已取消发送。"), { cancelled: true });
       start.events = [];
       const { turn } = await this.server.request("turn/start", {
-        threadId: this.session.threadId, input: user.input, model: this.model.id, clientUserMessageId: clientId,
-        ...codexPermissions(this.session.permissionMode),
+        threadId: this.session.threadId, input: user.input, additionalContext, model: this.model.id, clientUserMessageId: clientId,
+        ...codexPermissions(this.desktop?.planTurn || this.desktop?.isPlan() ? "read-only" : this.session.permissionMode),
         ...(this.model.reasoning ? { effort: level === "off" ? "none" : level } : {}),
         ...(speed !== undefined ? { serviceTier: tier || "default" } : {}),
       });
@@ -341,7 +364,7 @@ class CodexAdapter extends EventEmitter {
           autoCompactionEnabled: true, messageCount: s.messageCount, agentVersion: this.kernel.snapshot().version };
       case "get_available_models": return { models: this.kernel.snapshot().models };
       case "get_available_thinking_levels": return { levels: this.model.levels, currentLevel: s.thinkingLevel };
-      case "get_commands": return { commands: [] };
+      case "get_commands": return { commands: await this.desktop?.commands() || [] };
       case "get_messages": return { messages: this.turn?.messages || [] };
       case "get_session_stats": return s.stats();
       case "get_queue": case "clear_queue": return { steering: [], followUp: [] };

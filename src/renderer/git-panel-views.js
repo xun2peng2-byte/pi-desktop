@@ -548,6 +548,7 @@ window.GitViews = (() => {
     const sep = '<div class="gp-ctx-sep"></div>';
     const rows = [item("commit", FILE_CTX_ICONS.commit, "提交此文件…")];
     if (kind !== "untracked") rows.push(item("rollback", FILE_CTX_ICONS.rollback, "回滚…"));
+    if (kind !== "untracked") rows.push(item("history", FILE_CTX_ICONS.diff, "历史与逐行归属…"));
     rows.push(item("diff", FILE_CTX_ICONS.diff, "显示差异"), sep);
     if (kind === "staged") rows.push(item("unstage", FILE_CTX_ICONS.unstage, "取消暂存"));
     else rows.push(item("stage", FILE_CTX_ICONS.stage, kind === "untracked" ? "暂存（git add）" : "暂存"));

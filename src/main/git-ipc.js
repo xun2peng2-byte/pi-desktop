@@ -4,7 +4,7 @@ const { errorResult } = require("./ipc-result");
 const conflicts = require("./git-conflicts");
 const cloner = require("./git-clone");
 
-function registerGitIpc({ ipcMain, app, git, operations, packager, publisher, getCwd, contextCwds, dialog, BrowserWindow, getWindow }) {
+function registerGitIpc({ getProjects = () => [], automation, ipcMain, app, git, operations, packager, publisher, getCwd, contextCwds, dialog, BrowserWindow, getWindow }) {
   ipcMain.handle("gitproj:setContext", (event, cwd) => {
     if (typeof cwd === "string" && cwd.trim()) contextCwds.set(event.sender.id, cwd.trim());
     else contextCwds.delete(event.sender.id);
@@ -30,6 +30,12 @@ function registerGitIpc({ ipcMain, app, git, operations, packager, publisher, ge
     }
   };
 
+  ipcMain.handle("gitproj:inspect", async (event, request = {}) => {
+    const cwd = getCwd(event.sender);
+    const root = request.root || cwd;
+    if (!root || typeof root !== "string" || (root !== cwd && !getProjects().includes(root))) return { ok: false, error: "项目已切换" };
+    return invokeAtCwd(root, require("./git-inspect").inspect, [request]);
+  });
   handle("gitproj:status", git.status);
   handle("gitproj:branches", git.branches);
   handle("gitproj:log", git.log, (options) => [options || {}]);
@@ -49,7 +55,10 @@ function registerGitIpc({ ipcMain, app, git, operations, packager, publisher, ge
   handle("gitproj:addToGitignore", operations.addToGitignore);
   const scoped = (channel, action) => ipcMain.handle(channel, (event, payload, cwd) =>
     cwd === undefined ? invoke(event, action, [payload || {}]) : invokeAtCwd(cwd, action, [payload || {}]));
-  scoped("gitproj:commit", operations.commit);
+  scoped("gitproj:commit", async (cwd, options) => {
+    await automation?.fire("git_before_commit", { cwd, tool: "git", backend: "desktop" });
+    return operations.commit(cwd, options);
+  });
   scoped("gitproj:conflictData", conflicts.read);
   scoped("gitproj:resolveConflict", conflicts.resolve);
   scoped("gitproj:finishOperation", conflicts.finish);

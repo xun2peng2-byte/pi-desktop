@@ -1,0 +1,48 @@
+package cn.pidesktop.remote;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.Test;
+import static org.junit.Assert.*;
+
+public class SessionSettingsTest {
+    private static JSONObject snapshot(JSONObject state) throws Exception {
+        return new JSONObject().put("bundle", new JSONObject().put("state", state));
+    }
+
+    @Test public void switchesKernelWithoutLeakingPermissions() throws Exception {
+        Conversation conversation = new Conversation(new JSONObject().put("file", "sample"));
+        conversation.snapshot(snapshot(new JSONObject().put("backend", "codex")
+                .put("permissionMode", "read-only").put("planMode", true)));
+        assertEquals("read-only", conversation.permission);
+        assertTrue(conversation.planMode);
+        conversation.snapshot(snapshot(new JSONObject().put("backend", "antigravity-acp")
+                .put("acpModes", new JSONArray().put(new JSONObject().put("id", "plan")))
+                .put("acpMode", "default").put("fastMode", true)));
+        assertFalse(conversation.planMode);
+        assertTrue(conversation.fastMode);
+        assertEquals("default", conversation.permission);
+        assertEquals(1, conversation.acpModes.length());
+        conversation.snapshot(snapshot(new JSONObject().put("backend", "pi")));
+        assertEquals("", conversation.permission);
+        assertEquals(0, conversation.acpModes.length());
+        assertFalse(conversation.fastMode);
+    }
+
+    @Test public void upgradesOnlyTheOldPublicRelay() throws Exception {
+        JSONObject old = new JSONObject().put("relayUrl", "wss://" + "140.233." + "175.39/pi-desktop/remote-ws")
+                .put("sessionId", "test-session-id-12345678").put("secret", Wire.encode(new byte[32])).put("device", "test-device");
+        Wire.Host migrated = new Wire.Host(old, true);
+        assertEquals("wss://sub.superlower.bond/pi-desktop/remote-ws", migrated.relay);
+        assertEquals("test-device", migrated.device);
+        assertEquals("wss://example.org/custom", new Wire.Host(old.put("relayUrl", "wss://example.org/custom"), true).relay);
+    }
+
+    @Test public void legacyDesktopWithoutSettingsStillWorks() throws Exception {
+        Conversation conversation = new Conversation(new JSONObject().put("file", "sample"));
+        conversation.snapshot(snapshot(new JSONObject().put("model", new JSONObject().put("id", "m"))));
+        assertTrue(conversation.ready);
+        assertFalse(conversation.planMode);
+        assertEquals("m", conversation.modelLabel());
+    }
+}

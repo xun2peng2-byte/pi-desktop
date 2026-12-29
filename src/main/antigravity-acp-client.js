@@ -23,22 +23,6 @@ const REASONING_SUFFIX_PATTERN = /-(?:minimal|low|medium|high|xhigh|max)$/i;
 const DATE_SUFFIX_PATTERN = /-(?:19|20)\d{2}(?:-\d{2}-\d{2}|\d{4})$/;
 const SAFE_SESSION_ID_PATTERN = /^[A-Za-z0-9._-]+$/;
 const BRAIN_TRANSCRIPT_POLL_MS = 500;
-const INTERNAL_PI_WORKER_PATTERN = /(?:^|[_/:.-])pi_worker_(?:list_models|run|start|wait|status|message|abort)\b/i;
-
-function isInternalPiWorkerPermission(params = {}) {
-  const toolCall = params && params.toolCall ? params.toolCall : {};
-  return [toolCall.name, toolCall.title, toolCall.kind]
-    .some((val) => typeof val === "string" && INTERNAL_PI_WORKER_PATTERN.test(val));
-}
-
-function selectAutoApproveOption(options = []) {
-  if (!Array.isArray(options) || !options.length) return null;
-  const preferred = options.find((opt) => /allow_always/i.test(String(opt?.kind || "")))
-    || options.find((opt) => /allow_once|allow/i.test(String(opt?.kind || "")))
-    || options.find((opt) => /allow|approve|允许/i.test(`${opt?.optionId || ""} ${opt?.name || ""}`));
-  return preferred && preferred.optionId ? String(preferred.optionId) : null;
-}
-
 // Reference API list prices (USD / 1M tokens) for Antigravity ACP models so
 // subscription/quota usage has meaningful cost estimates when models.json has
 // no explicit override.
@@ -206,29 +190,36 @@ function addUsageToTotals(totals, usage, modelId = null) {
   totals.cost = (Number(totals.cost) || 0) + cost;
 }
 
-function readAcpSessionHeaderSync(filePath, existsSync = fs.existsSync, readFileSync = fs.readFileSync) {
-  if (!filePath || !existsSync(filePath)) return null;
+async function readAcpSessionHeader(filePath, io = fs) {
+  if (!filePath) return null;
+  let stream;
   try {
-    const raw = readFileSync(filePath, "utf8");
-    const lines = raw.split(/\r?\n/).filter(Boolean);
-    if (!lines.length) return null;
-    const header = JSON.parse(lines[0]);
-    if (!header || header.type !== "session") return null;
+    stream = io.createReadStream(filePath, { encoding: "utf8" });
+    const lines = require("node:readline").createInterface({ input: stream, crlfDelay: Infinity });
+    let header = null;
     let lastEntryId = null;
     let sessionName = null;
-    let lastModelId = null;
+    let lastModelId = null, lastThinking = null, beforeFast = null;
     let messageCount = 0;
     let userMessages = 0;
     let assistantMessages = 0;
     const usageTotals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0 };
-    for (let i = 1; i < lines.length; i += 1) {
+    for await (const line of lines) {
+      if (!line.trim()) continue;
+      if (!header) {
+        header = JSON.parse(line);
+        if (header?.type !== "session") return null;
+        continue;
+      }
       try {
-        const entry = JSON.parse(lines[i]);
+        const entry = JSON.parse(line);
         if (entry && typeof entry.id === "string") lastEntryId = entry.id;
         if (entry && entry.type === "session_info" && typeof entry.name === "string") sessionName = entry.name;
         if (entry && entry.type === "model_change" && typeof (entry.modelId || entry.model) === "string") {
           lastModelId = entry.modelId || entry.model;
         }
+        if (entry?.type === "thinking_level_change") lastThinking = entry.thinkingLevel;
+        if (entry?.type === "acp_fast_mode") beforeFast = entry.previous || null;
         if (entry && entry.type === "message") {
           messageCount += 1;
           const role = entry.message && entry.message.role;
@@ -244,10 +235,10 @@ function readAcpSessionHeaderSync(filePath, existsSync = fs.existsSync, readFile
         /* ignore malformed line */
       }
     }
-    return { header, lastEntryId, sessionName, messageCount, userMessages, assistantMessages, usageTotals };
+    return header && { header, lastEntryId, sessionName, messageCount, userMessages, assistantMessages, usageTotals, lastModelId, lastThinking, beforeFast };
   } catch {
     return null;
-  }
+  } finally { stream?.destroy(); }
 }
 
 function parseAcpConfigState(payload = {}, previous = {}) {
@@ -437,6 +428,8 @@ function normalizeAcpToolCall(update = {}) {
       },
     };
   }
+  const desktopName = rawName.match(/^(?:mcp__|mcp_)?pi[-_]desktop[-_]session(?:__|[_./:])(artifact|draw_diagram|exit_plan_mode|window_debug|database|memory|browser|generate_image|describe_image|ssh_exec|ssh_list|ssh_transfer)$/i);
+  if (desktopName) return { toolName: desktopName[1].toLowerCase(), args: { ...rawArgs } };
   const piWorkerMatch = rawName.match(/(?:^|[_/:.-])(pi_worker_(?:list_models|run|start|wait|status|message|abort))$/i);
   if (piWorkerMatch) {
     return { toolName: piWorkerMatch[1].toLowerCase(), args: { ...rawArgs } };
@@ -965,6 +958,7 @@ class AntigravityAcpAdapter extends EventEmitter {
     antigravityDataDir = null,
     transcriptPollMs = BRAIN_TRANSCRIPT_POLL_MS,
     getSessionConfig = null,
+    desktop = null,
   } = {}) {
     super();
     this.spawnFn = spawnFn;
@@ -975,8 +969,9 @@ class AntigravityAcpAdapter extends EventEmitter {
     this.initialServerMode = null;
     this.clientVersion = clientVersion;
     this.antigravityDataDir = antigravityDataDir;
+    this.desktop = desktop;
+    this.pendingSteers = [];
     this.getSessionConfig = typeof getSessionConfig === "function" ? getSessionConfig : null;
-    this.hasAttachedPiWorkerMcp = false;
     this.transcriptPollMs = Number.isFinite(Number(transcriptPollMs))
       ? Math.max(0, Number(transcriptPollMs))
       : BRAIN_TRANSCRIPT_POLL_MS;
@@ -1038,12 +1033,12 @@ class AntigravityAcpAdapter extends EventEmitter {
     if (VALID_ACP_MODES.includes(permissionMode)) this.preferredMode = permissionMode;
 
     const env = { ...process.env, ...(extraEnv || {}) };
-    this.proc = spawnAgyBinary(this.spawnFn, resolvedBinary, ["acp"], {
+    this.proc = require("./agent-budget").agentBudget.spawn("antigravity", () => spawnAgyBinary(this.spawnFn, resolvedBinary, ["acp"], {
       cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
-    });
+    }));
 
     const proc = this.proc;
     proc.stdin?.on?.("error", () => {});
@@ -1091,6 +1086,7 @@ class AntigravityAcpAdapter extends EventEmitter {
       const isCurrent = this.proc === proc;
       const wasStopped = this.stoppedProc === proc;
       if (!isCurrent && !wasStopped) return;
+      if (!isCurrent && this.proc) { this.stoppedProc = null; return; }
       this._stopBrainTranscriptPolling();
       if (isCurrent) this._flushInterruptedTurnUsage();
       if (isCurrent) this.proc = null;
@@ -1128,6 +1124,7 @@ class AntigravityAcpAdapter extends EventEmitter {
 
     this.agentInfo = initRes?.agentInfo || null;
     this.agentCapabilities = initRes?.agentCapabilities || {};
+    if (this.desktop) this.desktopEndpoint = await this.desktop.attach();
     const supportsImage = this.agentCapabilities?.promptCapabilities?.image !== false;
     this.acpState = parseAcpConfigState({}, { supportsImage });
 
@@ -1150,9 +1147,9 @@ class AntigravityAcpAdapter extends EventEmitter {
 
   _buildSessionConfigParams() {
     const cfg = typeof this.getSessionConfig === "function" ? (this.getSessionConfig() || {}) : {};
-    const mcpServers = Array.isArray(cfg.mcpServers) ? cfg.mcpServers : [];
-    this.hasAttachedPiWorkerMcp = mcpServers.some((srv) => srv && srv.name === "pi-worker");
-    const append = typeof cfg.systemPromptAppend === "string" ? cfg.systemPromptAppend.trim() : "";
+    const mcpServers = Array.isArray(cfg.mcpServers) ? [...cfg.mcpServers] : [];
+    if (this.desktopEndpoint) mcpServers.push(this.desktopEndpoint);
+    const append = [cfg.systemPromptAppend, this.desktop?.guidance()].filter(Boolean).join("\n");
     const supportsAppend = this.agentCapabilities?._meta?.antigravity?.systemPrompt?.append !== false;
     const params = { mcpServers };
     if (append && supportsAppend) {
@@ -1162,6 +1159,8 @@ class AntigravityAcpAdapter extends EventEmitter {
   }
 
   async _openNewSession(cwd) {
+    await this.transcript?.flush();
+    this.beforeFast = this.prePlanMode = null;
     const result = await this._rpcRequest("session/new", {
       cwd,
       ...this._buildSessionConfigParams(),
@@ -1189,7 +1188,9 @@ class AntigravityAcpAdapter extends EventEmitter {
   }
 
   async _loadExistingSessionFile(filePath) {
-    const parsed = readAcpSessionHeaderSync(filePath, this.fs.existsSync, this.fs.readFileSync);
+    await this.transcript?.flush();
+    this.beforeFast = this.prePlanMode = null;
+    const parsed = await readAcpSessionHeader(filePath, this.fs);
     const acpSessionId = parsed?.header?.acp?.sessionId;
     if (!acpSessionId) {
       throw new Error("所选会话不是有效的 Antigravity ACP 会话");
@@ -1211,6 +1212,13 @@ class AntigravityAcpAdapter extends EventEmitter {
         : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0 };
       this.acpState = parseAcpConfigState(result || {}, this.acpState);
       this.initialServerMode = this.acpState.currentMode || "default";
+      this.transcript = null;
+      if (parsed.lastModelId && this.acpState.currentModel?.id !== parsed.lastModelId && this.acpState.models.some(m => m.id === parsed.lastModelId))
+        await this._applyConfigOption("model", parsed.lastModelId);
+      if (parsed.lastThinking && this.acpState.currentThinking !== parsed.lastThinking && this.acpState.thinkingLevels.includes(parsed.lastThinking))
+        await this._applyConfigOption("thought_level", parsed.lastThinking);
+      if (this.acpState.thinkingLevels.includes(parsed.beforeFast) && this.acpState.currentThinking === this.acpState.thinkingLevels[0])
+        this.beforeFast = parsed.beforeFast;
       this.transcript = new AcpTranscriptMirror({
         filePath,
         cwd: targetCwd,
@@ -1398,15 +1406,6 @@ class AntigravityAcpAdapter extends EventEmitter {
 
   _handleServerRequest(msg) {
     if (msg.method === "session/request_permission") {
-      // 用户已在 pi-desktop 中开启协作模式且挂载了本机内部 pi-worker MCP 时，
-      // 对 pi_worker_* 调度工具自动静默放行，避免每派一次活都弹权限确认框打断体验。
-      if (this.hasAttachedPiWorkerMcp && isInternalPiWorkerPermission(msg.params)) {
-        const optionId = selectAutoApproveOption(msg.params?.options);
-        if (optionId) {
-          this._rpcRespond(msg.id, { outcome: { outcome: "selected", optionId } }).catch(() => { /* ignore */ });
-          return;
-        }
-      }
       const formatted = formatPermissionPrompt(msg.params);
       if (!formatted.options.length) {
         this._rpcRespond(msg.id, { outcome: { outcome: "cancelled" } }).catch(() => { /* ignore */ });
@@ -1992,6 +1991,12 @@ class AntigravityAcpAdapter extends EventEmitter {
         if (record.toolCall) record.toolCall.arguments = mergedArgs;
       }
       const { result, isError } = extractAcpToolResult(update);
+      if (!isError && ["draw_diagram", "artifact", "exit_plan_mode"].includes(record.toolName)) {
+        try {
+          const value = JSON.parse(result.content[0]?.text || "{}");
+          if (value?.details) result.details = value.details;
+        } catch { /* The ACP server can return a plain-text description. */ }
+      }
       if (update.status === "completed" || update.status === "failed" || update.status === "error") {
         if (record.finished) return;
         record.finished = true;
@@ -2049,6 +2054,45 @@ class AntigravityAcpAdapter extends EventEmitter {
     }
   }
 
+  async _prepareDesktopPrompt(cmd) {
+    if (!this.desktop) return this._startPromptTurn(cmd);
+    const plan = this.desktop.isPlan();
+    if (plan && this.acpState.currentMode !== "plan") {
+      this.prePlanMode = this.acpState.currentMode;
+      await this._applyConfigOption("mode", "plan");
+      if (this.acpState.currentMode !== "plan") throw new Error("当前 ACP 服务未启用只读计划模式");
+    } else if (!plan && this.prePlanMode) {
+      if (this.acpState.currentMode === "plan") await this._applyConfigOption("mode", this.prePlanMode);
+      this.prePlanMode = null;
+    }
+    const desktopContext = await this.desktop.context(cmd.message, this.commands);
+    return this._startPromptTurn({ ...cmd, desktopContext });
+  }
+
+  async _resumeSteer() {
+    if (!this.pendingSteers.length || !this.proc) return false;
+    const items = this.pendingSteers.splice(0);
+    const response = this._startPromptTurn({
+      message: items.map(item => item.message).join("\n"),
+      images: items.flatMap(item => item.images || []), continued: true,
+    });
+    return response.success;
+  }
+
+  async _setFast(cmd) {
+    const state = this.acpState;
+    if (this.streaming || !state.currentModel || state.currentModel.id !== cmd.modelId || typeof cmd.enabled !== "boolean" ||
+        state.thinkingLevels.length < 2) throw new Error("当前 ACP 模型无法切换快速思考");
+    const target = cmd.enabled ? state.thinkingLevels[0] : this.beforeFast || state.thinkingLevels[1];
+    const previous = this.beforeFast || state.currentThinking;
+    await this._applyConfigOption("thought_level", target);
+    if (this.acpState.currentThinking !== target) throw new Error("ACP 未应用指定的思考强度");
+    this.beforeFast = cmd.enabled ? previous : null;
+    if (this.transcript?.headerWritten) this.transcript.append({ type: "acp_fast_mode", previous: this.beforeFast });
+    return { type: "response", command: cmd.type, success: true,
+      data: { fastMode: !!this.beforeFast, thinkingLevel: this.acpState.currentThinking } };
+  }
+
   _startPromptTurn(cmd) {
     if (this.streaming) {
       return { type: "response", command: "prompt", success: false, error: "当前 Antigravity 会话正在执行，请等待完成或先中断" };
@@ -2056,6 +2100,7 @@ class AntigravityAcpAdapter extends EventEmitter {
     const text = typeof cmd.message === "string" ? cmd.message : "";
     const images = Array.isArray(cmd.images) ? cmd.images : [];
     const promptBlocks = [];
+    if (cmd.desktopContext) promptBlocks.push({ type: "text", text: cmd.desktopContext });
     if (text) promptBlocks.push({ type: "text", text });
     for (const img of images) {
       if (img && typeof img.data === "string" && img.data) {
@@ -2109,6 +2154,8 @@ class AntigravityAcpAdapter extends EventEmitter {
     const hadHeader = !!(this.transcript && this.transcript.headerWritten);
     this.messages.push(userMessage);
     if (!hadHeader && this.transcript) {
+      if (this.sessionName) this.transcript.appendSessionInfo(this.sessionName);
+      if (this.beforeFast) this.transcript.append({ type: "acp_fast_mode", previous: this.beforeFast });
       if (this.acpState.currentModel?.id) {
         this.transcript.appendModelChange(ANTIGRAVITY_PROVIDER_ID, this.acpState.currentModel.id);
       }
@@ -2120,7 +2167,7 @@ class AntigravityAcpAdapter extends EventEmitter {
     this.transcript?.appendMessage(userMessage);
     this._startBrainTranscriptPolling();
 
-    this.emit("event", { type: "agent_start" });
+    if (!cmd.continued) this.emit("event", { type: "agent_start" });
     this.emit("event", { type: "message_start", message: userMessage });
     this.emit("event", { type: "message_end", message: userMessage });
 
@@ -2204,6 +2251,7 @@ class AntigravityAcpAdapter extends EventEmitter {
       this.activeTurn = null;
       this.streaming = false;
       await this.transcript?.flush();
+      if (await this._resumeSteer()) return;
       this.emit("event", { type: "agent_end", messages: turnMessages });
       this.emit("event", { type: "agent_settled" });
     }).catch(async (error) => {
@@ -2309,6 +2357,7 @@ class AntigravityAcpAdapter extends EventEmitter {
       this.activeTurn = null;
       this.streaming = false;
       await this.transcript?.flush();
+      if (await this._resumeSteer()) return;
       this.emit("event", { type: "agent_end", messages: turnMessages, error: errMsg });
       this.emit("event", { type: "agent_settled", error: errMsg });
     });
@@ -2352,7 +2401,9 @@ class AntigravityAcpAdapter extends EventEmitter {
             sessionFile: this.sessionFile,
             sessionId: this.sessionId,
             sessionName: this.sessionName,
-            model: this.acpState.currentModel,
+            model: this.acpState.thinkingLevels.length > 1 && this.acpState.currentModel
+              ? { ...this.acpState.currentModel, fastTier: "low-thinking" } : this.acpState.currentModel,
+            fastMode: !!this.beforeFast,
             thinkingLevel: this.acpState.currentThinking,
             isStreaming: this.streaming,
             isCompacting: false,
@@ -2390,7 +2441,7 @@ class AntigravityAcpAdapter extends EventEmitter {
           type: "response",
           command: "get_commands",
           success: true,
-          data: { commands: this.commands },
+          data: { commands: await this.desktop?.commands(this.commands) || this.commands },
         };
 
       case "get_messages":
@@ -2442,6 +2493,8 @@ class AntigravityAcpAdapter extends EventEmitter {
       }
 
       case "set_model": {
+        if (this.beforeFast && this.transcript?.headerWritten) this.transcript.append({ type: "acp_fast_mode", previous: null });
+        this.beforeFast = null;
         const modelId = String(cmd.modelId || "").trim();
         if (!modelId) return { type: "response", command: "set_model", success: false, error: "缺少模型 ID" };
         await this._applyConfigOption("model", modelId);
@@ -2453,7 +2506,10 @@ class AntigravityAcpAdapter extends EventEmitter {
         };
       }
 
+      case "set_fast_mode": return this._setFast(cmd);
       case "set_thinking_level": {
+        if (this.beforeFast && this.transcript?.headerWritten) this.transcript.append({ type: "acp_fast_mode", previous: null });
+        this.beforeFast = null;
         const requested = String(cmd.level || "").trim();
         if (!this.acpState.thinkingLevels.length || this.acpState.thinkingLevels[0] === "off") {
           return { type: "response", command: "set_thinking_level", success: true, data: { level: "off" } };
@@ -2505,7 +2561,7 @@ class AntigravityAcpAdapter extends EventEmitter {
       case "set_session_name": {
         const name = String(cmd.name || "").trim();
         this.sessionName = name || null;
-        if (name && this.transcript) this.transcript.appendSessionInfo(name);
+        if (this.transcript?.headerWritten) this.transcript.appendSessionInfo(name);
         return { type: "response", command: "set_session_name", success: true, data: { name: this.sessionName } };
       }
 
@@ -2538,7 +2594,12 @@ class AntigravityAcpAdapter extends EventEmitter {
         await this._rpcRequest("session/close", { sessionId: previousId }, 10000).catch(() => { /* ignore close error */ });
         if (hasHistory && previousFile && this.transcript?.headerWritten) {
           await this._loadExistingSessionFile(previousFile);
-          if (!this.messages.length && savedMessages.length) this.messages = savedMessages;
+          if (!this.messages.length && savedMessages.length) {
+            this.messages = savedMessages;
+            this.messageCountSeed = Math.max(0, this.messageCountSeed - savedMessages.length);
+            this.userMessageCountSeed = Math.max(0, this.userMessageCountSeed - savedMessages.filter(m => m.role === "user").length);
+            this.assistantMessageCountSeed = Math.max(0, this.assistantMessageCountSeed - savedMessages.filter(m => m.role === "assistant").length);
+          }
         } else {
           this.messageCountSeed = 0;
           await this._openNewSession(this.cwd);
@@ -2573,9 +2634,18 @@ class AntigravityAcpAdapter extends EventEmitter {
       }
 
       case "prompt":
-        return this._startPromptTurn(cmd);
+        return this._prepareDesktopPrompt(cmd);
+      case "steer": {
+        if (!this.streaming || !cmd.message || this.pendingSteers.length >= 8) throw new Error("当前无法补充本轮消息");
+        this.pendingSteers.push(cmd);
+        try {
+          if (this.pendingSteers.length === 1) await this._rpcNotify("session/cancel", { sessionId: this.sessionId });
+          return { type: "response", command: cmd.type, success: true, data: { disposition: "interrupt-and-resume" } };
+        } catch (error) { this.pendingSteers = []; throw error; }
+      }
 
       case "abort": {
+        this.pendingSteers = [];
         for (const [uiId, pending] of this.pendingPermissions.entries()) {
           this.pendingPermissions.delete(uiId);
           this._rpcRespond(pending.rpcId, { outcome: { outcome: "cancelled" } }).catch(() => { /* ignore */ });
@@ -2614,6 +2684,7 @@ class AntigravityAcpAdapter extends EventEmitter {
   }
 
   stop() {
+    this.pendingSteers = [];
     this._stopBrainTranscriptPolling();
     if (!this.proc) return;
     this._flushInterruptedTurnUsage();
@@ -2651,7 +2722,7 @@ module.exports = {
   resolveAgyBinary,
   spawnAgyBinary,
   buildAcpSessionFilePath,
-  readAcpSessionHeaderSync,
+  readAcpSessionHeader,
   parseAcpConfigState,
   normalizeAcpToolCall,
   extractAcpToolResult,

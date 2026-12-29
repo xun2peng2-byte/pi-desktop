@@ -29,7 +29,9 @@ final class Wire {
 
         Host(JSONObject p, boolean stored) throws JSONException {
             sessionId = p.getString("sessionId");
-            relay = p.getString("relayUrl");
+            String address = p.getString("relayUrl");
+            relay = address.matches("wss://140\\.233\\.175\\.39/pi-desktop/remote-ws")
+                    ? "wss://sub.superlower.bond/pi-desktop/remote-ws" : address;
             secret = p.getString("secret");
             device = stored ? p.getString("device") : UUID.randomUUID().toString();
             name = p.optString("hostName").replaceAll("[\\p{Cntrl}\\p{Cf}]", "").trim();

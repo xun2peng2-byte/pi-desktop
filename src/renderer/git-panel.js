@@ -641,7 +641,8 @@ window.GitPanel = (() => {
       h.innerHTML =
         `<div class="gp-title ui-panel-context"><span class="ui-panel-title">${GIT_ICON}Git</span>${projectPicker.chipHtml()}</div>` +
         `<div class="gp-actions ui-panel-actions">` +
-        `<button class="icon-btn" id="gp-refresh" data-tip="刷新状态"><svg viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 11-1.6-3.9M13.5 2.5v2.6h-2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>` +
+        `<button class="btn" id="gp-stashes" data-tip="预览、应用或删除 Git 储藏">储藏</button>` +
+      `<button class="icon-btn" id="gp-refresh" data-tip="刷新状态"><svg viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 11-1.6-3.9M13.5 2.5v2.6h-2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>` +
         `<button class="icon-btn" id="gp-close" data-tip="关闭（Esc）"><svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke-linecap="round"/></svg></button>` +
         `</div>` +
         projectPicker.popHtml();
@@ -675,6 +676,7 @@ window.GitPanel = (() => {
         ? `<button class="icon-btn" id="gp-undo" ${busy ? "disabled" : ""} data-tip="撤销：${escapeHtml(gp.undoEntry.label)}（${PiPlatform.shortcut("Ctrl+Z")}）" aria-label="撤销上一次操作">` +
           `<svg viewBox="0 0 16 16"><path d="M5.5 3.5L2.5 6.5l3 3" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.8 6.5h6.7a4 4 0 010 8H7" stroke-linecap="round"/></svg></button>`
         : "") +
+      `<button class="btn" id="gp-stashes" data-tip="预览、应用或删除 Git 储藏">储藏</button>` +
       `<button class="icon-btn" id="gp-refresh" data-tip="刷新状态"><svg viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 11-1.6-3.9M13.5 2.5v2.6h-2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>` +
       `<button class="icon-btn" id="gp-close" data-tip="关闭（Esc）"><svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke-linecap="round"/></svg></button>` +
       `</div>` +

@@ -7,7 +7,7 @@ const path = require("path");
 const { registerResultHandler } = require("./ipc-result");
 const { piPackageRoot } = require("./pi-path");
 
-const DEFAULT_FEEDBACK_ENDPOINT = "https://140.233.175.39/pi-desktop/api/v1/feedback";
+const DEFAULT_FEEDBACK_ENDPOINT = require("./site-endpoints").baseUrl + "/api/v1/feedback";
 const MAX_ATTACHMENTS = 4;
 const MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024;
 const MAX_HISTORY_ITEMS = 50;

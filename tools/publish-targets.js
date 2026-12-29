@@ -1,12 +1,13 @@
 "use strict";
 
+const { baseUrl, host } = require("../src/main/site-endpoints");
+
 // 站点线上还没有当前平台安装包时，--update-only 会自动整站发布一次。
 const PUBLISH_TARGETS = Object.freeze([
   Object.freeze({
     id: "personal",
     name: "个人服务器",
-    baseUrl: "https://140.233.175.39/pi-desktop",
-    host: "140.233.175.39",
+    baseUrl, host,
     port: 22,
     user: "root",
     remoteRoot: "/var/www/pi-desktop",

@@ -1,3 +1,4 @@
+@layer terminal-workspace {
 /* ============================================================================
    Warp 风格全屏终端管理器（#terminal-workspace-panel）
    独立终端主题系统（Warp Dark / Tokyo Night / Dracula / Warp Light / 跟随应用）：
@@ -2855,3 +2856,4 @@ body.tw-resizing-v, body.tw-resizing-v * { cursor: row-resize !important; user-s
 
 @keyframes twSpin { to { transform: rotate(360deg); } }
 @keyframes twPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+}

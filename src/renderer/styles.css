@@ -1,3 +1,5 @@
+@layer desktop, file-preview, appearance, wallpaper, artifacts, artifact-viewer, chat-settings, providers, feedback, remote-control, session-inspector, general-settings, usage, db, git, ssh, ssh-monitor, ssh-workspace, terminal, terminal-workspace, terminal-swarm, editor, subagent, genui, workbench;
+@layer desktop {
 /* ==========================================================================
    pi desktop — 设计系统
    方向：Apple 式的高级感 —— 连续圆角、半透明毛玻璃、克制的系统色、
@@ -1761,4 +1763,5 @@ html[data-platform="mac"]:not([data-fullscreen="true"]) #sidebar.collapsed .side
   #topbar { padding: 0 10px; gap: 6px; }
   .session-name { max-width: 44vw; font-size: var(--fs-md); }
   .picker-label { max-width: 108px; }
+}
 }

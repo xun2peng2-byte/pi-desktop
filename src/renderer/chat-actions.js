@@ -263,24 +263,9 @@ async function chooseWorkspaceRollback(block, sessionFile) {
     toast(`工作区检查点读取失败：${(preview && preview.error) || "未知错误"}`, "warning", 5000);
     return { proceed: true, restore: false };
   }
-  if (preview.conflictCount) {
-    const proceed = await confirmDialog({
-      title: "无法安全恢复文件",
-      message: `检测到 ${preview.conflictCount} 个相关文件在会话结束后又被修改。为避免覆盖现有内容，只能处理会话记录。`,
-      okText: "仅处理会话",
-      cancelText: "取消",
-    });
-    return { proceed, restore: false };
-  }
   if (!preview.available) return { proceed: true, restore: false };
-  const examples = (preview.files || []).slice(0, 3).join("、");
-  const restore = await confirmDialog({
-    title: "同时恢复工作区？",
-    message: `可将这条消息及其后的 ${preview.count} 个文件改动恢复到发送前${examples ? `（${examples}${preview.count > 3 ? "…" : ""}）` : ""}。Git 暂存区不会改变。`,
-    okText: "恢复会话和文件",
-    cancelText: "仅处理会话",
-  });
-  return { proceed: true, restore };
+  const mod = await import("./workbench/checkpoints.mjs");
+  return mod.choose({ api, sessionFile, preview });
 }
 
 /** fork 后原会话已入回收站：清掉它在本地状态里的残留。 */
@@ -359,7 +344,7 @@ async function submitUserMessageEdit(line) {
       rawText: current.block.rawText || "",
       sessionFile: target.file,
       discardSource: true,
-      restoreWorkspace: rollback.restore,
+      restoreWorkspace: rollback.restore, restoreFiles: rollback.files,
     });
     if (!response || !response.ok) {
       if (!response || (!response.cancelled && !response.stale)) toast((response && response.error) || "修改消息失败", "error");
@@ -425,7 +410,7 @@ async function recallUserMessage(block) {
       rawText: block.rawText || "",
       sessionFile: sourceFile,
       discardSource: true,
-      restoreWorkspace: rollback.restore,
+      restoreWorkspace: rollback.restore, restoreFiles: rollback.files,
     });
     if (!response || !response.ok) {
       if (!response || (!response.cancelled && !response.stale)) toast((response && response.error) || "撤回消息失败", "error");
@@ -480,7 +465,7 @@ async function regenerateUserMessage(block) {
       rawText: block.rawText || "",
       sessionFile: target.file,
       discardSource: true,
-      restoreWorkspace: rollback.restore,
+      restoreWorkspace: rollback.restore, restoreFiles: rollback.files,
     });
     if (!response || !response.ok) {
       if (!response || (!response.cancelled && !response.stale)) toast((response && response.error) || "重新生成失败", "error");

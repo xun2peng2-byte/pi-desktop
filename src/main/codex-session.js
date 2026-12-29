@@ -42,6 +42,7 @@ class CodexSession {
         }
         session.id = entry.id;
         session.threadId = entry.codex.threadId;
+        session.desktopTools = entry.codex.desktopTools === 1;
         session.accountKey = entry.codex.accountKey;
         session.linked = entry.codex.linked === true;
         session.written = true;
@@ -84,7 +85,7 @@ class CodexSession {
     };
     if (initial) {
       lines.push({ type: "session", version: 3, id: this.id, cwd: this.cwd, timestamp,
-        codex: { threadId: this.threadId, accountKey: this.accountKey, linked: this.linked } });
+        codex: { threadId: this.threadId, ...(this.desktopTools && { desktopTools: 1 }), accountKey: this.accountKey, linked: this.linked } });
       push({ type: "model_change", provider: CODEX, modelId: this.modelId });
       push({ type: "thinking_level_change", thinkingLevel: this.thinkingLevel });
       if (typeof this.fastMode === "boolean") push({ type: "custom", customType: "pi-desktop:codex-fast", data: { enabled: this.fastMode } });

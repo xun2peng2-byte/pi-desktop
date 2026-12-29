@@ -22,12 +22,19 @@
     "publish:site": "node tools/publish-site.js",
     "publish:android": "node tools/publish-android.js",
     "publish:update": "node tools/publish-site.js --update-only",
-    "test": "pnpm run lint && pnpm run test:coverage",
-    "lint": "eslint --no-error-on-unmatched-pattern \"src/**/*.js\" \"tools/**/*.js\" \"devtools/**/*.js\" \"test/*.test.js\" eslint.config.js && node tools/check-extensions.js",
+    "test": "pnpm run lint && pnpm run test:coverage && pnpm run test:critical",
+    "lint": "eslint --no-error-on-unmatched-pattern \"src/**/*.js\" \"src/renderer/**/*.mjs\" \"tools/**/*.js\" \"devtools/**/*.js\" \"test/*.test.js\" \"test/*-smoke.js\" \"test/helpers/*.js\" eslint.config.js && node tools/check-extensions.js && node tools/ipc-contract.js --check",
+    "ipc:types": "node tools/ipc-contract.js",
     "test:devtools": "node --test test/dev-workbench.test.js",
-    "test:unit": "node --test test/*.test.js",
-    "test:coverage": "node --experimental-test-coverage --test --test-coverage-include=\"src/**/*.js\" --test-coverage-lines=75 --test-coverage-branches=60 --test-coverage-functions=70 test/*.test.js",
-    "smoke": "node test/rpc-smoke.js"
+    "test:unit": "node --test --test-concurrency=5 test/*.test.js .github/scripts/check-updates.js",
+    "test:critical": "node tools/test-critical.js",
+    "test:coverage": "node --experimental-test-coverage --test --test-concurrency=5 --test-coverage-include=\"src/**/*.js\" --test-coverage-include=\"src/renderer/workbench/*.mjs\" --test-coverage-lines=75 --test-coverage-branches=60 --test-coverage-functions=70 test/*.test.js .github/scripts/check-updates.js",
+    "smoke": "node tools/perf-smoke.js --dev",
+    "smoke:mobile": "node test/mobile-smoke.js",
+    "smoke:workbench": "node test/workbench-smoke.js",
+    "smoke:pi": "node test/native-tools-smoke.js && node test/diagram-app-smoke.js",
+    "smoke:acp": "node test/native-tools-smoke.js acp",
+    "smoke:codex": "node test/diagram-codex-smoke.js"
   },
   "license": "MIT",
   "updateUrl": "",
@@ -72,6 +79,7 @@
     "node-pty": "1.1.0",
     "playwright-core": "1.61.1",
     "qrcode": "1.5.4",
-    "ssh2": "1.17.0"
+    "ssh2": "1.17.0",
+    "typescript": "5.9.3"
   }
 }

@@ -64,7 +64,7 @@ function createSystemProxyController({
 
   async function set(enabled) {
     if (enabled === isEnabled()) return { enabled, url: currentUrl };
-    if (!confirmSwitch()) return { canceled: true, enabled: isEnabled(), url: currentUrl };
+    if (!await confirmSwitch()) return { canceled: true, enabled: isEnabled(), url: currentUrl };
     if (enabled === true) {
       const detected = await detectProxyUrl();
       if (!detected) throw new Error("未检测到本机代理（已检查环境变量、系统代理与 127.0.0.1 常用端口），请先启动 Clash/Mihomo");

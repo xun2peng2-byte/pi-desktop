@@ -520,6 +520,7 @@ if (require.main === module) {
 
 module.exports = {
   buildDeltaTarget,
+  finishWindowsBundle,
   bundleDesktopTools,
   copyRuntimeDependencies,
   copyNativeUsageParser,

@@ -58,18 +58,35 @@ let win = null;
 const windows = new Set(); // 主窗口 + 拆分出去的小窗：共享同一频道池与后端
 const services = {};
 let servicesInitialized = false;
-function confirmRunningSessions(action, parent = win) {
-  const running = services.channelManager ? services.channelManager.channelStates().filter((item) => item.busy || item.pendingUi) : [];
+function runningSessions(includeTasks) {
+  const running = services.channelManager?.channelStates().filter(item => item.busy || item.pendingUi) || [];
+  if (!includeTasks) return running;
+  for (const worker of services.piWorkerManager?.listWorkers() || []) {
+    if (worker.status === "starting" || worker.status === "running")
+      running.push({ label: "协作任务 · " + worker.title, cwd: worker.cwd });
+  }
+  const automation = services.automation;
+  if (automation?.running.size) {
+    for (const rule of automation.rules()) {
+      if (automation.running.has(rule.id) && rule.action !== "agent")
+        running.push({ label: "自动化 · " + rule.title, cwd: rule.cwd });
+    }
+  }
+  return running;
+}
+async function confirmRunningSessions(action, parent = win) {
+  const running = runningSessions(action === "关闭窗口" || action === "退出应用");
   if (!running.length || SILENT_TEST) return true;
-  const detail = running.slice(0, 10).map((item) => `• ${path.basename(item.file || item.cwd || "未保存会话")}（${item.cwd || "无项目"}）`).join("\n");
+  const detail = running.slice(0, 10).map((item) => `• ${item.label || path.basename(item.file || item.cwd || "未保存会话")}（${item.cwd || "无项目"}）`).join("\n");
   const options = {
     type: "warning", title: "运行中的会话", buttons: ["取消", "继续"], defaultId: 0, cancelId: 0, noLink: true,
-    message: `${action}时仍有 ${running.length} 个会话正在运行或等待确认`,
-    detail: `${detail}${running.length > 10 ? `\n另有 ${running.length - 10} 个会话` : ""}\n\n关窗/退出会中断这些会话；切换内核或代理时，它们会在后台完成当前任务。`,
+    message: `${action}时仍有 ${running.length} 个会话或任务正在运行或等待确认`,
+    detail: `${detail}${running.length > 10 ? `\n另有 ${running.length - 10} 个会话或任务` : ""}\n\n关闭最后一个窗口或退出应用会中断这些任务。切换内核或代理时，已有任务会继续在后台执行。`,
   };
-  return (parent && !parent.isDestroyed()
-    ? dialog.showMessageBoxSync(parent, options)
-    : dialog.showMessageBoxSync(options)) === 1;
+  const { response } = await (parent && !parent.isDestroyed()
+    ? dialog.showMessageBox(parent, options)
+    : dialog.showMessageBox(options));
+  return response === 1;
 }
 const startup = createStartupState();
 const rendererFile = path.join(__dirname, "..", "renderer", "index.html");
@@ -174,6 +191,7 @@ function createWindow(opts = {}) {
       // 只用于 Chromium 内置 PDF 查看器（侧栏文件预览的 PDF 走 pi-preview:// iframe）
       plugins: true,
       paintWhenInitiallyHidden: true,
+      backgroundThrottling: !SILENT_TEST,
       autoplayPolicy: "no-user-gesture-required", // 完成提示音无需用户手势
     },
   });
@@ -189,7 +207,7 @@ function createWindow(opts = {}) {
   target.loadFile(rendererFile, {
     hash: opts.hash != null
       ? opts.hash
-      : process.env.PI_DESKTOP_SMOKE_PROMPT
+      : !app.isPackaged && process.env.PI_DESKTOP_SMOKE_PROMPT
         ? "smoke:" + encodeURIComponent(process.env.PI_DESKTOP_SMOKE_PROMPT)
         : "",
   });
@@ -198,7 +216,7 @@ function createWindow(opts = {}) {
   smokeLog(mini ? "popout window created" : "window created");
   target.webContents.on("did-finish-load", () => {
     smokeLog("did-finish-load");
-    const smokeTheme = process.env.PI_DESKTOP_SMOKE_THEME;
+    const smokeTheme = !app.isPackaged && process.env.PI_DESKTOP_SMOKE_THEME;
     if (smokeTheme) {
       target.webContents.executeJavaScript(
         `document.documentElement.dataset.theme = ${JSON.stringify(smokeTheme)};`
@@ -237,21 +255,38 @@ function createWindow(opts = {}) {
       boundsTimer = setTimeout(saveBounds, 500);
     });
   }
+  let closing = false;
   target.on("close", (event) => {
-    if (target === win && !confirmRunningSessions("关闭窗口", target)) event.preventDefault();
-    else saveBounds();
+    smokeLog("window close requested remaining=" + windows.size);
+    const needsConfirm = !SILENT_TEST && !startup.quitting && !closing && windows.size === 1 &&
+      runningSessions(true).length > 0;
+    if (needsConfirm) {
+      event.preventDefault();
+      if (startup.confirming) return;
+      startup.confirming = true;
+      confirmRunningSessions("关闭窗口", target).then(ok => {
+        if (!ok || target.isDestroyed()) return;
+        closing = true;
+        startup.confirming = false;
+        setImmediate(() => { if (!target.isDestroyed()) target.close(); });
+      }).catch(error => smokeLog(errorText(error))).finally(() => { startup.confirming = false; });
+      return;
+    }
+    saveBounds();
   });
   const windowId = target.webContents.id;
   target.on("closed", () => {
     clearTimeout(boundsTimer);
     windows.delete(target);
+    smokeLog("window closed remaining=" + windows.size);
+    contextCwds.delete(windowId);
     fileAccess.clear(windowId);
-    if (services.filePreview) services.filePreview.clearOwner(windowId);
-    if (target === win) {
-      win = null;
-      if (services.killAllChannels) services.killAllChannels();
-      if (services.terminalManager) services.terminalManager.killAll();
-      if (services.terminalSwarm) services.terminalSwarm.shutdown();
+    services.filePreview?.clearOwner(windowId);
+    if (target === win) win = [...windows].find(w => !w.isDestroyed()) || null;
+    if (!windows.size && process.platform === "darwin" && !startup.quitting) {
+      services.killAllChannels?.();
+      services.terminalSwarm?.shutdown();
+      services.terminalManager?.killAll();
     }
   });
   return target;
@@ -320,7 +355,6 @@ function initDeferredServices() {
   const { DevReloadController } = require("./dev-reloader");
   const { createRestartRecoveryStore } = require("./restart-recovery");
   const { PiMaintenanceRunner } = require("./pi-maintenance-runner");
-  const { SshManager } = require("./ssh-manager");
   const bashRuntime = require("./bash-runtime");
   const SitePublisher = app.isPackaged ? null : require("./site-publisher").SitePublisher;
   const { FrontendPackager } = require("./frontend-packager");
@@ -348,13 +382,6 @@ function initDeferredServices() {
   const { SessionHistoryStore } = require("./session-history");
   const { buildChatReferenceContext } = require("./chat-references");
   const { UsageStore } = require("./usage");
-  const { TerminalManager } = require("./terminal-manager");
-  const { ShellIntegration } = require("./shell-integration");
-  const { TerminalCompletion } = require("./terminal-completion");
-  const { TerminalHistory } = require("./terminal-history");
-  const { TerminalAi } = require("./terminal-ai");
-  const { TerminalWorkflows } = require("./terminal-workflows");
-  const { TerminalSwarmService } = require("./terminal-swarm");
   const extManager = require("./extensions");
   const packageConfigs = require("./package-configs");
   const updater = require("./updater");
@@ -367,9 +394,6 @@ function initDeferredServices() {
   const { ArtifactStore } = require("./artifact-store");
   const { ArtifactBridge } = require("./artifact-bridge");
   const { MemoryService } = require("./memory-service");
-  const { ExternalMcpServer } = require("./external-mcp");
-  const { PiWorkerManager } = require("./pi-worker-manager");
-  const { PiWorkerBridge } = require("./pi-worker-bridge");
   const { registerArtifactIpc } = require("./artifacts-ipc");
   const { GenuiStateStore } = require("./genui/state-store");
   const { registerGenuiIpc, createCompileCache } = require("./genui/ipc");
@@ -377,10 +401,8 @@ function initDeferredServices() {
   const { PlanModeStore, registerPlanModeIpc } = require("./plan-modes");
   const { WorktreeStore, createWorktreeService, registerWorktreeIpc } = require("./worktrees");
   const { registerAppIpc } = require("./app-ipc");
-  const { forkUserMessage, registerAgentIpc, sendCommand: sendAgentCommand } = require("./agent-ipc");
+  const { registerAgentIpc } = require("./agent-ipc");
   const { registerPlatformIpc } = require("./ipc-services");
-  const { RemoteControlManager } = require("./remote-control");
-  const { createRemoteFileReader } = require("./remote-files");
   const { WorkspaceCheckpoints } = require("./workspace-checkpoints");
   const {
     MAX_CONSECUTIVE: AUTO_CONTINUE_MAX,
@@ -402,7 +424,6 @@ function initDeferredServices() {
     key: COMPILE_CACHE_KEY,
   });
 
-  let remoteControl = null;
   let channelManager = null;
   const workspaceCheckpoints = new WorkspaceCheckpoints({
     dataDir: path.join(app.getPath("userData"), "workspace-checkpoints"),
@@ -544,6 +565,7 @@ function initDeferredServices() {
   });
   const artifactThumbnails = new ArtifactThumbnails({ BrowserWindow, store: artifactStore });
   const memoryService = new MemoryService({
+    listSessions,
     file: path.join(app.getPath("userData"), "memory.json"),
     excludedCwds: [...configStore.excludedProjects],
     mapAgentPath: (value) => agentRuntime.toHostPath(value),
@@ -560,136 +582,13 @@ function initDeferredServices() {
     onChange: (payload) => sendToRenderer("artifacts:changed", payload),
   });
 
-  const terminalSuggestMode = () => readGeneralSettings(configStore.load(), defaultEmptyProjectCwd).terminalSuggest;
-  const terminalWorkflows = new TerminalWorkflows({
-    file: path.join(app.getPath("userData"), "terminal-workflows.json"),
-  });
-  const terminalManager = new TerminalManager({
-    pty: () => require("node-pty"),
-    fs,
-    path,
-    platform: process.platform,
-    env: process.env,
-    homeDir: app.getPath("home"),
-    integration: new ShellIntegration({
-      fs,
-      path,
-      targetDir: path.join(app.getPath("userData"), "shell-integration"),
-      enabled: () => terminalSuggestMode() !== "off",
-    }),
-    completion: new TerminalCompletion({ homeDir: app.getPath("home"), history: new TerminalHistory() }),
-    ai: new TerminalAi({
-      homeDir: app.getPath("home"),
-      settings: () => {
-        const settings = readGeneralSettings(configStore.load(), defaultEmptyProjectCwd);
-        return { model: settings.terminalAiModel, thinking: settings.terminalAiThinking, titleModel: settings.terminalTitleModel };
-      },
-    }),
-    workflows: terminalWorkflows,
-    bundledBashPath: bashRuntime.resolveBashRuntime({ appRoot: APP_ROOT }).bashPath,
-    suggestMode: terminalSuggestMode,
-  });
-  terminalManager.registerIpc(ipcMain);
-  // 在 Pi 维护进程执行同步自检期间流式解压，不阻塞主线程或等待代理配置。
-  const bashReady = app.isPackaged && process.platform === "win32"
-    ? require("../../tools/prepare-bash").prepareBash(APP_ROOT, process.env.PI_DESKTOP_RUNTIME_ROOT)
-      .then(file => {
-        if (file) terminalManager.setBundledBashPath(file);
-        if (file) smokeLog("startup Git Bash ready");
-      }, error => {
-        smokeLog(error.message);
-        startup.startupWarnings.push(error.message);
-        sendToRenderer("pi:event", { type: "extension_ui_request", method: "notify", notifyType: "warning", message: error.message });
-      })
-    : null;
-  const terminalSwarm = new TerminalSwarmService({
-    terminalManager,
-    antigravityService: antigravityAcp,
-    platform: process.platform,
-    homeDir: process.env.PI_DESKTOP_TEST_RUN === "1" && process.env.HOME ? process.env.HOME : app.getPath("home"),
-  });
-  terminalSwarm.registerIpc(ipcMain);
-  app.on("will-quit", () => {
-    terminalSwarm.shutdown();
+  const { terminalManager, terminalSwarm, bashReady } = require("./terminal-services").createTerminalServices({
+    app, ipcMain, configStore, defaultEmptyProjectCwd, APP_ROOT, smokeLog, startup, sendToRenderer, antigravityAcp,
   });
 
-  const credentialCodec = {
-    encrypt(value) {
-      if (!safeStorage.isEncryptionAvailable()) throw new Error("当前系统的凭据加密服务不可用，无法保存凭据");
-      return safeStorage.encryptString(value).toString("base64");
-    },
-    decrypt(value) {
-      if (!safeStorage.isEncryptionAvailable()) throw new Error("当前系统的凭据加密服务不可用");
-      return safeStorage.decryptString(Buffer.from(value, "base64"));
-    },
-  };
-
-  // 数据库管理（数据源 / 连接 / 驱动 / AI SQL）
-  dbManager.registerIpc({
-    loadConfig,
-    saveConfig,
-    sendToRenderer,
-    secretCodec: credentialCodec,
-    getProxyEnv: () => systemProxy.environment(),
+  const { credentialCodec, sshManager } = require("./connection-services").createConnectionServices({
+    app, ipcMain, dialog, safeStorage, dbManager, systemProxy, configStore, defaultEmptyProjectCwd, APP_ROOT, loadConfig, saveConfig, sendToRenderer, getWindow: () => win, windows, resolvePiCli,
   });
-
-  // SSH 密码和私钥口令仅以 Electron safeStorage 密文落盘；Pi 扩展经本机令牌代理执行，
-  // 无法从配置、工具参数或工具结果中读取明文凭据。
-  const sshDataDir = path.join(app.getPath("userData"), "ssh");
-  const sshManager = new SshManager({
-    file: path.join(sshDataDir, "connections.json"),
-    dataDir: sshDataDir,
-    appRoot: APP_ROOT,
-    codec: credentialCodec,
-    sendToRenderer,
-    // 隔离测试运行（runIsolatedTest）给了临时 HOME；macOS 的 app.getPath("home") 不看 HOME，
-    // 不改的话测试会去读真实的 ~/.ssh/config。
-    homeDir: process.env.PI_DESKTOP_TEST_RUN === "1" && process.env.HOME ? process.env.HOME : app.getPath("home"),
-    pickImportDirectory: async (defaultPath) => {
-      const result = await dialog.showOpenDialog(win || undefined, {
-        title: "选择 SSH 配置文件夹",
-        defaultPath,
-        properties: ["openDirectory"],
-      });
-      return result.canceled ? null : result.filePaths[0] || null;
-    },
-    pickKeyFile: async (defaultPath) => {
-      const result = await dialog.showOpenDialog(win || undefined, {
-        title: "选择 SSH 私钥",
-        defaultPath,
-        properties: ["openFile"],
-      });
-      return result.canceled ? null : result.filePaths[0] || null;
-    },
-    pickUploadPaths: async () => {
-      const result = await dialog.showOpenDialog(win || undefined, {
-        title: "选择要上传的文件",
-        properties: ["openFile", "multiSelections"],
-      });
-      return result.canceled ? [] : result.filePaths;
-    },
-    pickDownloadDirectory: async () => {
-      const result = await dialog.showOpenDialog(win || undefined, {
-        title: "选择保存位置",
-        defaultPath: app.getPath("downloads"),
-        properties: ["openDirectory", "createDirectory"],
-      });
-      return result.canceled ? null : result.filePaths[0] || null;
-    },
-    hasWindow: () => [...windows].some((target) => target && !target.isDestroyed()),
-    // SSH 工作区的终端 AI 助手：每个终端一个专用 pi RPC 进程，模型 / 思考跟随常规设置里的终端 AI。
-    assistant: {
-      createClient: () => new PiRpcClient(),
-      resolveCliPath: resolvePiCli,
-      cwd: app.getPath("userData"),
-      getEnv: () => systemProxy.environment(),
-      settings: () => {
-        const settings = readGeneralSettings(configStore.load(), defaultEmptyProjectCwd);
-        return { model: settings.terminalAiModel, thinking: settings.terminalAiThinking };
-      },
-    },
-  });
-  sshManager.registerIpc(ipcMain);
 
   const sitePublisher = SitePublisher ? new SitePublisher({
     listConnections: () => sshManager.listConnections(),
@@ -727,8 +626,11 @@ function initDeferredServices() {
     // DEV_WORKBENCH_END
   });
 
-  let piWorkerBridge = null;
-  let piWorkerManager = null;
+  const { DesktopTools } = require("./desktop-tools");
+  const createDesktopTools = (session, workerOnly) => new DesktopTools({
+    services: externalMcp.services, artifactBridge, session, workerOnly,
+    beforeTool: (name, current) => automation?.fire("tool_before", { tool: name, cwd: current.cwd, backend: current.backend }),
+  });
   channelManager = createChannelManager({
     fs,
     resolvePiCli,
@@ -737,7 +639,9 @@ function initDeferredServices() {
     artifactBridge,
     AntigravityAcpClient: AntigravityAcpAdapter,
     antigravityAcp,
-    getAcpSessionConfig: () => (piWorkerBridge ? piWorkerBridge.acpSessionConfig() : { mcpServers: [], systemPromptAppend: "" }),
+    createDesktopTools, planModeStore, broadcastPlanMode,
+    workersEnabled: () => piWorkerManager?.readSettings().enabled,
+    getHookEnvironment: () => automation?.bridge.environment() || {},
     onAcpChannelActive: (cwd) => {
       if (piWorkerManager) piWorkerManager.prewarm(cwd).catch(() => {});
     },
@@ -771,6 +675,7 @@ function initDeferredServices() {
     getRuntimeReady: () => startup.agentBridgesReady,
     onChannelEvent: (payload) => {
       if (remoteControl) remoteControl.forwardChannelEvent(payload);
+      if (automation && ["agent_end", "tool_execution_start", "tool_execution_end"].includes(payload.event?.type)) automation.onEvent(payload);
     },
     onUserMessageSent: (sessionFile) => {
       const archived = configStore.unarchiveIfNeeded(sessionFile);
@@ -797,133 +702,17 @@ function initDeferredServices() {
     kernel: codexKernel, getCwd: channelManager.getCurrentCwd, getSessionsRoot, listSessions,
   }).register(ipcMain);
   let worktreeServiceRef = null;
-  piWorkerManager = new PiWorkerManager({
-    configStore,
-    resolvePiCli,
-    createClient: () => new PiRpcClient(),
-    getRpcEnvironment,
-    getDefaultCwd: () => channelManager.getCurrentCwd() || emptyProjectCwd,
-    getPiModels: () => channelManager.listPiModels(),
-    worktreeService: {
-      create: (opts) => {
-        if (!worktreeServiceRef) throw new Error("Git Worktree 服务尚未初始化");
-        return worktreeServiceRef.create(opts);
-      },
-    },
-    sendToRenderer,
+  const { piWorkerManager, wrapPiWorkerIpc } = require("./worker-services").createWorkerServices({
+    app, ipcMain, configStore, resolvePiCli, codexKernel, antigravityAcp, systemProxy, getRpcEnvironment, channelManager, emptyProjectCwd, sendToRenderer, getWorktrees: () => worktreeServiceRef, smokeLog, silentTest: SILENT_TEST,
   });
-  piWorkerBridge = new PiWorkerBridge({
-    manager: piWorkerManager,
-    version: app.getVersion(),
-    getActiveSessionFile: () => {
-      const active = channelManager.activeChannel();
-      return active ? active.sessionFile : null;
-    },
+
+  const { externalMcp, remoteControl } = require("./remote-services").createRemoteServices({
+    app, ipcMain, configStore, credentialCodec, channelManager, emptyProjectCwd, sendToRenderer, dbManager, sshManager, browserManager, memoryService, visionBridge, imageGenerationBridge, piWorkerManager, nativeImage, powerMonitor, powerSaveBlocker, getProjects, listSessions, listedSession, shell, workspaceCheckpoints, getWindow: () => win,
   });
-  const wrapPiWorkerIpc = (fn) => async (_event, payload) => {
-    try {
-      return await fn(payload || {});
-    } catch (error) {
-      return { ok: false, error: errorText(error) };
-    }
-  };
-  ipcMain.handle("piWorker:status", wrapPiWorkerIpc(() => piWorkerManager.getStatus()));
-  ipcMain.handle("piWorker:models", wrapPiWorkerIpc(() => ({ ok: true, models: piWorkerManager.listAvailableModels() })));
-  ipcMain.handle("piWorker:configure", wrapPiWorkerIpc(async (patch) => {
-    const before = piWorkerManager.readSettings();
-    const status = piWorkerManager.configure(patch);
-    const changedAttach = before.enabled !== status.enabled
-      || (status.enabled && (before.provider !== status.provider || before.modelId !== status.modelId || before.thinkingLevel !== status.thinkingLevel || before.worktreeDefault !== status.worktreeDefault));
-    if (changedAttach) {
-      if (status.enabled) {
-        await piWorkerBridge.start().catch(() => null);
-      }
-      await channelManager.syncAntigravityOrchestration().catch((err) => {
-        smokeLog(`sync antigravity orchestration failed: ${errorText(err)}`);
-      });
-      if (status.enabled) {
-        const active = channelManager.activeChannel();
-        if (active && active.backend === "antigravity-acp") {
-          piWorkerManager.prewarm(active.cwd).catch(() => {});
-        }
-      } else {
-        await piWorkerBridge.shutdown().catch(() => null);
-      }
-    }
-    return status;
-  }));
-  ipcMain.handle("piWorker:list", wrapPiWorkerIpc(() => ({ ok: true, workers: piWorkerManager.listWorkers() })));
-  ipcMain.handle("piWorker:get", wrapPiWorkerIpc(({ workerId }) => {
-    const found = piWorkerManager.getWorker(workerId, { includeMessages: true });
-    if (!found) return { ok: false, error: `未找到 Worker：${workerId}` };
-    return { ok: true, ...found };
-  }));
-  ipcMain.handle("piWorker:abort", wrapPiWorkerIpc(async ({ workerId, remove }) => {
-    const worker = await piWorkerManager.abortWorker(workerId, { remove: remove === true });
-    return { ok: true, worker };
-  }));
-  const externalMcp = new ExternalMcpServer({
-    configStore,
-    codec: credentialCodec,
-    homeDir: app.getPath("home"),
-    version: app.getVersion(),
-    getDefaultCwd: () => channelManager.getCurrentCwd() || emptyProjectCwd,
-    sendToRenderer,
-    dbManager,
-    sshManager,
-    browserManager,
-    memoryService,
-    visionBridge,
-    imageGenerationBridge,
-    piWorkerManager,
+
+  const { automation } = require("./automation-services").createAutomationServices({
+    configStore, getProjects, piWorkerManager, sendToRenderer, SILENT_TEST, Notification, getWindow: () => win, remoteControl, ipcMain, terminalSwarm, wrapPiWorkerIpc, channelManager, planModeStore,
   });
-  externalMcp.registerIpc(ipcMain);
-  const remoteFileReader = createRemoteFileReader({ fs, path, nativeImage });
-  remoteControl = new RemoteControlManager({
-    configStore,
-    attachmentRoot: path.join(app.getPath("userData"), "remote-attachments"),
-    powerMonitor, powerSaveBlocker,
-    codec: credentialCodec,
-    sendToRenderer,
-    getSnapshot: () => channelManager.getActiveBundle(),
-    getNavigation: async () => ({ projects: getProjects(), sessions: await listSessions() }),
-    listedSession,
-    getPendingUi: () => channelManager.getActivePendingUi(),
-    sendCommand: (command) => sendAgentCommand(channelManager, command),
-    switchProject: (cwd) => channelManager.connectProject(cwd),
-    switchSession: (file) => channelManager.switchToSession(file),
-    newSession: (cwd) => channelManager.newSession(cwd),
-    createRemoteSession: (cwd) => channelManager.createRemoteSession(cwd),
-    changeRemoteSetting: (file, command) => channelManager.changeRemoteSetting(file, command),
-    readOlderPage: (file, cursor) => channelManager.historyStore.readOlderPage(file, cursor),
-    hostName: require("node:os").hostname(),
-    readProjectFile: ({ cwd, path: target }) => remoteFileReader.read({ cwd, target }),
-    readProjectFileChunk: ({ cwd, path: target, offset, expectedSize, expectedMtime }) =>
-      remoteFileReader.readChunk({ cwd, target, offset, expectedSize, expectedMtime }),
-    editMessage: async ({ selector, message }) => {
-      const result = await forkUserMessage(channelManager, fs, shell, configStore, { ...selector, discardSource: true }, workspaceCheckpoints);
-      if (!result.ok) throw new Error(result.error || "编辑消息失败");
-      const response = await sendAgentCommand(channelManager, { type: "prompt", message });
-      if (!response || response.success === false) throw new Error(response && response.error || "重新发送消息失败");
-      return response;
-    },
-    isActiveSession: (file) => {
-      const active = channelManager.activeChannel();
-      return !!active && active.sessionFile === file;
-    },
-    // 手机可以打开任意会话：后台无头挂载，桌面当前显示的会话不受影响。
-    mountSession: (file) => channelManager.mountSessionHeadless(file),
-    getSessionBundle: (file) => channelManager.getSessionBundle(file),
-    getSessionPendingUi: (file) => channelManager.getSessionPendingUi(file),
-    channelStates: () => channelManager.channelStates(),
-    pendingUiByFile: () => channelManager.pendingUiByFile(),
-    isDesktopFocused: () => !!(win && !win.isDestroyed() && win.isFocused()),
-    defaultRelayUrl: process.env.PI_DESKTOP_REMOTE_RELAY_URL || "wss://140.233.175.39/pi-desktop/remote-ws",
-    defaultLanRelayUrl: process.env.PI_DESKTOP_REMOTE_LAN_RELAY_URL || "",
-    defaultWebUrl: process.env.PI_DESKTOP_REMOTE_WEB_URL || "https://140.233.175.39/pi-desktop/remote/",
-  });
-  remoteControl.registerIpc(ipcMain);
-  remoteControl.resume().catch((error) => console.warn("[remote-control] resume failed:", errorText(error)));
 
   /** 按当前内核版本整理 MCP OAuth 凭据（1.0.0 改了 mcp-auth.json 的键），须在 Pi 进程启动前调用。 */
   function prepareMcpAuth(piDir) {
@@ -1045,6 +834,7 @@ function initDeferredServices() {
   worktreeServiceRef = worktreeService;
   registerWorktreeIpc({ ipcMain, service: worktreeService, store: worktreeStore });
   const platformIpc = registerPlatformIpc({
+    automation,
     piServices,
     filePreview,
     getProjects,
@@ -1102,68 +892,13 @@ function initDeferredServices() {
   registerFeedbackIpc({ ipcMain, service: feedbackService, BrowserWindow, getWindow: () => win });
   const { checkForUpdatesAndNotify } = platformIpc;
 
-  function startAgentBridges() {
-    const bridges = [
-      ["ssh", () => sshManager.startBridge()],
-      ["database", () => dbManager.startAgentBridge()],
-      ["vision", () => visionBridge.startBridge()],
-      ["browser", () => browserManager.startBridge()],
-      ["image generation", () => imageGenerationBridge.startBridge()],
-      ["artifact", () => artifactBridge.startBridge()],
-      ["memory", () => memoryService.startBridge(), (error) => startup.startupWarnings.push(`跨会话记忆服务启动失败：${error.message}`)],
-      ["pi worker bridge", () => piWorkerBridge.startIfEnabled()],
-      ["external mcp", () => externalMcp.startIfEnabled(), (error) => startup.startupWarnings.push(`终端 MCP 服务启动失败：${error.message}`)],
-    ];
-    // Antigravity ACP 探测会拉起外部 CLI 子进程，放后台异步刷新，绝不阻塞首屏频道启动。
-    // 若首选后端已是 ACP 且有磁盘缓存，稍作错峰让首屏 ACP 频道直接回写快照，避免同时起两个 agy acp 进程。
-    const preferAcp = configStore.getLastSelectedModel()?.provider === antigravityAcp.providerId && antigravityAcp.isAvailable();
-    const runAntigravityWarmup = () => {
-      const beforeSig = JSON.stringify(antigravityAcp.cachedModels());
-      antigravityAcp.warmStatus().then((snapshot) => {
-        const nextModels = antigravityAcp.cachedModels();
-        const changed = JSON.stringify(nextModels) !== beforeSig;
-        if (changed) channelManager.invalidateAllBundles();
-        sendToRenderer("pi:event", { type: "__usage_updated__", reason: "antigravity_acp_status" });
-        if (snapshot && changed) {
-          sendToRenderer("pi:event", {
-            type: "__models_updated__",
-            providerId: antigravityAcp.providerId,
-            models: nextModels,
-            providerNames: { [antigravityAcp.providerId]: antigravityAcp.providerName },
-            providerMeta: { [antigravityAcp.providerId]: { family: antigravityAcp.providerId, keyLabel: "官方 ACP" } },
-          });
-        }
-        // 仅首选 ACP 后端时在启动后预热额度；非 ACP 用户在打开供应商/用量页时按需拉取，避免启动瞬间额外拉起 180MB agy usage 子进程。
-        if (snapshot && snapshot.connected && preferAcp) {
-          antigravityAcp.warmUsage().catch(() => null);
-        }
-      }).catch((error) => {
-        smokeLog(`antigravity acp warmup failed: ${error && error.message}`);
-      });
-    };
-    if (configStore.getKernelMode() !== "pi" && antigravityAcp.canBootstrap()) {
-      const scheduleDeferredWarmup = (delayMs, retriesLeft) => {
-        const timer = setTimeout(() => {
-          if (preferAcp && retriesLeft > 0 && channelManager && typeof channelManager.hasStartingAntigravityChannel === "function"
-            && channelManager.hasStartingAntigravityChannel()) {
-            scheduleDeferredWarmup(2000, retriesLeft - 1);
-            return;
-          }
-          runAntigravityWarmup();
-        }, delayMs);
-        if (typeof timer.unref === "function") timer.unref();
-      };
-      scheduleDeferredWarmup(5000, preferAcp ? 3 : 0);
-    }
-    // 单个桥接失败只让对应工具不可用，不影响其它桥接与频道启动。
-    return Promise.all(bridges.map(([name, start, onError]) => start().catch((error) => {
-      smokeLog(`${name} bridge failed: ${error && error.message}`);
-      if (onError) onError(error);
-      else console.error(`[${name} bridge]`, error);
-    })));
-  }
+  const { startAgentBridges } = require("./bridge-startup").createBridgeStartup({
+    automation, sshManager, dbManager, visionBridge, browserManager, imageGenerationBridge, artifactBridge, memoryService, startup, externalMcp, configStore, antigravityAcp, channelManager, sendToRenderer, smokeLog,
+  });
 
   Object.assign(services, {
+    automation, workspaceCheckpoints,
+    flushMetadataCache: require("./sessions").flushMetadataCache,
     devReloader,
     restartRecoveryStore,
     channelManager,
@@ -1176,7 +911,10 @@ function initDeferredServices() {
     sessionHasMessages,
     prepareProject,
     piMaintenance,
-    preparePiRuntime: app.isPackaged && !agentRuntime.isWsl ? async () => {
+    preparePiRuntime: agentRuntime.isWsl ? async () => {
+      await agentRuntime.check();
+      return { action: "wsl", version: "Linux Node" };
+    } : app.isPackaged ? async () => {
       const result = await piMaintenance.prepareStartup();
       smokeLog("startup Pi check complete");
       await bashReady;
@@ -1196,7 +934,6 @@ function initDeferredServices() {
     memoryService,
     sshManager,
     externalMcp,
-    piWorkerBridge,
     piWorkerManager,
     remoteControl,
     terminalManager,
@@ -1227,5 +964,5 @@ startAppLifecycle({
   sendToRenderer,
   silentTest: SILENT_TEST,
   appRoot: APP_ROOT,
-  confirmExit: () => confirmRunningSessions("退出应用"),
+  confirmExit: () => !windows.size || confirmRunningSessions("退出应用"),
 });

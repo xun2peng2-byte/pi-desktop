@@ -38,7 +38,7 @@ const MAX_WATCHED_SESSIONS = 8;
 const MAX_PATH_CHARS = 1024;
 const REMOTE_ACTIONS = new Set(["switch_project", "switch_session", "new_session", "edit_message", "read_file", "download_file"]);
 // 手机可以在任意会话上直接执行的命令，均按会话文件定向路由。
-const SESSION_COMMANDS = new Set(["prompt", "steer", "abort", "extension_ui_response", "set_model", "set_thinking_level", "set_fast_mode", "history"]);
+const SESSION_COMMANDS = new Set(["prompt", "steer", "abort", "extension_ui_response", "set_model", "set_thinking_level", "set_fast_mode", "set_plan_mode", "set_codex_permission", "set_acp_mode", "agents_list", "agent_control", "history"]);
 
 const messageOf = (error) => errorText(error || "未知错误");
 
@@ -185,6 +185,15 @@ function sessionCommand(command, pendingUi) {
     throw new TypeError("远程命令不被允许");
   }
   if (command.type === "abort") return { type: "abort" };
+  if (["set_plan_mode", "set_codex_permission", "set_acp_mode"].includes(command.type))
+    return require("./desktop-policy").settingRequest(command);
+  if (command.type === "agents_list") return { type: "agents_list" };
+  if (command.type === "agent_control") {
+    if (typeof command.id !== "string" || !command.id || command.id.length > 256 || !["nudge", "switch-model"].includes(command.action))
+      throw new TypeError("协作任务指令无效");
+    return { type: command.type, id: command.id, action: command.action,
+      model: typeof command.model === "string" ? command.model.slice(0, 200) : "" };
+  }
   if (command.type === "history") {
     const { position, leafId } = command.cursor || {};
     if (!Number.isSafeInteger(position) || position < 0 || !(leafId === null || (typeof leafId === "string" && leafId.length && leafId.length <= 256))) {
@@ -279,11 +288,13 @@ class RemoteControlManager {
     this.setTimeout = options.setTimeout || setTimeout;
     this.clearTimeout = options.clearTimeout || clearTimeout;
     const stored = this.configStore.read().remoteControl || {};
+    // Only replace the former public endpoints. Custom hosts, LAN routes and pairing keys stay intact.
+    this.upgradeEndpoint = require("./site-endpoints").migrateEndpoint;
     const oldDefaults = !stored.pairing && stored.relayUrl === "wss://routercode.top/remote-ws"
       && stored.webUrl === "https://routercode.top/remote/";
-    this.relayUrl = (!oldDefaults && stored.relayUrl) || options.defaultRelayUrl || "";
+    this.relayUrl = (!oldDefaults && this.upgradeEndpoint(stored.relayUrl)) || options.defaultRelayUrl || "";
     this.lanRelayUrl = stored.lanRelayUrl || options.defaultLanRelayUrl || "";
-    this.webUrl = (!oldDefaults && stored.webUrl) || options.defaultWebUrl || "";
+    this.webUrl = (!oldDefaults && this.upgradeEndpoint(stored.webUrl)) || options.defaultWebUrl || "";
     this.muteWhenFocused = stored.muteWhenFocused !== false;
     this.keepAwake = !!stored.keepAwake;
     this.sessionOnly = false;
@@ -594,11 +605,11 @@ class RemoteControlManager {
     if (saved.pairing.persistent !== true && !(saved.pairing.expiresAt > this.now())) return this.status();
     if (!this.WebSocket) return this.status();
     const revision = this.pairingRevision;
-    const pairing = await this.buildPairing(saved.pairing.relayUrls || [], { ...saved.pairing, secret: savedSecret });
+    const pairing = await this.buildPairing((saved.pairing.relayUrls || []).map(this.upgradeEndpoint), { ...saved.pairing, secret: savedSecret });
     const latestSecret = this.decodePairingSecret(this.configStore.read().remoteControl?.pairing);
     if (revision !== this.pairingRevision || latestSecret !== savedSecret) return this.status();
     this.pairing = pairing;
-    if (saved.pairing.secret || !saved.pairing.persistent) this.persist();
+    if (saved.pairing.secret || !saved.pairing.persistent || saved.pairing.relayUrls?.some(url => this.upgradeEndpoint(url) !== url)) this.persist();
     this.updatePower();
     this.connectAll();
     this.ensureHeartbeat();
@@ -1209,16 +1220,22 @@ class RemoteControlManager {
         command.message += "\n\n" + files;
       }
       let response;
-      const setting = ["set_model", "set_thinking_level", "set_fast_mode"].includes(command.type);
+      const agent = ["agents_list", "agent_control"].includes(command.type);
+      const setting = ["set_model", "set_thinking_level", "set_fast_mode", "set_plan_mode", "set_codex_permission", "set_acp_mode"].includes(command.type);
+      const allowed = () => !!pairing && pairing === this.pairing && this.deviceRegistry.allowed(payload.deviceId) && this.deviceSubs.get(payload.deviceId)?.has(file);
+      if ((agent || setting) && !allowed()) throw new Error("请在已配对设备上打开目标会话");
       if (command.type === "set_fast_mode" && (!this.changeRemoteSetting
           || !this.deviceRegistry.allowed(payload.deviceId) || !this.deviceSubs.get(payload.deviceId)?.has(file)))
-        throw new Error("请在已配对的手机上打开 Codex 会话");
+        throw new Error("请在已配对的手机上打开支持快速模式的会话");
       if (command.type === "history") {
         if (!this.readOlderPage) throw new Error("桌面端暂不支持加载更多历史消息");
         const page = await this.readOlderPage(file, command.cursor);
         response = { success: true, data: { messages: mobilePage(page.messages, session?.cwd, this.commandDetails.history(file, session?.cwd)), cursor: page.cursor, hasMore: page.hasMore } };
+      } else if (agent) {
+        response = { success: true, data: await this.coordinator.handle(file, session?.cwd, command, allowed) };
       } else if (setting && this.changeRemoteSetting) {
-        response = await this.changeRemoteSetting(file, command);
+        response = await this.changeRemoteSetting(file, command, allowed);
+        if (allowed() && response?.success && response.data?.file === file) await this.sendSessionSnapshot(file);
         this.scheduleIndex();
       } else {
         if (localId && (command.type === "prompt" || command.type === "steer")) command.__clientMessageId = localId;
@@ -1371,6 +1388,7 @@ class RemoteControlManager {
 
   shutdown() {
     // 退出只断线；只有用户主动关闭远程或撤销密钥才清除持久化配对。
+    this.coordinator?.shutdown();
     this.pairingRevision += 1;
     for (const name of ["reconnectTimer", "batchTimer", "indexTimer", "heartbeatTimer"]) this.clearTimer(name);
     this.closeSockets();

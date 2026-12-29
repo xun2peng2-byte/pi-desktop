@@ -26,6 +26,7 @@ window.DbCompare = (() => {
         <button class="db-btn sm dbx-swap" data-xact="swap" data-tip="交换来源和目标" aria-label="交换来源和目标">${DbViews.icon("compare")}</button>
         <div class="dbx-side" data-side="right"><span class="dbx-label">目标 <small>要被修改的库</small></span><span class="dbx-selects"></span></div>
         <span class="db-flex-spacer"></span>
+        <button class="db-btn sm" data-xact="objects" data-tip="比较表、视图、触发器、函数和存储过程">对象与双栏 DDL</button>
         <button class="db-btn sm accent" data-xact="compare">${DbViews.icon("search")}<span>比较</span></button>
       </div>
       <div class="dbx-body">
@@ -182,6 +183,7 @@ window.DbCompare = (() => {
     const R = scopeOf(c, "right");
     if (!L || !R) return c.ctx.toast("先选好来源和目标", "warning", 2000);
     if (L.sourceId === R.sourceId && L.group === R.group) return c.ctx.toast("来源和目标是同一个库", "warning", 2000);
+    invalidate(c);
     const seq = ++c.seq;
     c.L = L;
     c.R = R;
@@ -349,12 +351,14 @@ window.DbCompare = (() => {
     const lines = [];
     if (drops.length) lines.push(`• 删除表：${drops.join("、")}`);
     for (const d of destructive) lines.push(`• ${d}`);
+    const seq = c.seq;
+    const statements = c.statements;
     const ok = await c.ctx.confirmDialog({
       title: "执行同步脚本",
       message: `将在「${c.R.name} / ${c.R.group}」上执行 ${c.statements.length} 条语句。${lines.length ? `\n\n会影响已有数据：\n${lines.join("\n")}` : ""}\n\n${cap.transactional ? "整体在一个事务里执行，失败会回滚。" : "这个数据库的结构修改不能回滚，失败时前面已执行的语句会保留。"}确认执行？`,
       okText: "执行", danger: true,
     });
-    if (!ok) return;
+    if (!ok || seq !== c.seq || c.statements !== statements || c.running || c.R.readOnly) return;
     c.running = true;
     renderScript(c);
     const res = await DbDesign.runStatements(c.ctx, { sourceId: c.R.sourceId, db: c.R.db, schema: c.R.schema }, c.statements, !!cap.transactional);
@@ -369,11 +373,20 @@ window.DbCompare = (() => {
     compare(c);
   }
 
+  function invalidate(c) {
+    c.seq++;
+    c.items = [];
+    c.statements = [];
+    c.el.querySelector(".dbx-list").replaceChildren();
+    renderScript(c);
+  }
+
   function bind(c) {
     c.el.addEventListener("change", async (ev) => {
       const t = ev.target;
       for (const side of ["left", "right"]) {
         if (t.classList.contains(`dbx-src-${side}`)) {
+          invalidate(c);
           c[side].sourceId = t.value;
           c[side].group = "";
           renderPickers(c);
@@ -383,6 +396,7 @@ window.DbCompare = (() => {
           return;
         }
         if (t.classList.contains(`dbx-grp-${side}`)) {
+          invalidate(c);
           c[side].group = t.value;
           return;
         }
@@ -398,8 +412,13 @@ window.DbCompare = (() => {
       const btn = ev.target.closest("[data-xact]");
       if (!btn) return;
       const act = btn.dataset.xact;
-      if (act === "compare") compare(c);
+      if (act === "objects") {
+        const L = scopeOf(c, "left"), R = scopeOf(c, "right");
+        if (!L || !R || (L.sourceId === R.sourceId && L.group === R.group)) return c.ctx.toast("请先选好不同的来源和目标", "warning");
+        import("./workbench/schema.mjs").then(mod => mod.inspectSchema(c.ctx.api, L, R)).catch(error => c.ctx.showErrorToast(error.message));
+      } else if (act === "compare") compare(c);
       else if (act === "swap") {
+        invalidate(c);
         [c.left, c.right] = [c.right, c.left];
         renderPickers(c);
       } else if (act === "copy") copyText(c.statements.map((s) => s + ";").join("\n"), "脚本已复制", 1500);

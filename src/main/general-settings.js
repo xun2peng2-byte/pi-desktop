@@ -91,7 +91,7 @@ function registerGeneralSettingsIpc({ ipcMain, configStore, defaultCwd, activeSe
       fs.accessSync(next.emptyProjectCwd, fs.constants.W_OK);
       if (next.defaultFileOpener === "custom") {
         if (!path.isAbsolute(next.customFileOpener)) throw new Error("请选择有效的打开应用");
-        const stat = fs.statSync(next.customFileOpener);
+        const stat = await fs.promises.stat(next.customFileOpener);
         if (!stat.isFile() && !(platform === "darwin" && stat.isDirectory() && next.customFileOpener.endsWith(".app"))) throw new Error("请选择有效的打开应用");
         if (platform === "win32" && !/\.(exe|cmd|bat|com)$/i.test(next.customFileOpener)) throw new Error("请选择可执行的应用程序");
       } else if (next.defaultFileOpener !== "system") {

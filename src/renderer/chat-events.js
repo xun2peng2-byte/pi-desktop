@@ -762,7 +762,7 @@ function handleEvent(raw) {
           updateChatGPTFastToggle();
           return;
         }
-        state.session = { ...state.session, model: event.model, thinkingLevel: event.thinkingLevel, fastMode: event.fastMode, selectionError: null };
+        state.session = { ...state.session, model: event.model, thinkingLevel: event.thinkingLevel, fastMode: event.fastMode, permissionMode: event.permissionMode, acpMode: event.acpMode, selectionError: null };
         if (Array.isArray(event.levels)) state.thinkingLevels = event.levels;
         state.autoThinking = false;
         rebuildModelPicker();

@@ -71,6 +71,9 @@ function includeNodeFile(_relative, name) {
 }
 
 function includeAppDependency(relative, name) {
+  if (relative.startsWith("typescript/")) return relative === "typescript/lib" ||
+    /^typescript\/lib\/(?:typescript\.js|lib[.\w-]*\.d\.ts)$/.test(relative) ||
+    ["typescript/package.json", "typescript/LICENSE.txt", "typescript/ThirdPartyNoticeText.txt"].includes(relative);
   if (relative === "@xterm/xterm/src" || relative === "@xterm/addon-fit/src") return false;
   if (relative.startsWith("node-pty/prebuilds/") && relative.split("/")[2] !== `${process.platform}-${process.arch}`) return false;
   return !name.endsWith(".pdb") && !name.endsWith(".map") && !DECLARATION.test(name);
@@ -98,7 +101,7 @@ function pruneRuntimeDependencies(appDir, { platform = process.platform, arch = 
     removeTarget(path.join(nodePty, name), report);
   }
   removeTarget(path.join(nodePty, "binding.gyp"), report);
-  removeMatchingFiles(modules, (_file, name) => name.endsWith(".pdb") || name.endsWith(".map") || DECLARATION.test(name), report);
+  removeMatchingFiles(modules, (file, name) => name.endsWith(".pdb") || name.endsWith(".map") || (DECLARATION.test(name) && !file.includes("typescript" + path.sep + "lib")), report);
   return report;
 }
 

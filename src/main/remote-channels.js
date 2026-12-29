@@ -7,7 +7,7 @@ const { providerBackend } = require("./chat-kernels");
 function createRemoteChannels({
   pool, state, kernels, isChannelBusy, spawnChannel, disposeChannel, getPreferredBackend,
   mountSessionHeadless, runChannelOperation, syncSessionSettings, channelBundle,
-  sendToRenderer, now,
+  sendToRenderer, now, planModeStore, broadcastPlanMode,
 }) {
   function idleTarget(channel, file) {
     if (!channel || channel.dead || pool.get(file) !== channel || channel.sessionFile !== file || !channel.client.running) {
@@ -43,7 +43,8 @@ function createRemoteChannels({
     if (state.activeKey === file) {
       sendToRenderer("pi:event", { type: "__remote_settings__", __sf: file,
         model: bundle.state.model, thinkingLevel: bundle.state.thinkingLevel, fastMode: bundle.state.fastMode,
-        speedOnly: cmd.type === "set_fast_mode", levels: bundle.thinkingLevels });
+        permissionMode: bundle.state.permissionMode, acpMode: bundle.state.acpMode,
+        speedOnly: cmd.type === "set_fast_mode" && channel.backend === "codex", levels: bundle.thinkingLevels });
     }
     return bundle;
   }
@@ -70,14 +71,26 @@ function createRemoteChannels({
     }
   }
 
-  async function changeRemoteSetting(file, command) {
+  async function changeRemoteSetting(file, command, allowed = () => true) {
     const bundle = await mountSessionHeadless(file);
     const channel = pool.get(file);
     idleTarget(channel, file);
-    if (command.type === "set_fast_mode") {
+    if (!allowed()) throw new Error("设备授权已撤销");
+    if (["set_plan_mode", "set_codex_permission", "set_acp_mode"].includes(command.type)) {
+      const setting = require("./desktop-policy").settingRequest(command, channel.backend);
+      if (setting.type === "set_plan_mode") {
+        const on = planModeStore.set(file, setting.enabled);
+        broadcastPlanMode({ sessionFile: file, on });
+      } else {
+        if (setting.type === "set_codex_permission") setting.sessionId = bundle.state.sessionId;
+        if (setting.type === "set_acp_mode" && setting.mode !== "inherit" && !bundle.state.acpModes?.some(m => m.id === setting.mode))
+          throw new Error("当前 ACP 服务不支持此权限");
+        await apply(channel, setting);
+      }
+    } else if (command.type === "set_fast_mode") {
       const model = bundle.state?.model;
-      if (channel.backend !== "codex" || !model?.fastTier || model.id !== command.modelId || typeof command.enabled !== "boolean")
-        throw new Error("当前会话无法切换 Fast，请检查 Codex 模型");
+      if (!["codex", "antigravity-acp"].includes(channel.backend) || !model?.fastTier || model.id !== command.modelId || typeof command.enabled !== "boolean")
+        throw new Error("当前会话无法切换 Fast，请确认模型支持此设置且未切换");
       const updated = await apply(channel, { type: command.type, modelId: model.id, enabled: command.enabled });
       return { success: true, data: { ...summary(channel), fastMode: updated.state.fastMode } };
     } else if (command.type === "set_thinking_level") {

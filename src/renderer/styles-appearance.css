@@ -1,3 +1,4 @@
+@layer appearance {
 /* Theme and wallpaper manager dialog. */
 .appearance-modal {
   width: min(790px, calc(100vw - 44px));
@@ -250,4 +251,5 @@
   .appearance-section { padding: 16px 15px 19px; }
   .appearance-controls { grid-template-columns: 1fr; }
   .appearance-footer .btn { min-width: 0; }
+}
 }

@@ -129,12 +129,12 @@ class PiAdapter extends EventEmitter {
       delete env.ELECTRON_RUN_AS_NODE;
     }
 
-    this.proc = this.spawnFn(executable, args, {
+    this.proc = require("./agent-budget").agentBudget.spawn("pi", () => this.spawnFn(executable, args, {
       cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
-    });
+    }));
 
     // 每个进程的回调都绑定到自己的 proc：旧进程的迟到 exit/error 不能清掉新进程的句柄、
     // 也不能 reject 新进程的 pending（start() 内部的 stop() 会把旧进程的退出推到 start 之后）。

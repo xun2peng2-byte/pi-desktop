@@ -1,3 +1,4 @@
+@layer usage {
 /* Local activity dashboard */
 .usage-panel {
   position: absolute; inset: 0; z-index: 30; overflow: auto; container-type: inline-size;
@@ -226,3 +227,4 @@
  /* 缓存命中率骤降行 */
 .usage-request-table tr.usage-cache-drop td { background: rgba(240, 160, 60, 0.07); }
 .usage-drop-badge { margin-left: 6px; padding: 1px 6px; border-radius: 999px; font-size: var(--fs-xs); color: #fff; background: #e8932a; vertical-align: middle; }
+}

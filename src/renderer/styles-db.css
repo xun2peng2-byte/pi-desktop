@@ -1,3 +1,4 @@
+@layer db {
 /* ==========================================================================
    数据库面板 —— 延续 Apple 式设计语言：毛玻璃浮层、发丝线、连续圆角、
    克制的色彩层级；数据网格追求「表格即排版」的呼吸感。
@@ -1445,3 +1446,4 @@ td.dbg-cell.active-cell { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(-
 .dbd-suggest-item { padding: 5px 9px; border-radius: var(--r-xs); font: var(--fs-sm) "SF Mono", Menlo, Consolas, monospace; color: var(--text); cursor: pointer; white-space: nowrap; }
 .dbd-suggest-item:hover { background: var(--bg-hover); }
 .dbd-suggest-item.active { background: var(--accent-soft); }
+}

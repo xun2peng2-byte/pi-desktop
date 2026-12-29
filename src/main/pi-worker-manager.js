@@ -1,12 +1,11 @@
-// PiWorkerManager: manages headless `pi --mode rpc --no-session` workers that
-// Antigravity ACP orchestrators (e.g. Gemini 4 Neon) can delegate coding,
-// analysis, and test tasks to using any configured Pi model (e.g. GPT-6.2-Sol).
+// The same scheduler runs Pi, Codex and Antigravity workers, including read-only reviewers.
 "use strict";
 
 const crypto = require("node:crypto");
 const EventEmitter = require("node:events");
 const fs = require("node:fs");
 const path = require("node:path");
+const { providerBackend } = require("./chat-kernels");
 const { PiRpcClient, buildRpcArgs } = require("./rpc-client");
 const { errorText } = require("./error-text");
 
@@ -54,7 +53,7 @@ function normalizeSettings(raw = {}, { defaultEnabled = false } = {}) {
 
 function pickSmartDefaultModel(catalog, lastPiModel = null) {
   const models = Array.isArray(catalog)
-    ? catalog.filter((item) => item && item.provider && item.provider !== "antigravity-acp" && item.id)
+    ? catalog.filter((item) => item && item.provider && item.id)
     : [];
   if (!models.length) return null;
 
@@ -129,7 +128,7 @@ function extractUsage(rawUsage) {
  */
 function resolveModelFromCatalog(catalog, { provider = "", modelId = "", model = "" } = {}) {
   const models = Array.isArray(catalog)
-    ? catalog.filter((item) => item && item.provider && item.provider !== "antigravity-acp" && item.id)
+    ? catalog.filter((item) => item && item.provider && item.id)
     : [];
   const cleanProvider = typeof provider === "string" ? provider.trim() : "";
   const cleanModelId = typeof modelId === "string" ? modelId.trim() : "";
@@ -186,6 +185,9 @@ class PiWorkerManager extends EventEmitter {
     getRpcEnvironment = () => ({}),
     getDefaultCwd = () => process.cwd(),
     getPiModels = () => [],
+    getNativeModels = () => [],
+    refreshNativeModels = null,
+    getExternalEnvironment = () => ({}),
     worktreeService = null,
     sendToRenderer = () => {},
     now = () => Date.now(),
@@ -199,6 +201,9 @@ class PiWorkerManager extends EventEmitter {
     this.getRpcEnvironment = getRpcEnvironment;
     this.getDefaultCwd = getDefaultCwd;
     this.getPiModels = getPiModels;
+    this.getNativeModels = getNativeModels;
+    this.refreshNativeModels = refreshNativeModels;
+    this.getExternalEnvironment = getExternalEnvironment;
     this.worktreeService = worktreeService;
     this.sendToRenderer = sendToRenderer;
     this.now = now;
@@ -268,9 +273,8 @@ class PiWorkerManager extends EventEmitter {
     const raw = typeof this.getPiModels === "function" ? this.getPiModels() : [];
     const out = [];
     const seen = new Set();
-    for (const model of Array.isArray(raw) ? raw : []) {
+    for (const model of [...(Array.isArray(raw) ? raw : []), ...this.getNativeModels()]) {
       if (!model || typeof model !== "object" || !model.provider || !model.id) continue;
-      if (model.provider === "antigravity-acp") continue;
       const key = `${model.provider}/${model.id}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -332,7 +336,7 @@ class PiWorkerManager extends EventEmitter {
     const cliPath = this.resolvePiCli();
     if (!cliPath) return false;
     const targetModel = this.resolveDefaultModel(settings);
-    if (!targetModel) return false;
+    if (!targetModel || providerBackend(targetModel.provider) !== "pi") return false;
 
     let resolvedCwd;
     try {
@@ -501,7 +505,7 @@ class PiWorkerManager extends EventEmitter {
       ? Math.max(0, ((endedAt || this.now()) - worker.startedAt) / 1000)
       : 0;
     return {
-      id: worker.id,
+      id: worker.id, kernel: worker.kernel, lastActivity: worker.lastActivity || worker.startedAt,
       title: worker.title,
       role: worker.role,
       task: worker.task,
@@ -609,11 +613,11 @@ class PiWorkerManager extends EventEmitter {
     if (requested) return requested;
     if (provider || modelId || model) {
       const label = [provider, modelId || model].filter(Boolean).join("/");
-      throw new Error(`未找到匹配的 Pi 模型：${label}。请先调用 pi_worker_list_models 查看可用模型。`);
+      throw new Error(`未找到匹配的执行模型：${label}。请先调用 pi_worker_list_models 查看可用模型。`);
     }
     const fallback = this.resolveDefaultModel(settings);
     if (!fallback) {
-      throw new Error("未配置可用的 Pi 执行模型，请先在协作设置中选择一个 Pi 模型（例如 GPT-6.2-Sol）。");
+      throw new Error("请先在协作设置中选择可用的执行模型。");
     }
     return fallback;
   }
@@ -648,6 +652,13 @@ class PiWorkerManager extends EventEmitter {
     };
   }
 
+  _checkCapacity(settings) {
+    if (this.disposed) throw new Error("调度器正在退出");
+    if (this._activeWorkerCount() + this.startingReserved >= settings.maxConcurrent) {
+      throw new Error("同时运行的 Worker 已达到上限（" + settings.maxConcurrent + " 个），请等待任务完成或中止其他任务。");
+    }
+  }
+
   async startWorker({
     task,
     title = "",
@@ -664,14 +675,18 @@ class PiWorkerManager extends EventEmitter {
     if (!prompt) throw new Error("缺少任务描述 task");
 
     const settings = this.readSettings();
-    if (this._activeWorkerCount() + this.startingReserved >= settings.maxConcurrent) {
-      throw new Error(`同时运行的 Pi Worker 已达到上限（${settings.maxConcurrent} 个），请等待现有任务完成或先中止不需要的 Worker。`);
+    this._checkCapacity(settings);
+    const requestedProvider = provider || (model ? String(model).split("/")[0] : settings.provider);
+    if (this.refreshNativeModels && providerBackend(requestedProvider) !== "pi" &&
+        !this.getNativeModels().some(entry => entry.provider === requestedProvider)) {
+      await this.refreshNativeModels(requestedProvider);
+      this._checkCapacity(this.readSettings());
     }
-
-    const cliPath = this.resolvePiCli();
-    if (!cliPath) throw new Error("内置 Pi 运行时不可用，无法启动 Pi Worker");
-
     const targetModel = this._resolveTargetModel({ provider, modelId, model });
+    const kernel = providerBackend(targetModel.provider);
+    const cliPath = kernel === "pi" ? this.resolvePiCli() : null;
+    if (kernel === "pi" && !cliPath) throw new Error("内置 Pi 运行时不可用，无法启动 Worker");
+    const verifier = /^@?verifier$/i.test(String(role).trim());
     const resolvedThinking = thinkingLevel
       ? normalizeThinkingLevel(thinkingLevel)
       : settings.thinkingLevel;
@@ -696,10 +711,17 @@ class PiWorkerManager extends EventEmitter {
     const workerTitle = String(title || "").trim() || prompt.replace(/\s+/g, " ").slice(0, 48);
     const workerRole = String(role || "").trim() || targetModel.name || targetModel.id;
 
-    const claimedSpare = this._claimWarmSpare(effectiveCwd);
-    const client = claimedSpare ? claimedSpare.client : this.createClient();
+    const claimedSpare = kernel === "pi" && !verifier && this._claimWarmSpare(effectiveCwd);
+    let client;
+    try {
+      if (this.disposed) throw new Error("调度器正在退出");
+      client = claimedSpare ? claimedSpare.client : this.createClient(kernel, { verifier });
+    } catch (error) {
+      this.startingReserved--;
+      throw error;
+    }
     const worker = {
-      id: workerId,
+      id: workerId, kernel,
       title: workerTitle,
       role: workerRole,
       task: prompt,
@@ -760,10 +782,12 @@ class PiWorkerManager extends EventEmitter {
         }
       } else {
         client.start({
-          cwd: effectiveCwd,
-          cliPath,
-          env: this.getRpcEnvironment(),
-          buildArgs: this.buildArgs,
+          cwd: effectiveCwd, cliPath,
+          initialModelId: worker.modelId, initialThinkingLevel: resolvedThinking === "default" ? null : resolvedThinking,
+          env: kernel === "pi" ? this.getRpcEnvironment() : this.getExternalEnvironment(),
+          buildArgs: verifier ? (cli, map) => [map(cli), "--mode", "rpc", "--no-session", "--no-mcp", "--no-extensions",
+            "--no-skills", "--tools", "read,grep,find,ls", "--append-system-prompt", WORKER_SYSTEM_PROMPT,
+            ...(worker.provider === "pi-chatgpt" ? ["--extension", map(path.join(__dirname, "extensions", "chatgpt.ts"))] : [])] : this.buildArgs,
         });
 
         const stateRes = await client.sendCommand({ type: "get_state" }, { timeoutMs: 30000 });
@@ -792,7 +816,9 @@ class PiWorkerManager extends EventEmitter {
         }
       }
 
-      await this._dispatchPrompt(worker, prompt);
+      if (verifier && kernel === "codex") worker.client.session.permissionMode = "read-only";
+      if (verifier && kernel === "antigravity-acp" && client.acpState.currentMode !== "plan") throw new Error("无法进入 ACP 计划模式");
+      await this._dispatchPrompt(worker, (verifier ? "@verifier 只读审查，按严重程度列出证据和复现步骤，不改文件。\n" : "") + prompt);
       // 消耗了热备后，后台静默补充下一个（仅非 worktree 且未达并发上限时）
       if (claimedSpare && !useWorktree && this._activeWorkerCount() < settings.maxConcurrent) {
         this.prewarm(requestedCwd).catch(() => {});
@@ -838,6 +864,7 @@ class PiWorkerManager extends EventEmitter {
   }
 
   _handleWorkerEvent(worker, event) {
+    worker.lastActivity = this.now();
     if (event.type === "extension_ui_request") {
       // 无头 Worker 绝不能卡死在扩展弹窗里：通知类直接忽略，交互请求给出安全默认/取消响应
       if (["select", "confirm", "input", "editor"].includes(event.method) && event.id) {
@@ -1066,6 +1093,27 @@ class PiWorkerManager extends EventEmitter {
     };
   }
 
+  async control(workerId, { action, message, model }) {
+    const worker = this.workers.get(workerId);
+    if (!worker) throw new Error("未找到任务");
+    if (action === "nudge") {
+      const text = String(message || "请汇报当前进度、卡点和下一步，继续完成原任务。").slice(0, 2000);
+      if (worker.status !== "running") return this.sendMessage(workerId, text, { wait: false });
+      const response = await worker.client.sendCommand({ type: "steer", message: text }, { timeoutMs: 15000 });
+      if (!response?.success) throw new Error(response?.error || "无法补充消息");
+      return { worker: this._snapshotWorker(worker) };
+    }
+    if (action !== "switch-model" || !this.listAvailableModels().some(m => m.provider + "/" + m.id === model))
+      throw new Error("请选择当前可用模型");
+    if (worker.status === "starting") throw new Error("请等任务启动后再切换");
+    const original = worker.task;
+    const context = compactText(worker.finalOutput || worker.currentActivity || "", 2400);
+    if (worker.status === "running") await this.abortWorker(workerId);
+    const resumed = await this.startWorker({ task: original + "\n继续原有任务，先检查现有文件。此前进度 " + context,
+      cwd: worker.cwd, parentSessionFile: worker.parentSessionFile, title: worker.title, role: worker.role, model, worktree: false });
+    return { worker: resumed };
+  }
+
   async sendMessage(workerId, message, { waitSeconds = DEFAULT_WAIT_SECONDS, wait = true, signal = null } = {}) {
     const id = String(workerId || "").trim();
     const text = typeof message === "string" ? message.trim() : "";
@@ -1081,8 +1129,22 @@ class PiWorkerManager extends EventEmitter {
       throw new Error(`Worker ${id} 进程已关闭，无法继续追问，请使用 pi_worker_run 启动新的 Worker。`);
     }
 
+    this._checkCapacity(this.readSettings());
     worker.task = `${worker.task}\n\n[追问] ${text}`;
-    await this._dispatchPrompt(worker, text);
+    try {
+      await this._dispatchPrompt(worker, text);
+    } catch (error) {
+      if (worker.status === "running") {
+        worker.status = "failed";
+        worker.error = errorText(error);
+        worker.currentActivity = "追问失败";
+        worker.endedAt = this.now();
+        this._resolveTurnWaiters(worker);
+        this._scheduleWorkerIdleStop(worker);
+        this._emitWorkerUpdate(worker, "failed");
+      }
+      throw error;
+    }
 
     if (!wait) {
       return { timedOut: false, worker: this._snapshotWorker(worker, { includeMessages: false }) };

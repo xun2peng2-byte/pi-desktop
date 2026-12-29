@@ -24,5 +24,25 @@ const extensions = [
 ];
 
 export default async function desktop(pi: ExtensionAPI) {
+  const hook = process.env.PI_DESKTOP_HOOK_URL;
+  const token = process.env.PI_DESKTOP_HOOK_TOKEN;
+  if (hook && token) {
+    pi.on("tool_call", async (event, ctx) => {
+      try {
+        const response = await fetch(hook + "/hook", {
+          method: "POST", headers: { "authorization": "Bearer " + token, "content-type": "application/json" },
+          signal: AbortSignal.timeout(3610000),
+          body: JSON.stringify({ type: "tool_before", tool: event.toolName, cwd: ctx.cwd }),
+        });
+        const result = await response.json() as { ok: boolean, error?: string };
+        if (!result.ok) return { block: true, reason: result.error || "工具检查未通过" };
+      } catch (error) { return { block: true, reason: "工具检查未完成 " + String(error) }; }
+    });
+  }
+  const url = process.env.PI_DESKTOP_WORKER_URL;
+  const authorization = process.env.PI_DESKTOP_WORKER_AUTH;
+  if (url && authorization && typeof pi.registerMcpServer === "function") {
+    pi.registerMcpServer("desktop-workers", { url, headers: { Authorization: authorization }, exposure: "direct" });
+  }
   for (const register of extensions) await register(pi);
 }

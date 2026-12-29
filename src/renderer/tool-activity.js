@@ -454,6 +454,11 @@ function quoteReviewLine(event) {
 els.chat.addEventListener("click", quoteReviewLine);
 els.sessionInspectorBody.addEventListener("click", quoteReviewLine);
 
+async function openCheckpointTimeline(selector) {
+  const module = await import("./workbench/checkpoints.mjs");
+  return module.open({ api, sessionFile: state.activeFile, selector, notify: text => toast(text, "info") });
+}
+
 async function rollbackTurnFiles(block) {
   if (!block || block.rollbackPending || block.rolledBack) return;
   if (state.isStreaming) {
@@ -463,10 +468,7 @@ async function rollbackTurnFiles(block) {
   block.rollbackPending = true;
   renderTurnFiles(block.el, block);
   try {
-    const result = await api.rollbackWorkspaceTurn(block.rollbackSelector);
-    if (!result || !result.ok) throw new Error((result && result.error) || "文件回退失败");
-    block.rolledBack = true;
-    toast(result.alreadyRestored ? "这些文件已经回退" : `已回退 ${result.count} 个文件`, "info", 2600);
+    await openCheckpointTimeline(block.rollbackSelector);
   } catch (error) {
     toast(`文件回退失败：${errorText(error)}`, "error", 8000);
   } finally {
@@ -522,7 +524,7 @@ function renderTurnFiles(el, block) {
       `<span class="turn-files-toggle-chevron" aria-hidden="true">${TOOL_DISCLOSURE_ICON}</span>` +
       '</button>'
     : "";
-  const rollbackLabel = block.rolledBack ? "已回退" : block.rollbackPending ? "回退中…" : "一键回退";
+  const rollbackLabel = block.rolledBack ? "已回退" : block.rollbackPending ? "回退中…" : "预览与回退";
   const reviewAction = files.length ? '<button type="button" class="btn turn-files-review" data-turn-review aria-controls="session-inspector">审阅本轮</button>' : "";
   const rollbackAction = block.rollbackSelector
     ? `<button type="button" class="turn-files-git turn-files-rollback${block.rolledBack ? " rolled-back" : ""}" data-turn-rollback ` +

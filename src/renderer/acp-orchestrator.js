@@ -27,13 +27,12 @@ window.AcpOrchestrator = (() => {
   const workersById = new Map();
   const workerListeners = new Set();
 
-  function isAcpSession() {
-    const model = state.session && state.session.model;
-    return !!(model && model.provider === "antigravity-acp");
+  function hasWorkerSession() {
+    return !!state.session;
   }
 
   function isSubviewOpen() {
-    if (!isAcpSession()) subviewOpen = false;
+    if (!hasWorkerSession()) subviewOpen = false;
     return subviewOpen;
   }
 
@@ -43,13 +42,13 @@ window.AcpOrchestrator = (() => {
 
   function currentPiModels() {
     const fromState = Array.isArray(state.models)
-      ? state.models.filter((m) => m && m.provider && !["antigravity-acp", "codex-app-server"].includes(m.provider) && m.id)
+      ? state.models.filter((m) => m && m.provider && m.id)
       : [];
     const merged = [];
     const seen = new Set();
     for (const list of [fromState, piModels]) {
       for (const m of list) {
-        if (!m || !m.provider || !m.id || ["antigravity-acp", "codex-app-server"].includes(m.provider)) continue;
+        if (!m || !m.provider || !m.id) continue;
         const key = `${m.provider}/${m.id}`;
         if (seen.has(key)) continue;
         seen.add(key);
@@ -89,7 +88,7 @@ window.AcpOrchestrator = (() => {
   }
 
   function getToolbarState() {
-    const visible = isAcpSession();
+    const visible = hasWorkerSession();
     const enabled = visible && !!(status && status.enabled);
     return {
       visible,
@@ -110,15 +109,15 @@ window.AcpOrchestrator = (() => {
     }
   }
 
-  /** 主模型弹层底部的紧凑协作入口行（仅 Antigravity ACP 会话显示） */
+  /** 主模型弹层底部的紧凑协作入口行（所有内核） */
   function renderModelPopoverSectionHtml() {
-    if (!isAcpSession()) return "";
+    if (!hasWorkerSession()) return "";
     const enabled = !!(status && status.enabled);
     const modelName = activeModelDisplay();
     const running = runningWorkers().length;
     const meta = enabled
       ? (modelName ? `→ ${modelName}` : "已开启 · 选择执行模型")
-      : "调度 Pi 模型执行";
+      : "跨内核委派任务";
     return (
       `<div class="model-popover-collab${enabled ? " active" : ""}">` +
       `<button type="button" class="model-popover-collab-main" data-orch-open>` +
@@ -204,10 +203,10 @@ window.AcpOrchestrator = (() => {
       `<span class="model-popover-collab-knob" aria-hidden="true"></span>` +
       `</button>` +
       `</div>` +
-      `<div class="acp-orch-subdesc">开启后让当前 ACP 模型调度所选 Pi 模型执行编码与测试</div>` +
+      `<div class="acp-orch-subdesc">允许 Pi、Codex 和 Antigravity 互相委派任务，已打开的会话可能需要重新加载</div>` +
       `<input class="picker-search" type="text" aria-label="搜索 Pi 执行模型" placeholder="搜索执行模型（如 GPT-6.2-Sol）…" spellcheck="false" autocomplete="off">` +
       `<div class="model-list" role="listbox" aria-label="Pi 执行模型">${listHtml}` +
-      `<div class="model-popover-empty" data-picker-search-empty${groups.length ? " hidden" : ""}>${groups.length ? "没有匹配的 Pi 模型" : "暂未检测到 Pi 模型，请先在「模型与供应商」中配置"}</div></div>` +
+      `<div class="model-popover-empty" data-picker-search-empty${groups.length ? " hidden" : ""}>${groups.length ? "没有匹配的 执行模型" : "暂未检测到 执行模型，请先在「模型与供应商」中配置"}</div></div>` +
       `<div class="model-popover-effort"><div class="model-popover-caption">执行模型推理等级</div><div class="ui-seg" role="group" aria-label="执行模型推理等级">${thinkingButtons}</div></div>` +
       `<div class="acp-orch-option-row">` +
       `<span>并行默认 Git Worktree 隔离</span>` +
@@ -226,7 +225,7 @@ window.AcpOrchestrator = (() => {
   }
 
   function openSubview() {
-    if (!isAcpSession()) return;
+    if (!hasWorkerSession()) return;
     subviewOpen = true;
     if (typeof renderModelPopover === "function") renderModelPopover();
     focusModelPopoverAfterSwitch();
@@ -275,7 +274,7 @@ window.AcpOrchestrator = (() => {
     try {
       const [st, mods] = await Promise.all([
         api.piWorkerStatus(),
-        typeof api.piWorkerModels === "function" ? api.piWorkerModels() : null,
+        typeof api.piWorkerModels === "function" ? api.piWorkerModels(subviewOpen) : null,
       ]);
       if (mods && mods.ok && Array.isArray(mods.models)) piModels = mods.models;
       if (st && st.ok) applyStatus(st);

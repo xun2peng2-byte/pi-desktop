@@ -82,9 +82,9 @@ class CodexServer extends EventEmitter {
 
   async start() {
     if (!this.binary) throw new Error("没有找到 Codex CLI，请安装后刷新。");
-    const proc = this.spawnFn(this.binary, ["app-server", "-c", 'model_provider="openai"'], {
+    const proc = require("./agent-budget").agentBudget.spawn("codex", () => this.spawnFn(this.binary, ["app-server", "-c", 'model_provider="openai"'], {
       cwd: this.cwd, env: codexEnvironment(this.env), windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
-    });
+    }));
     this.proc = proc;
     const closed = (code, signal, error) => {
       if (proc !== this.proc) return;

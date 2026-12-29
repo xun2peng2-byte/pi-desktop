@@ -1124,6 +1124,9 @@ function registerIpc(options) {
   handle("db:pickImportFile", (id) => pickImportFile(id));
   handle("db:previewImportFile", (id, token, opts) => previewImportFile(pendingImportPath(id, token), opts || {}));
 
+  handle("db:schemaObjects", async (id, request) => pool.withRaw(id, "read", entry =>
+    require("./schema-objects").schemaObjects({ adapter: entry.adapter, raw: entry.raw,
+      type: adapterKind(entry.adapter, entry.type) }, request)));
   handle("db:ddl", async (id, req) => {
     const r = await pool.withRaw(id, "read", (e) => e.adapter.ddl(e.raw, req));
     return r;
@@ -1137,7 +1140,11 @@ function registerIpc(options) {
     const win = require("electron").BrowserWindow.getAllWindows()[0];
     const r = await dialog.showSaveDialog(win, { defaultPath: defaultName, filters });
     if (r.canceled || !r.filePath) return { canceled: true };
-    fs.writeFileSync(r.filePath, content, "utf8");
+    if (content instanceof Uint8Array) {
+      if (content.byteLength > 64 * 1024 * 1024 || !Buffer.from(content.subarray(0, 8)).equals(Buffer.from("89504e470d0a1a0a", "hex")))
+        throw new Error("导出图像无效或超过 64 MiB");
+      await fs.promises.writeFile(r.filePath, content);
+    } else await fs.promises.writeFile(r.filePath, content, "utf8");
     return { filePath: r.filePath };
   });
 }

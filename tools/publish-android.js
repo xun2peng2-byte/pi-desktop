@@ -98,10 +98,12 @@ async function withSite(action) {
   });
   let opened;
   try {
-    const matches = manager.listConnections().filter(c => c.host === TARGET.host && Number(c.port) === TARGET.port &&
-      c.username === TARGET.user && c.authType === "key");
+    const entries = manager.listConnections().filter(c => require("../src/main/site-endpoints").matchesSiteHost(c.host, TARGET.host)
+      && Number(c.port) === TARGET.port && c.username === TARGET.user && c.authType === "key");
+    const exact = entries.filter(c => c.host === TARGET.host);
+    const matches = exact.length ? exact : entries;
     if (matches.length !== 1) throw new Error("请在 PI Desktop SSH 管理中保留一条匹配个人站点的密钥连接");
-    opened = await manager.executor.connect(manager.resolveConnection(matches[0].id), { interactive: false });
+    opened = await manager.executor.connect({ ...manager.resolveConnection(matches[0].id), host: TARGET.host }, { interactive: false });
     const sftp = await promisify(opened.client.sftp.bind(opened.client))();
     const remote = name => path.posix.join(TARGET.remoteRoot, name);
     const read = async name => {

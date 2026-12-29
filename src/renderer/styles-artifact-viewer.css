@@ -1,3 +1,4 @@
+@layer artifact-viewer {
 /* ==========================================================================
    Artifact 查看器 —— 会话侧栏（与聊天并排）与工作区标签页共用
    文档按块渲染：待写章节是虚线卡片，正在写的一节带闪烁光标，双击一块原地编辑。
@@ -187,3 +188,4 @@ body.col-resizing-dock iframe { pointer-events: none; }
 .av-inline .av-code-scroll { max-height: 560px; overflow: auto; }
 @media (hover: none) { .av-inline .av-inline-actions { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .av-inline .av-inline-actions { transition: none; } }
+}

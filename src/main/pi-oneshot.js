@@ -53,12 +53,12 @@ function runPiOneShot({ cwd, prompt, model = "", thinking = "off", timeoutMs, on
     // 默认 pipe 永不关闭会让进程一直挂起（已实测复现）
     let proc;
     try {
-      proc = spawnProcess(executable, args, {
+      proc = require("./agent-budget").agentBudget.spawn("pi", () => spawnProcess(executable, args, {
         cwd,
         env,
         windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"],
-      });
+      }));
     } catch (error) {
       resolve({ ok: false, error: String((error && error.message) || error), detail: null });
       return;

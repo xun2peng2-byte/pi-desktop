@@ -17,7 +17,7 @@ class CodexRequests {
     this.emit({ type: "extension_ui_request", id, ...form });
   }
 
-  receive({ method, id, params }, threadId, permissionMode) {
+  receive({ method, id, params }, threadId, permissionMode, desktopTurnId) {
     const p = params || {};
     if (p.threadId && p.threadId !== threadId) return false;
     if (method === "item/commandExecution/requestApproval" || method === "item/fileChange/requestApproval") {
@@ -61,7 +61,19 @@ class CodexRequests {
       };
       next();
     } else if (method === "mcpServer/elicitation/request") {
-      this.reply(id, { action: "decline", content: null });
+      // A resumed legacy thread uses an ephemeral PI Desktop MCP server.
+      // Only the CLI's empty-schema, single tool approval is supported. Do
+      // not grant persistent access or accept arbitrary requests for input.
+      if (desktopTurnId && p.threadId === threadId && p.turnId === desktopTurnId &&
+          p.serverName === "pi_desktop_session" && p.mode === "form" &&
+          p._meta?.codex_approval_kind === "mcp_tool_call" &&
+          p.requestedSchema?.type === "object" && !Object.keys(p.requestedSchema.properties || {}).length &&
+          !p.requestedSchema.required?.length) {
+        this.ask(id, { method: "confirm", title: "允许 Codex 本次调用桌面工具？",
+          message: [p.message, JSON.stringify(p._meta.tool_params || {}, null, 2)].filter(Boolean).join("\n").slice(0, 3500) },
+        response => this.reply(id, response.confirmed === true && !response.cancelled
+          ? { action: "accept", content: {} } : { action: "decline", content: null }));
+      } else this.reply(id, { action: "decline", content: null });
     } else return false;
     return true;
   }

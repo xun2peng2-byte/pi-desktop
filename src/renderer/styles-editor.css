@@ -1,3 +1,4 @@
+@layer editor {
 /* ==========================================================================
    内置代码编辑器面板（#editor-panel）
    复用全局 .ui-panel-head / .fp-* 视觉基元，遵循 Apple / DSH 极简发丝线美学。
@@ -723,4 +724,10 @@
 @media (max-width: 760px) {
   .ep-quick-btn { min-width: 110px; }
   .ep-winc-btn span { display: none; }
+}
+
+
+  .ep-split-grid { display: grid; flex: 1; min-height: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: var(--border-strong); }
+  .ep-split-grid > section { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--bg); }
+  .ep-split-grid > section > button { text-align: left; font-size: 12px; color: var(--text-dim); padding: 6px 10px; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
 }

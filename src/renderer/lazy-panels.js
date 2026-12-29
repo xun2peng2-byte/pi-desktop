@@ -134,7 +134,7 @@ window.LazyPanels = (() => {
     element.addEventListener("click", handler, true);
   }
 
-  function create(name, paths, label) {
+  function create(name, paths, label, loadModule) {
     let context = null;
     let actual = null;
     let loadPromise = null;
@@ -152,8 +152,8 @@ window.LazyPanels = (() => {
         if (actual) return actual;
         if (!loadPromise) {
           loadPromise = loadSequential(paths)
-            .then(() => {
-              const loaded = window[name];
+            .then(async () => {
+              const loaded = loadModule ? (await loadModule()).default : window[name];
               if (!loaded || loaded === proxy) {
                 console.error(`[LazyPanels] ${label}模块未注册:`, {
                   name,
@@ -163,8 +163,9 @@ window.LazyPanels = (() => {
                 });
                 throw new Error(`${label}模块未注册`);
               }
+              if (context) loaded.init(context);
               actual = loaded;
-              if (context) actual.init(context);
+              if (loadModule) window[name] = loaded;
               return actual;
             })
             .catch((error) => {
@@ -280,7 +281,7 @@ window.DbPanel = LazyPanels.create("DbPanel", [
   "styles-db.css",
   "db-sql.js",
   "db-panel-views.js",
-  "db-panel-grid.js",
+  "db-grid-model.js", "db-panel-grid.js",
   "db-panel-console.js",
   "db-panel-ai.js",
   "db-panel-sources.js",
@@ -290,7 +291,7 @@ window.DbPanel = LazyPanels.create("DbPanel", [
 
 window.UsagePanel = LazyPanels.create("UsagePanel", ["styles-usage.css", "usage-panel.js"], "用量看板");
 window.SshWorkspace = LazyPanels.create("SshWorkspace", ["styles-ssh.css", "styles-ssh-workspace.css", "styles-ssh-monitor.css", "terminal-unicode.js", "terminal-xterm.js", "terminal-clipboard.js", "ssh-monitor.js", "ssh-suggest.js", "ssh-workspace.js"], "SSH 工作区");
-window.TerminalWorkspace = LazyPanels.create("TerminalWorkspace", ["styles-file-preview.css", "styles-terminal.css", "styles-terminal-workspace.css", "styles-terminal-swarm.css", "terminal-unicode.js", "terminal-xterm.js", "terminal-clipboard.js", "terminal-prompt.js", "terminal-suggest.js", "terminal-blocks.js", "editor-document.js", "terminal-file-preview.js", "terminal-swarm.js", "terminal-workspace.js"], "终端模式");
+window.TerminalWorkspace = LazyPanels.create("TerminalWorkspace", ["styles-file-preview.css", "styles-terminal.css", "styles-terminal-workspace.css", "styles-terminal-swarm.css", "terminal-unicode.js", "terminal-xterm.js", "terminal-clipboard.js", "terminal-prompt.js", "terminal-suggest.js", "terminal-agent-activity.js", "terminal-blocks.js", "editor-document.js", "terminal-file-preview.js", "terminal-swarm-model.js", "terminal-swarm.js"], "终端模式", () => import("./terminal-workspace.js"));
 window.EditorPanel = LazyPanels.create("EditorPanel", ["styles-file-preview.css", "styles-editor.css", "editor-document.js", "editor-panel.js"], "编辑器");
 window.ArtifactsPanel = LazyPanels.create("ArtifactsPanel", ["styles-artifact-viewer.css", "styles-artifacts.css", "artifact-viewer.js", "artifacts-panel.js"], "Artifacts");
 window.openProviderManager = LazyPanels.createAction("openProviderManager", "provider-manager.js", "供应商管理");
@@ -843,16 +844,16 @@ window.openTerminalWorkspace = (options) => WorkspaceTabs.openTerminal(options);
 // SSH 认证提示可能由 AI 命令触发（SSH 面板尚未打开过）：收到提示时再加载面板模块代为弹窗。
 // （单测沙箱里没有 preload API，按缺省跳过。）
 const sshEvents = typeof api !== "undefined" && api && typeof api.onSshPrompt === "function" ? api : null;
-function showSshPrompt(request) {
+function loadAndShowSshPrompt(request) {
   LazyPanels.loadSequential(SSH_PANEL_PATHS)
     .then(() => window.SshPrompts && window.SshPrompts.show(request))
     .catch(() => sshEvents.sshPromptRespond(request.id, null));
 }
 if (sshEvents) {
-  sshEvents.onSshPrompt(showSshPrompt);
+  sshEvents.onSshPrompt(loadAndShowSshPrompt);
   sshEvents.onSshPromptDone((payload) => window.SshPrompts && window.SshPrompts.dismiss(payload && payload.id));
   sshEvents.sshPendingPrompts().then((result) => {
-    for (const request of (result && result.prompts) || []) showSshPrompt(request);
+    for (const request of (result && result.prompts) || []) loadAndShowSshPrompt(request);
   }).catch(() => {});
 }
 // 后台调用首次连接新主机时自动信任，只做无打扰提示；密钥变更则提示去 SSH 面板确认一次。
@@ -871,6 +872,25 @@ LazyPanels.bindLazyAction(els.btnRemoteControl, () => LazyPanels.loadSequential(
 // 常规设置（含记忆页）与命令面板：首次打开时才加载。两者都在加载时绑好自己的按钮/快捷键，
 // 所以按钮拦下首次点击后重放，快捷键在模块就绪前由这里代为打开。
 const GENERAL_SETTINGS_PATHS = ["styles-general-settings.css", "memory-settings.js", "external-mcp-settings.js", "general-settings.js"];
+function appendToChatDraft(text) {
+  WorkspaceTabs.activateCurrentSession();
+  const input = els.input;
+  const end = input.value.length;
+  input.setRangeText((end ? "\n" : "") + text, end, end, "end");
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.focus();
+}
+
+async function openGitHistory({ root = state.cwd, file, refresh } = {}) {
+  const mod = await import("./workbench/git.mjs");
+  return mod.open({ api, root, file, refresh, explain: async (hash, patch) => {
+    document.querySelector("dialog.wb-dialog[open]")?.close();
+    WorkspaceTabs.activateCurrentSession();
+    window.SideChat.open(patch.slice(0, 12000), "解释提交 " + hash + " 的目的、行为变化与风险。" +
+      (patch.length > 12000 ? "差异已截断，仅根据可见部分回答。" : ""), true, true);
+  } });
+}
+
 const COMMAND_PALETTE_PATHS = ["command-palette.js"];
 const FEEDBACK_PANEL_PATHS = ["styles-feedback.css", "feedback-dialog.js"];
 

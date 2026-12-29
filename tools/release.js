@@ -19,7 +19,7 @@
 //      未配置运维密钥时回退到平台管理员账号登录。
 //
 // 配置（环境变量或不入库的 tools/release.config.json）：
-//   PI_RELEASE_GATEWAY   网关地址，默认 http://192.168.186.168:9000
+//   PI_RELEASE_GATEWAY   私有发布网关的 HTTPS 域名地址
 //   PI_RELEASE_OPS_TOKEN pi_service 的 OPS_UPLOAD_TOKEN（推荐，适合非交互发版）
 //   PI_RELEASE_USER      平台账号（OPS token 未配置时使用）
 //   PI_RELEASE_PASS      平台密码（也可运行后按提示输入）
@@ -63,8 +63,7 @@ function loadConfig() {
     process.env[envKey] || fileCfg[fileKey] || def || "";
   const gateway = pick(
     "PI_RELEASE_GATEWAY",
-    "gateway",
-    "http://192.168.186.168:9000"
+    "gateway"
   ).replace(/\/+$/, "");
   return {
     gateway,
@@ -373,6 +372,7 @@ const CFG = loadConfig();
 
 async function main() {
   const opt = parseArgs();
+  if (!opt.dryRun && !CFG.gateway) fail("请配置私有发布网关域名 PI_RELEASE_GATEWAY 或 tools/release.config.json 中的 gateway");
   const version = opt.version;
   const zipName = `${PKG.name}-${process.platform}-${process.arch}.zip`;
   const fullZip = path.join(ROOT, "release", zipName);

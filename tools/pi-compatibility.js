@@ -30,7 +30,10 @@ function validatePiRuntime(piDir, nodeExe, { spawn = spawnSync, writeStamp = tru
   const patches = applyPiRuntimePatches(piDir);
   const failed = patches.filter((item) => !item.ok);
   if (failed.length) throw new Error(`必要 Pi 补丁失败：${failed.map((item) => `${item.name}: ${item.reason}`).join("；")}`);
-  const temp = fs.mkdtempSync(path.join(process.env.PI_TEST_ROOT || os.tmpdir(), "pi-candidate-"));
+  // A mutable candidate can run its persistence probe beside the staging
+  // directory. Portable Node may not have write access to the host TEMP.
+  const scratch = process.env.PI_TEST_ROOT || (writeStamp ? path.dirname(piDir) : os.tmpdir());
+  const temp = fs.mkdtempSync(path.join(scratch, "pi-candidate-"));
   try {
     // 候选自检不继承个人凭据、项目配置或已保存 MCP 服务。
     const allowed = new Set(["PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TMP", "TEMP", "NODE_COMPILE_CACHE", "PI_TEST_ROOT", "PI_TEST_ARTIFACT_DIR"]);

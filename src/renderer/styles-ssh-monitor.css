@@ -1,3 +1,4 @@
+@layer ssh-monitor {
 /* SSH 工作区服务器性能监控（顶部简洁监控条 + 可展开实时仪表盘） */
 
 .sshw-monitor {
@@ -333,4 +334,5 @@
 }
 @media (max-width: 600px) {
   .sshm-grid { grid-template-columns: 1fr; }
+}
 }

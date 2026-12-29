@@ -14,7 +14,6 @@
 
 const fs = require("fs");
 const path = require("path");
-const { shell } = require("electron");
 let yamlModule = null;
 function loadYaml() {
   if (!yamlModule) yamlModule = require("js-yaml");
@@ -679,7 +678,7 @@ async function deleteResource(deletePath) {
   if (!resolved.startsWith(path.resolve(agentDir) + path.sep)) {
     throw new Error("只允许删除 " + agentDir + " 之内的文件");
   }
-  await shell.trashItem(resolved);
+  await require("electron").shell.trashItem(resolved);
 }
 
 const EXTENSION_TEMPLATE = `// pi 扩展模板 —— 保存后自动被 pi 加载（热重载 /reload 或重启会话生效）
@@ -765,6 +764,7 @@ module.exports = {
   RESOURCE_TYPES,
   CONTEXT_CANDIDATES,
   scanAll,
+  scanAsync: () => require("./resource-scan").scanResources(),
   scanContextFiles,
   saveContextFile,
   setResourceEnabled,

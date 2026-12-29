@@ -168,6 +168,28 @@ async function waitForSettle({ child, smokeLog, exitState, exitedPromise, starte
   }
 }
 
+// Keep executable input outside the packaged app. The harness owns a fresh
+// private user-data directory and discovers Chromium's ephemeral debug port.
+async function runPackagedActions(userData, source, state) {
+  const portFile = path.join(userData, "DevToolsActivePort");
+  const deadline = Date.now() + 18000;
+  let port;
+  while (!state.exited && Date.now() < deadline) {
+    const value = await fs.promises.readFile(portFile, "utf8").catch(() => "");
+    port = Number(value.split("\n")[0]);
+    if (port) break;
+    await sleep(100);
+  }
+  if (!port) throw new Error("未找到独立冒烟窗口的调试端口");
+  const browser = await require("playwright-core").chromium.connectOverCDP("http://127.0.0.1:" + port, { timeout: 6000 });
+  try {
+    const ctx = browser.contexts()[0];
+    const page = ctx.pages()[0] || await ctx.waitForEvent("page", { timeout: 5000 });
+    await page.waitForFunction(() => typeof globalThis.beginNewSession === "function", null, { timeout: 12000 });
+    await page.evaluate(source);
+  } finally { await browser.close(); }
+}
+
 async function runOnce({ runtime, index, baseDir, keep }) {
   const runDir = path.join(baseDir, `run-${index}`);
   removeDir(runDir);
@@ -179,8 +201,10 @@ async function runOnce({ runtime, index, baseDir, keep }) {
   const smokeLog = path.join(runDir, "smoke.log");
   const env = benchmarkEnvironment(runDir, actionsSource(), SMOKE_QUIT_MS);
 
+  const packaged = !runtime.args.includes(".");
+  if (packaged) delete env.PI_DESKTOP_SMOKE_JS;
   const startedAt = Date.now();
-  const child = spawn(runtime.command, [...runtime.args, `--user-data-dir=${path.join(runDir, "udd")}`], {
+  const child = spawn(runtime.command, [...runtime.args, ...(packaged ? ["--remote-debugging-port=0"] : []), `--user-data-dir=${path.join(runDir, "udd")}`], {
     cwd: ROOT,
     env,
     stdio: ["ignore", "pipe", "pipe"],
@@ -194,6 +218,8 @@ async function runOnce({ runtime, index, baseDir, keep }) {
     exitState.exited = true;
     resolve();
   }));
+  if (packaged) await runPackagedActions(path.join(runDir, "udd"), actionsSource(), exitState)
+    .catch(error => { stderr += error.message; });
   await waitForSettle({ child, smokeLog, exitState, exitedPromise, startedAt });
   const code = exitState.code;
   const lines = fs.existsSync(smokeLog) ? fs.readFileSync(smokeLog, "utf8").split("\n") : [];
@@ -267,7 +293,8 @@ async function main() {
   for (const [label, value] of Object.entries(summary)) {
     process.stdout.write(`[perf-smoke] 中位数 ${label}: ${format(value)}\n`);
   }
-  const incomplete = runs.filter((run) => run.channelAt == null || run.ctrlN == null);  if (incomplete.length) {
+  const incomplete = runs.filter(run => run.exitCode !== 0 || run.channelAt == null || run.ctrlN == null || run.ctrlNWarm == null || run.rendererErrors > 0);
+  if (incomplete.length) {
     process.exitCode = 1;
     process.stdout.write(`[perf-smoke] ${incomplete.length}/${runs.length} 次运行没有跑到频道就绪或 Ctrl+N\n`);
   }
