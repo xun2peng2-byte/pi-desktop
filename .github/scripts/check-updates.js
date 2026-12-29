@@ -8,7 +8,7 @@ const path = require("node:path");
 const { assembleDelta, INDEX } = require("../../src/main/update-delta");
 const { buildPatch } = require("./delta");
 const { generateKeyPairSync } = require("node:crypto");
-const { nextVersion, runtimeRelease, releaseNotes } = require("./windows-release");
+const { nextVersion, runtimeRelease, releaseNotes, installerFiles } = require("./desktop-release");
 const { buildInstaller } = require("../../tools/installer/build");
 const { githubCandidate, GITHUB_LATEST, GITHUB_PUBLIC_KEY } = require("../../src/main/github-updates");
 const { signManifest, verifyManifest, UPDATE_PUBLIC_KEY } = require("../../src/main/update-signature");
@@ -70,14 +70,26 @@ test("release notes point to the installer for that tag and the updater selects 
   const installer = { url: "pi-desktop-setup-win-x64.exe", size: 999, sha256: "ab".repeat(32) };
   const delta = { url: "patch-1.5.27.zip", size: 100, sha256: "cd".repeat(32),
     base: { assetId: 9, size: 400, sha256: "ef".repeat(32) } };
-  const data = signManifest({ ...manifest, installer, delta, notes: "更新内容" }, privateKey);
+  const macos = {
+    arm64: { ...installer, url: "pi-desktop-mac-arm64.dmg" },
+    x64: { ...installer, url: "pi-desktop-mac-x64.dmg" },
+  };
+  const data = signManifest({ ...manifest, installer, macos, delta, notes: "更新内容" }, privateKey);
   const notes = releaseNotes(data);
-  assert.ok(notes.includes("https://github.com/xun2peng2-byte/pi-desktop/releases/download/v1.5.27/" + installer.url));
+  assert.deepEqual(installerFiles(data), [installer, macos.arm64, macos.x64]);
+  for (const file of installerFiles(data)) {
+    assert.ok(notes.includes("https://github.com/xun2peng2-byte/pi-desktop/releases/download/v1.5.27/" + file.url));
+  }
+  assert.throws(() => installerFiles({ ...data, macos: { arm64: macos.arm64 } }), /mac-x64/);
+  assert.throws(() => installerFiles({ ...data, macos: { ...macos, arm64: macos.x64 } }), /mac-arm64/);
+  assert.throws(() => verifyManifest({ ...data, macos: { ...macos, arm64: { ...macos.arm64, size: 1 } } }, publicKey));
   assert.ok(notes.includes(data.notes));
   assert.equal(verifyManifest(data, publicKey).url, manifest.url);
   assert.throws(() => verifyManifest({ ...data, installer: { ...installer, size: 1 } }, publicKey));
   const status = await githubCandidate(fixture({ data, extraAssets: [
     { id: 45, name: installer.url, size: installer.size, state: "uploaded" },
+    { id: 46, name: macos.arm64.url, size: macos.arm64.size, state: "uploaded" },
+    { id: 47, name: macos.x64.url, size: macos.x64.size, state: "uploaded" },
     { id: 56, name: delta.url, size: delta.size, state: "uploaded" },
   ] }).options);
   assert.equal(status.manifest.packageType, "app-delta");

@@ -4,9 +4,17 @@
 
 ![stack](https://img.shields.io/badge/electron-43-blue) ![pi](https://img.shields.io/badge/pi-RPC-green)
 
-**[下载 Windows x64 安装包（.exe）](https://github.com/xun2peng2-byte/pi-desktop/releases/latest/download/pi-desktop-setup-win-x64.exe)** · [查看所有版本](https://github.com/xun2peng2-byte/pi-desktop/releases)
+## 下载安装
 
-双击 `pi-desktop-setup-win-x64.exe`，点「安装」即可，无需单独安装 Node.js 或 Pi。首屏可以更改安装位置，也可选择自定义桌面快捷方式和开机启动。发布页里的 `Source code (zip)` 是源码，`app-*.zip` 和 `patch-*.zip` 供客户端自动更新使用。
+| 电脑 | 下载最新版 | 安装方法 |
+| --- | --- | --- |
+| Windows x64 | [Windows 安装包](https://github.com/xun2peng2-byte/pi-desktop/releases/latest/download/pi-desktop-setup-win-x64.exe) | 双击 EXE，点「安装」。首屏可更改安装位置、快捷方式和开机启动选项。 |
+| Mac，Apple 芯片（M 系列） | [Mac ARM64 版](https://github.com/xun2peng2-byte/pi-desktop/releases/latest/download/pi-desktop-mac-arm64.dmg) | 打开 DMG，将 PI Desktop 拖到「应用程序」。 |
+| Mac，Intel 处理器 | [Mac Intel 版](https://github.com/xun2peng2-byte/pi-desktop/releases/latest/download/pi-desktop-mac-x64.dmg) | 打开 DMG，将 PI Desktop 拖到「应用程序」。 |
+
+在 Mac 的「关于本机」里查看芯片或处理器。当前 GitHub 的 Mac 版使用临时签名，未经 Apple 公证，首次打开时系统可能拦截。请先确认下载来源，参阅 [Apple 安全说明](https://support.apple.com/zh-cn/102445)。升级时请下载新版 DMG，退出应用后替换旧版。
+
+以上安装包都内置 Node.js 和 Pi。[所有版本](https://github.com/xun2peng2-byte/pi-desktop/releases)中的 `Source code (zip)` 是源码，`app-*.zip` 和 `patch-*.zip` 供 Windows 客户端更新使用。
 
 ## 功能
 
@@ -378,13 +386,17 @@ node tools/pack.js --update --update-url=https://你的服务器/update/<平台-
 - 更新后 `update.json` 随新包保留，更新渠道配置不丢；也可用环境变量 `PI_DESKTOP_UPDATE_URL` 覆盖
 - 日常应用、Pi 与 Node 更新无需重装。当前 Electron 外壳固定为 43.2.0；跨 Electron 外壳版本升级仍需发布完整程序包，与本次依赖恢复无关
 
-## GitHub 自动发布 Windows 更新
+## GitHub 自动发布 Windows 和 macOS 安装包
 
-推送到 `xun2peng2-byte/pi-desktop` 的 `main` 分支后，`.github/workflows/windows-update.yml` 在 Windows x64 上构建应用，检查 Pi RPC，用 Inno Setup 编译安装程序，并在构建机上实际安装、启动和新建会话。也可以从 Actions 手动运行。连续推送时只发布仍在分支顶端的提交。
+推送到 `xun2peng2-byte/pi-desktop` 的 `main` 分支后，`.github/workflows/windows-update.yml` 统一选择版本号，在 Windows x64、Apple 芯片 Mac 和 Intel Mac 上分别构建。Windows 用 Inno Setup 安装，macOS 挂载 DMG 并复制应用，检查处理器架构和应用签名。三个构建都通过 Pi RPC、实际启动和新建会话检查后才一起发布。也可以从 Actions 手动运行。连续推送时只发布仍在分支顶端的提交。
 
 工作流以 `package.json` 版本为下限，若已有同版或更高的 GitHub Release，则递增补丁号。版本只写入本次构建目录。GitHub 更新使用独立的 Ed25519 密钥，私钥由 Actions Secret `PI_GITHUB_UPDATE_SIGNING_KEY_PEM` 提供，公钥固定在 `src/main/github-updates.js`，不与静态站点混用。
 
-每次正式发布都会更新 GitHub 的 Latest 标记并附带安装程序、签名清单 `latest.json` 和完整更新包 `app-<版本>.zip`。安装程序包含 Electron 外壳，文件名固定，README 的下载链接会自动指向最新版本。安装程序的大小和 SHA-256 也写入签名清单。
+每次正式发布都会更新 GitHub 的 Latest 标记，三个安装包文件名固定，README 的下载链接会自动指向最新版本。Windows 更新清单 `latest.json` 中的 `installer`、`macos.arm64` 和 `macos.x64` 分别记录三个安装包的大小和 SHA-256。GitHub 版 DMG 仅用于手动安装，不参与 macOS 自动更新。
+
+### Windows 客户端更新
+
+每次发布均提供完整更新包 `app-<版本>.zip`。
 
 首次发布、运行时构建输入变化或手动选中 Actions 的 `refresh_runtime` 时会重建运行时基准。普通推送复用最近一次基准中已验签的 Pi、Node、SSH 和 Git Bash，另发累计增量包 `patch-<版本>.zip`。新版客户端优先下载增量包，在临时目录中校验并复用未变的文件。只有本机文件缺失或校验不匹配时，才需要读取缓存或下载对应的基准包。请保留基准发布及附件。旧版客户端仍可通过 Latest 获取完整更新包。
 

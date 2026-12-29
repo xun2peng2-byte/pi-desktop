@@ -14,6 +14,7 @@ const bundleRoot = path.join(releaseDir, "pi-desktop-win32-x64");
 const appDir = path.join(bundleRoot, "resources", "app");
 const dist = path.join(releaseDir, "github");
 const installerName = "pi-desktop-setup-win-x64.exe";
+const macInstallers = { arm64: "pi-desktop-mac-arm64.dmg", x64: "pi-desktop-mac-x64.dmg" };
 const read = (filename) => JSON.parse(fs.readFileSync(filename, "utf8"));
 const write = (filename, data) => fs.writeFileSync(filename, JSON.stringify(data, null, 2) + "\n");
 const gh = (...args) => execFileSync("gh", args, { encoding: "utf8", windowsHide: true, maxBuffer: 32 * 1024 * 1024 }).trim();
@@ -41,16 +42,33 @@ function runtimeRelease(releases) {
     .sort((a, b) => b.tag_name.localeCompare(a.tag_name, "en", { numeric: true }))[0];
 }
 
-function prepareVersion() {
+function planRelease() {
   const pkg = read("package.json");
   const releases = JSON.parse(gh("api", "--paginate", "--slurp", "repos/{owner}/{repo}/releases?per_page=100")).flat();
-  pkg.version = nextVersion(pkg.version, releases.map(r => r.tag_name));
+  const version = nextVersion(pkg.version, releases.map(r => r.tag_name));
+  const baseline = runtimeRelease(releases)?.tag_name || "";
+  fs.appendFileSync(process.env.GITHUB_OUTPUT, "version=" + version + "\nbaseline=" + baseline + "\n");
+  console.log("Building v" + version);
+}
+
+function releaseVersion() {
+  const version = process.env.RELEASE_VERSION;
+  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("Invalid release version");
+  return version;
+}
+
+function prepareVersion() {
+  const pkg = read("package.json");
+  pkg.version = releaseVersion();
+  write("package.json", pkg); // 两个平台使用同一个版本号，只改构建机的检出目录。
+  if (process.platform === "darwin") return;
+  if (process.platform !== "win32" || process.arch !== "x64") throw new Error("Expected a Windows x64 or macOS runner");
   fs.mkdirSync(releaseDir, { recursive: true });
-  const plan = prepareBase(releaseDir, runtimeRelease(releases), gh);
+  const tag = process.env.RUNTIME_BASELINE;
+  const base = tag && JSON.parse(gh("api", "repos/{owner}/{repo}/releases/tags/" + tag));
+  const plan = prepareBase(releaseDir, base, gh);
   write(planFile, plan);
   fs.appendFileSync(process.env.GITHUB_OUTPUT, "refresh=" + plan.refresh + "\n");
-  write("package.json", pkg); // 仅修改本次 runner 的检出目录，不回推 main。
-  console.log("Building v" + pkg.version);
 }
 
 function archive() {
@@ -83,7 +101,7 @@ async function describe(name) {
 }
 
 async function sign() {
-  const version = read("package.json").version;
+  const version = releaseVersion();
   const plan = read(planFile);
   const key = process.env.PI_GITHUB_UPDATE_SIGNING_KEY_PEM;
   delete process.env.PI_GITHUB_UPDATE_SIGNING_KEY_PEM;
@@ -95,6 +113,10 @@ async function sign() {
     publishedAt: new Date().toISOString(), runtimeKey: plan.key,
     ...await describe("app-" + version + ".zip"),
     installer: await describe(installerName),
+    macos: {
+      arm64: await describe(macInstallers.arm64),
+      x64: await describe(macInstallers.x64),
+    },
     ...(delta ? { delta } : {}),
   }, key);
   verifyManifest(manifest, GITHUB_PUBLIC_KEY);
@@ -102,13 +124,24 @@ async function sign() {
 }
 
 function releaseNotes(manifest) {
-  const url = "https://github.com/xun2peng2-byte/pi-desktop/releases/download/v" + manifest.version + "/" + installerName;
+  const base = "https://github.com/xun2peng2-byte/pi-desktop/releases/download/v" + manifest.version + "/";
   return [
-    "**[下载 Windows x64 安装包（.exe）](" + url + ")**",
-    "双击打开，点击「安装」即可，无需另装 Node.js 或 Pi。已安装的用户也可以在「关于」中检查更新。",
+    "**[Windows x64（EXE）](" + base + installerName + ")** · " +
+      "**[Mac · Apple 芯片（DMG）](" + base + macInstallers.arm64 + ")** · " +
+      "**[Mac · Intel（DMG）](" + base + macInstallers.x64 + ")**",
+    "Windows 双击后点「安装」。Mac 打开 DMG，将 PI Desktop 拖到「应用程序」。均已内置 Node.js 和 Pi。",
+    "Mac 版使用临时签名，未经 Apple 公证，首次打开可能被系统拦截。请先确认下载来源，参阅 [Apple 说明](https://support.apple.com/zh-cn/102445)。",
     manifest.notes,
     "`app-*.zip`、`patch-*.zip` 和 `latest.json` 供客户端自动更新使用。`Source code` 是源码。",
   ].join("\n\n");
+}
+
+function installerFiles(manifest) {
+  const files = [manifest.installer, manifest.macos?.arm64, manifest.macos?.x64];
+  for (const [index, name] of [installerName, macInstallers.arm64, macInstallers.x64].entries()) {
+    if (files[index]?.url !== name) throw new Error("Missing installer: " + name);
+  }
+  return files;
 }
 
 async function publish() {
@@ -118,25 +151,28 @@ async function publish() {
   if (latestCommit() !== sha) return console.log("Skipping superseded commit");
   const file = path.join(dist, "latest.json");
   const manifest = verifyManifest(read(file), GITHUB_PUBLIC_KEY);
-  const setup = await describe(installerName);
-  if (manifest.installer?.url !== installerName || manifest.installer.size !== setup.size ||
-      manifest.installer.sha256 !== setup.sha256) throw new Error("Installer checksum mismatch");
+  const installers = installerFiles(manifest);
+  for (const expected of installers) {
+    const file = await describe(expected.url);
+    if (file.size !== expected.size || file.sha256 !== expected.sha256) throw new Error("Installer checksum mismatch: " + expected.url);
+  }
   const tag = "v" + manifest.version;
   // 全部附件上传到草稿后再一并公开。
   gh("release", "create", tag, "--target", sha, "--title", "PI Desktop " + tag,
-    "--notes=" + releaseNotes(manifest), "--draft", path.join(dist, installerName), file, path.join(dist, manifest.url),
+    "--notes=" + releaseNotes(manifest), "--draft", ...installers.map(item => path.join(dist, item.url)),
+    file, path.join(dist, manifest.url),
     ...(manifest.delta ? [path.join(dist, manifest.delta.url)] : []));
   if (latestCommit() !== sha) return console.log("Newer push found, keeping this build as a draft");
   console.log(gh("release", "edit", tag, "--draft=false", "--latest=true"));
 }
 
 if (require.main === module) {
-  const action = { version: prepareVersion, archive, installer, sign, publish }[process.argv[2]];
-  if (!action || process.platform !== "win32" || process.arch !== "x64") throw new Error("Expected a Windows x64 release step");
+  const action = { plan: planRelease, version: prepareVersion, archive, installer, sign, publish }[process.argv[2]];
+  if (!action) throw new Error("Unknown release step");
   Promise.resolve().then(action).catch((error) => {
     console.error(error.message);
     process.exitCode = 1;
   });
 }
 
-module.exports = { nextVersion, runtimeRelease, releaseNotes };
+module.exports = { nextVersion, runtimeRelease, releaseNotes, installerFiles };

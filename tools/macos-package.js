@@ -56,6 +56,9 @@ function brandHelper(frameworksDir, suffix) {
 function brandApp(appPath, options) {
   const contents = path.join(appPath, "Contents");
   const plist = path.join(contents, "Info.plist");
+  // 包管理器可能未保留 node-pty 辅助进程的可执行权限，签名前修正。
+  fs.chmodSync(path.join(contents, "Resources", "app", "node_modules", "node-pty", "prebuilds",
+    "darwin-" + process.arch, "spawn-helper"), 0o755);
   renameExecutable(contents, "Electron", PRODUCT_NAME);
   for (const suffix of ["", "GPU", "Plugin", "Renderer"]) {
     brandHelper(path.join(contents, "Frameworks"), suffix);
@@ -67,7 +70,9 @@ function brandApp(appPath, options) {
   plistSet(plist, "CFBundleShortVersionString", options.version);
   plistSet(plist, "CFBundleVersion", options.version);
   plistSet(plist, "CFBundleIconFile", options.iconName);
-  run("/usr/bin/plutil", ["-remove", "ElectronAsarIntegrity", plist], "移除默认应用完整性记录", { capture: true });
+  if (spawnSync("/usr/bin/plutil", ["-extract", "ElectronAsarIntegrity", "xml1", "-o", "-", plist]).status === 0) {
+    run("/usr/bin/plutil", ["-remove", "ElectronAsarIntegrity", plist], "移除默认应用完整性记录");
+  }
 }
 
 function generateIcns(sourcePng, outputFile) {
