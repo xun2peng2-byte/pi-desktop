@@ -149,3 +149,24 @@ test("大文件只能分块下载：完整还原且拒绝越界、改写、目�
   const tooBig = await reader.read({ cwd: root, target: "oversized.bin" });
   await assert.rejects(() => reader.readChunk({ cwd: root, target: "oversized.bin", offset: 0, expectedSize: tooBig.size, expectedMtime: tooBig.mtimeMs }), /下载上限/);
 });
+
+test("越界路径和目录联接分别报告预览、下载操作，拒绝前不打开文件", async t => {
+  const root = project(t);
+  const outside = path.join(path.dirname(root), "unrelated");
+  fs.mkdirSync(outside);
+  const file = path.join(outside, "outside.txt");
+  fs.writeFileSync(file, "fixture");
+  const stat = fs.statSync(file);
+  fs.symlinkSync(outside, path.join(root, "link"), process.platform === "win32" ? "junction" : "dir");
+  const calls = [];
+  const reader = createRemoteFileReader({ path, fs: { promises: {
+    realpath: fs.promises.realpath,
+    open: async name => { calls.push(name); throw new Error("unexpected read"); },
+  } } });
+  for (const target of [file, "../unrelated/outside.txt", "link/outside.txt"]) {
+    await assert.rejects(reader.read({ cwd: root, target }), /只能预览项目目录内的文件/);
+    await assert.rejects(reader.readChunk({ cwd: root, target, offset: 0, expectedMtime: stat.mtimeMs, expectedSize: stat.size }),
+      /只能下载项目目录内的文件/);
+  }
+  assert.deepEqual(calls, []);
+});

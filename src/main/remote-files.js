@@ -41,7 +41,15 @@ function createRemoteFileReader({ fs, path, nativeImage, maxBytes = MAX_REMOTE_F
   }
 
   /** 把手机给的路径钉死在项目目录里：绝对路径也要落在目录内才放行。 */
-  function resolveInside(cwd, target) {
+  function checkRelative(root, resolved, operation) {
+    const relative = path.relative(root, resolved);
+    if (relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) {
+      throw new Error("只能" + operation + "项目目录内的文件");
+    }
+    return relative;
+  }
+
+  function resolveInside(cwd, target, operation = "预览") {
     const raw = typeof target === "string" ? target.trim() : "";
     if (!raw) throw new Error("文件路径无效");
     // cwd 必须是一个真实的绝对目录：空串会被 path.resolve 解析成桌面进程的工作目录，
@@ -50,18 +58,14 @@ function createRemoteFileReader({ fs, path, nativeImage, maxBytes = MAX_REMOTE_F
     if (!base || !path.isAbsolute(base)) throw new Error("会话没有可用的项目目录");
     const root = path.resolve(base);
     const resolved = path.resolve(root, raw);
-    const relative = path.relative(root, resolved);
-    if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw new Error("只能预览项目目录内的文件");
+    const relative = checkRelative(root, resolved, operation);
     return { root, resolved, relative: relative || path.basename(resolved) };
   }
 
-  async function locate(cwd, target) {
-    const { resolved, relative } = resolveInside(cwd, target);
+  async function locate(cwd, target, operation = "预览") {
+    const { resolved, relative } = resolveInside(cwd, target, operation);
     const [root, actual] = await Promise.all([fs.promises.realpath(cwd), fs.promises.realpath(resolved)]);
-    const realRelative = path.relative(root, actual);
-    if (realRelative === ".." || realRelative.startsWith(`..${path.sep}`) || path.isAbsolute(realRelative)) {
-      throw new Error("只能预览项目目录内的文件");
-    }
+    checkRelative(root, actual, operation);
     return { resolved, relative, actual };
   }
 
@@ -105,7 +109,7 @@ function createRemoteFileReader({ fs, path, nativeImage, maxBytes = MAX_REMOTE_F
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(expectedSize) || !Number.isFinite(expectedMtime)) {
       throw new Error("下载位置或文件信息无效");
     }
-    const { resolved, relative, actual } = await locate(cwd, target);
+    const { resolved, relative, actual } = await locate(cwd, target, "下载");
     const handle = await fs.promises.open(actual, "r");
     try {
       const stat = await handle.stat();
