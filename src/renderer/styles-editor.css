@@ -5,6 +5,7 @@
    ========================================================================== */
 
 .editor-panel {
+  container: editor / inline-size;
   position: absolute;
   inset: 0;
   z-index: 30;
@@ -22,18 +23,24 @@
 /* ---------------- 顶部统一面板栏 ---------------- */
 
 .ep-head {
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding-block: 9px;
   padding-right: calc(14px + var(--window-controls-w, 0px));
   -webkit-app-region: drag;
 }
 .ep-head :is(button, input, .picker-anchor, .picker-popover) { -webkit-app-region: no-drag; }
 
-.ep-proj-anchor { position: relative; min-width: 0; }
+.ep-head .ui-panel-context { min-width: 70px; flex: 1 1 70px; }
+.ep-head .ui-panel-actions { max-width: 100%; flex-wrap: wrap; }
+.ep-head .ui-panel-actions > button { flex: none; white-space: nowrap; }
+.ep-proj-anchor { position: relative; min-width: 0; max-width: 100%; }
 .ep-proj-chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  max-width: 240px;
+  max-width: min(240px, 100%);
+  min-width: 0;
   height: 28px;
   padding: 0 10px;
   border: 1px solid var(--border);
@@ -721,9 +728,26 @@
 .ep-ctx-menu.hidden { display: none; }
 .ep-ctx-menu .wtab-menu-item.danger { color: var(--red); }
 
-@media (max-width: 760px) {
-  .ep-quick-btn { min-width: 110px; }
-  .ep-winc-btn span { display: none; }
+/* The editor shares space with a resizable sidebar and other panes.
+   Adapt to the panel itself, including detached windows. */
+@container editor (max-width: 1000px) {
+  .ep-head .ep-winc-btn span, .ep-head .ep-quick-btn-label { display: none; }
+  .ep-head .ep-quick-btn { min-width: 0; }
+  .ep-head .ui-panel-actions { gap: 4px; }
+  .ep-head .ui-panel-actions .btn { padding-inline: 8px; }
+}
+@container editor (max-width: 770px) {
+  .ep-head { padding-inline: 12px; }
+  .ep-head .ui-panel-context { margin-right: var(--window-controls-w, 0px); }
+  .ep-head .ui-panel-actions { flex: 1 0 100%; margin-left: 0; }
+  .ep-head .ep-quick-btn { margin-left: auto; }
+}
+@container editor (max-width: 545px) {
+  .ep-head .ep-quick-btn .ep-kbd { display: none; }
+  .ep-head .ep-quick-btn, .ep-head .ep-winc-btn { justify-content: center; width: 28px; padding: 0; }
+  .ep-head .ui-panel-actions .btn { padding-inline: 6px; }
+  .ep-head .ui-panel-title span { display: none; }
+  .ep-proj-pop { width: min(320px, calc(100cqi - 54px)); }
 }
 
 

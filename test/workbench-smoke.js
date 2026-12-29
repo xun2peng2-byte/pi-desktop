@@ -127,6 +127,31 @@ async function smoke() {
       await palette(name, name);
       await page.locator("#ep-stage .cm-content").filter({ hasText: name === "one.ts" ? "export const" : "import" }).first().waitFor();
     }
+    const widths = await page.evaluate(() => {
+      const panel = document.getElementById("editor-panel");
+      const project = panel.querySelector("#ep-proj-name");
+      const label = project.textContent, previous = panel.style.width;
+      const maximum = Math.floor(panel.getBoundingClientRect().width);
+      const samples = [...new Set([maximum, 920, 790, 735, 560, 420, 340].filter(w => w <= maximum))];
+      try {
+        project.textContent = "Long-project-name-for-a-narrow-editor-panel-项目名称过长时截断";
+        for (const width of samples) {
+          panel.style.width = width + "px";
+          const head = panel.querySelector(".ep-head").getBoundingClientRect();
+          for (const btn of panel.querySelectorAll(".ep-head .ui-panel-actions > button, #ep-proj-btn")) {
+            const r = btn.getBoundingClientRect();
+            const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+            if (r.left < head.left || r.right > head.right + 1 || r.width < 20 || !btn.contains(hit))
+              throw new Error("Editor " + width + "px " + btn.id + " covered by " + (hit?.id || hit?.className));
+          }
+        }
+        return samples;
+      } finally {
+        panel.style.width = previous;
+        project.textContent = label;
+      }
+    });
+    console.log("editor toolbar hit testing", widths);
     await page.locator("#ep-split").click();
     await page.waitForFunction(() => document.querySelectorAll(".ep-split-grid .cm-content").length === 2);
     await page.locator("#ep-lang").click();
