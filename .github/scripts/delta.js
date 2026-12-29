@@ -30,9 +30,7 @@ function prepareBase(dir, release, github) {
   const m = verifyManifest(JSON.parse(fs.readFileSync(get("latest.json"), "utf8")), GITHUB_PUBLIC_KEY);
   if (m.platform !== "win32" || m.arch !== "x64" || m.packageType !== "app-files" ||
     tag !== "v" + m.version || m.url !== "app-" + m.version + ".zip") throw new Error("Invalid GitHub base release");
-  // 仅首次迁移使用已验证的 v1.5.27。保留一个完整桥接包供旧更新器升级。
-  const bridge = m.version === "1.5.27" && m.sha256 === "0782142218059b3b3c9c32c676374048e50208c2c14fa76eadd511b89529c48f";
-  if (!bridge && key !== m.runtimeKey) return full;
+  if (key !== m.runtimeKey) return full;
   const asset = release.assets.find(a => a.name === m.url);
   if (!Number.isSafeInteger(asset?.id)) throw new Error("Missing base asset");
   const zip = get(m.url);
@@ -40,7 +38,7 @@ function prepareBase(dir, release, github) {
   const dest = path.join(dir, "base");
   fs.mkdirSync(dest);
   execFileSync(path.join(process.env.SystemRoot, "System32", "tar.exe"), ["-xf", zip.replaceAll("\\", "/"), "-C", dest.replaceAll("\\", "/")]);
-  return { key, bridge, refresh: false, base: { version: m.version, assetId: asset.id, sha256: m.sha256, size: m.size } };
+  return { key, refresh: false, base: { version: m.version, assetId: asset.id, sha256: m.sha256, size: m.size } };
 }
 
 function buildPatch(source, base, target) {

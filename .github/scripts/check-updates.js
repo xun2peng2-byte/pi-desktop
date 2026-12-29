@@ -8,7 +8,8 @@ const path = require("node:path");
 const { assembleDelta, INDEX } = require("../../src/main/update-delta");
 const { buildPatch } = require("./delta");
 const { generateKeyPairSync } = require("node:crypto");
-const { nextVersion } = require("./windows-release");
+const { nextVersion, runtimeRelease, releaseNotes } = require("./windows-release");
+const { buildInstaller } = require("../../tools/installer/build");
 const { githubCandidate, GITHUB_LATEST, GITHUB_PUBLIC_KEY } = require("../../src/main/github-updates");
 const { signManifest, verifyManifest, UPDATE_PUBLIC_KEY } = require("../../src/main/update-signature");
 const { applyUpdate } = require("../../src/main/updater");
@@ -20,13 +21,14 @@ const manifest = signManifest({
   size: 420, url: "app-1.5.27.zip", sha256: "12".repeat(32),
 }, privateKey);
 
-function fixture({ data = manifest, tag = "v1.5.27", size = 420, location, code = 200 } = {}) {
+function fixture({ data = manifest, tag = "v1.5.27", size = 420, location, code = 200, extraAssets = [] } = {}) {
   const headers = [];
   const release = {
     tag_name: tag,
     assets: [
       { id: 12, name: "latest.json", size: 700, state: "uploaded" },
       { id: 34, name: "app-1.5.27.zip", size, state: "uploaded", url: "https://invalid.example/" },
+      ...extraAssets,
     ],
   };
   const options = {
@@ -50,6 +52,47 @@ test("version is above existing releases even when package.json stays unchanged"
   assert.equal(nextVersion("1.5.27", ["v1.5.32", "v1.5.29", "android-v2.1.0"]), "1.5.33");
   assert.equal(nextVersion("1.6.0", ["v1.5.32"]), "1.6.0");
   assert.equal(nextVersion("1.5.27", ["v1.6.15", "v1.7.1"]), "1.7.2");
+});
+
+test("installer releases with cumulative patches do not replace the runtime baseline", () => {
+  const release = (version, patch = false) => ({
+    tag_name: "v" + version,
+    assets: [{ name: "app-" + version + ".zip" }, { name: "pi-desktop-setup-win-x64.exe" },
+      ...(patch ? [{ name: "patch-" + version + ".zip" }] : [])],
+  });
+  const baseline = release("1.5.31");
+  assert.equal(runtimeRelease([release("1.5.35", true), release("1.5.9"), baseline,
+    { ...release("1.5.36"), draft: true }, { ...release("2.0.0"), prerelease: true }]), baseline);
+  assert.equal(runtimeRelease([release("1.5.35", true)]), undefined);
+});
+
+test("release notes point to the installer for that tag and the updater selects the signed patch", async () => {
+  const installer = { url: "pi-desktop-setup-win-x64.exe", size: 999, sha256: "ab".repeat(32) };
+  const delta = { url: "patch-1.5.27.zip", size: 100, sha256: "cd".repeat(32),
+    base: { assetId: 9, size: 400, sha256: "ef".repeat(32) } };
+  const data = signManifest({ ...manifest, installer, delta, notes: "更新内容" }, privateKey);
+  const notes = releaseNotes(data);
+  assert.ok(notes.includes("https://github.com/xun2peng2-byte/pi-desktop/releases/download/v1.5.27/" + installer.url));
+  assert.ok(notes.includes(data.notes));
+  assert.equal(verifyManifest(data, publicKey).url, manifest.url);
+  assert.throws(() => verifyManifest({ ...data, installer: { ...installer, size: 1 } }, publicKey));
+  const status = await githubCandidate(fixture({ data, extraAssets: [
+    { id: 45, name: installer.url, size: installer.size, state: "uploaded" },
+    { id: 56, name: delta.url, size: delta.size, state: "uploaded" },
+  ] }).options);
+  assert.equal(status.manifest.packageType, "app-delta");
+  assert.equal(status.packageUrl, GITHUB_LATEST.replace(/latest$/, "assets/56"));
+  assert.equal(status.base.url, GITHUB_LATEST.replace(/latest$/, "assets/9"));
+});
+
+test("installer build rejects a mismatched version and a missing Electron executable before invoking Inno", t => {
+  const releaseDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-installer-test-"));
+  t.after(() => fs.rmSync(releaseDir, { recursive: true, force: true }));
+  const app = path.join(releaseDir, `pi-desktop-${process.platform}-${process.arch}`, "resources", "app");
+  fs.mkdirSync(app, { recursive: true });
+  fs.writeFileSync(path.join(app, "package.json"), JSON.stringify({ version: "1.5.35" }));
+  assert.throws(() => buildInstaller("1.5.34", "pi-desktop", { releaseDir }), /版本不匹配/);
+  assert.throws(() => buildInstaller("1.5.35", "pi-desktop", { releaseDir }), /pi-desktop\.exe/);
 });
 
 test("GitHub 200 and CDN 302 return only a stable asset API URL", async () => {

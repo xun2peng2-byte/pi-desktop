@@ -324,46 +324,7 @@ function buildInstaller(version) {
     if (!fs.existsSync(dmg)) fail(`DMG 安装程序不存在：${dmg}`);
     return dmg;
   }
-  const iss = path.join(ROOT, "tools", "installer", "pi-desktop.iss");
-  if (!fs.existsSync(iss)) {
-    fail("未找到 tools/installer/pi-desktop.iss，无法生成一键安装程序");
-  }
-  const isccCandidates = [
-    "iscc",
-    "C:/Program Files (x86)/Inno Setup 6/ISCC.exe",
-    "C:/Program Files/Inno Setup 6/ISCC.exe",
-    `${process.env.LOCALAPPDATA}/Programs/Inno Setup 6/ISCC.exe`,
-  ];
-  const iscc = isccCandidates.find((c) => {
-    if (c === "iscc") {
-      const r = spawnSync("where", ["iscc"], { stdio: "pipe", shell: true });
-      return r.status === 0;
-    }
-    return fs.existsSync(c);
-  });
-  if (!iscc) {
-    fail("未检测到 Inno Setup（iscc）；请先执行 winget install JRSoftware.InnoSetup");
-  }
-
-  // vendor/pi 的 node_modules 存在超长路径（全路径接近 260 字符上限），
-  // ISCC 处理会报“系统找不到指定的路径”。先 robocopy 到短路径暂存目录再编译。
-  const staging = "C:\\pi-installer-staging";
-  const srcDir = path.join(ROOT, "release", `${PKG.name}-${process.platform}-${process.arch}`);
-  log(`同步到短路径暂存目录 ${staging}（规避超长路径）…`);
-  const rob = spawnSync("robocopy", [srcDir, staging, "/MIR", "/NFL", "/NDL", "/NJH", "/NJS", "/NP"], { stdio: "inherit" });
-  if (rob.status === null || rob.status > 7) fail(`robocopy 同步失败（退出码 ${rob.status}）`);
-
-  log("编译一键引导安装程序（Inno Setup）…");
-  fs.mkdirSync(path.join(ROOT, "release", "installer"), { recursive: true });
-  const r = spawnSync(
-    iscc,
-    [`-DAppVersion=${version}`, `-DSourceDir=${staging}`, iss],
-    { cwd: ROOT, stdio: "inherit", shell: false }
-  );
-  fs.rmSync(staging, { recursive: true, force: true });
-  if (r.status !== 0) fail("Inno Setup 编译失败");
-  const exe = path.join(ROOT, "release", "installer", `pi-desktop-setup-${version}.exe`);
-  return fs.existsSync(exe) ? exe : null;
+  return require("./installer/build").buildInstaller(version, PKG.name);
 }
 
 // ---------------- 主流程 ----------------

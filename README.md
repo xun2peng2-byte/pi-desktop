@@ -4,6 +4,10 @@
 
 ![stack](https://img.shields.io/badge/electron-43-blue) ![pi](https://img.shields.io/badge/pi-RPC-green)
 
+**[下载 Windows x64 安装包（.exe）](https://github.com/xun2peng2-byte/pi-desktop/releases/latest/download/pi-desktop-setup-win-x64.exe)** · [查看所有版本](https://github.com/xun2peng2-byte/pi-desktop/releases)
+
+双击 `pi-desktop-setup-win-x64.exe`，点「安装」即可，无需单独安装 Node.js 或 Pi。首屏可以更改安装位置，也可选择自定义桌面快捷方式和开机启动。发布页里的 `Source code (zip)` 是源码，`app-*.zip` 和 `patch-*.zip` 供客户端自动更新使用。
+
 ## 功能
 
 ### 从 Ctrl+K 开始
@@ -376,13 +380,13 @@ node tools/pack.js --update --update-url=https://你的服务器/update/<平台-
 
 ## GitHub 自动发布 Windows 更新
 
-推送到 `xun2peng2-byte/pi-desktop` 的 `main` 分支后，`.github/workflows/windows-update.yml` 在 Windows x64 上构建并检查 Pi RPC。也可以从 Actions 手动运行。连续推送时只发布仍在分支顶端的提交。
+推送到 `xun2peng2-byte/pi-desktop` 的 `main` 分支后，`.github/workflows/windows-update.yml` 在 Windows x64 上构建应用，检查 Pi RPC，用 Inno Setup 编译安装程序，并在构建机上实际安装、启动和新建会话。也可以从 Actions 手动运行。连续推送时只发布仍在分支顶端的提交。
 
 工作流以 `package.json` 版本为下限，若已有同版或更高的 GitHub Release，则递增补丁号。版本只写入本次构建目录。GitHub 更新使用独立的 Ed25519 密钥，私钥由 Actions Secret `PI_GITHUB_UPDATE_SIGNING_KEY_PEM` 提供，公钥固定在 `src/main/github-updates.js`，不与静态站点混用。
 
-普通推送只发布签名清单 `latest.json` 和累计增量包 `patch-<版本>.zip`。构建机从最近一次完整发布复用已验签的运行时，不重新下载并构建 Electron、Pi、Node、SSH 和 Git Bash。增量包包含新增及修改的文件，以及未变文件的 SHA-256 清单。客户端在临时目录中重建新版本，不再保留已删除的旧文件。只有本机文件缺失或校验不匹配时，才需要读取缓存或下载对应的完整基准包。允许跨版本更新。
+每次正式发布都会更新 GitHub 的 Latest 标记并附带安装程序、签名清单 `latest.json` 和完整更新包 `app-<版本>.zip`。安装程序包含 Electron 外壳，文件名固定，README 的下载链接会自动指向最新版本。安装程序的大小和 SHA-256 也写入签名清单。
 
-运行时构建输入变化、首次发布或手动选中 Actions 的 `refresh_runtime` 时会构建完整基准包。请保留基准发布及附件。为兼容 v1.5.27，过渡版同时提供完整包和增量包。GitHub 的 Latest 标记指向最新完整包，支持增量更新的客户端从最近的正式发布中选择最高版本。
+首次发布、运行时构建输入变化或手动选中 Actions 的 `refresh_runtime` 时会重建运行时基准。普通推送复用最近一次基准中已验签的 Pi、Node、SSH 和 Git Bash，另发累计增量包 `patch-<版本>.zip`。新版客户端优先下载增量包，在临时目录中校验并复用未变的文件。只有本机文件缺失或校验不匹配时，才需要读取缓存或下载对应的基准包。请保留基准发布及附件。旧版客户端仍可通过 Latest 获取完整更新包。
 
 私有仓库需要本机 Git 已保存有仓库读取权限的 GitHub 登录，也可通过 `PI_DESKTOP_GITHUB_TOKEN` 指定仅授予此仓库 Contents 读取权限的令牌。不要把令牌写入安装包或 `update.json`。客户端启动约 8 秒后检查，此后每 10 分钟检查一次，也可以从“关于”手动检查。用户确认“更新并重启”后才下载安装。
 

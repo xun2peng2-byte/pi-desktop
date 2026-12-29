@@ -42,16 +42,27 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: node --test .github/scripts/check-updates.js
+      - name: Prepare Electron for the Windows installer
+        run: pnpm exec install-electron
       - name: Prepare and verify Pi runtime
         if: steps.plan.outputs.refresh == 'true'
         run: node -e "require('./tools/pi-runtime').ensureHealthyVendored().catch(e => { console.error(e.message); process.exitCode = 1 })"
-      - name: Build Windows x64 and check packaged Pi RPC
+      - name: Rebuild Windows x64 runtime baseline
         if: steps.plan.outputs.refresh == 'true'
+        run: node tools/pack.js
+      - name: Package Windows app and automatic updates
+        run: node .github/scripts/windows-release.js archive
+      - name: Build Windows x64 installer
+        run: node .github/scripts/windows-release.js installer
+      - name: Install and start PI Desktop on a clean runner
         run: |
-          pnpm exec install-electron
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node tools/pack.js
-      - run: node .github/scripts/windows-release.js archive
+          $setup = Join-Path $env:PI_DESKTOP_RELEASE_DIR 'github\pi-desktop-setup-win-x64.exe'
+          $destination = Join-Path $env:RUNNER_TEMP 'PI Desktop'
+          $process = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT', '/CURRENTUSER', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', "/DIR=`"$destination`"" -WindowStyle Hidden -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw "Setup failed ($($process.ExitCode))" }
+          $installed = Get-Content -Raw -LiteralPath "$destination\resources\app\package.json" | ConvertFrom-Json
+          if ($installed.version -ne (Get-Content -Raw package.json | ConvertFrom-Json).version) { throw 'Installed version mismatch' }
+          node tools/perf-smoke.js "--app=$destination\pi-desktop.exe"
       - name: Sign and verify manifest
         run: node .github/scripts/windows-release.js sign
         env:

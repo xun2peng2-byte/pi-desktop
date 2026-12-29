@@ -8,6 +8,7 @@ const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
 
 const { prepareRelease } = require("../deploy/pi-desktop-site/prepare-release");
+const { buildInstaller } = require("./installer/build");
 const { launchSftpWithMarker } = require("../src/main/ssh-core");
 const sshRuntime = require("./ssh-runtime");
 const { buildRemoteCommand, uploadArchive } = require("./site-upload");
@@ -212,48 +213,6 @@ function testFiles() {
     .filter((name) => name.endsWith(".test.js"))
     .sort()
     .map((name) => path.join("test", name));
-}
-
-function findIscc() {
-  const candidates = [
-    "C:/Program Files (x86)/Inno Setup 6/ISCC.exe",
-    "C:/Program Files/Inno Setup 6/ISCC.exe",
-    path.join(process.env.LOCALAPPDATA || "", "Programs", "Inno Setup 6", "ISCC.exe"),
-  ];
-  // 用户级安装的目录名由安装者决定（本机是 "Programs/Inno"），按前缀补全候选
-  const programsDir = path.join(process.env.LOCALAPPDATA || "", "Programs");
-  if (fs.existsSync(programsDir)) {
-    for (const name of fs.readdirSync(programsDir)) {
-      if (/^inno/i.test(name)) candidates.push(path.join(programsDir, name, "ISCC.exe"));
-    }
-  }
-  const file = candidates.find((candidate) => candidate && fs.existsSync(candidate));
-  if (file) return file;
-  const lookup = spawnSync("where", ["iscc"], { encoding: "utf8", windowsHide: true, shell: true });
-  if (lookup.status === 0) return lookup.stdout.split(/\r?\n/).find(Boolean);
-  throw new Error("Inno Setup 6 was not found; install it with: winget install JRSoftware.InnoSetup");
-}
-
-function buildInstaller(version, packageName) {
-  const source = path.join(ROOT, "release", `${packageName}-${process.platform}-${process.arch}`);
-  const staging = "C:\\pi-installer-staging";
-  const installerScript = path.join(ROOT, "tools", "installer", "pi-desktop.iss");
-  const iscc = findIscc();
-  fs.rmSync(staging, { recursive: true, force: true });
-  try {
-    const copied = spawnSync("robocopy", [source, staging, "/MIR", "/NFL", "/NDL", "/NJH", "/NJS", "/NP"], {
-      stdio: "inherit",
-      windowsHide: true,
-    });
-    if (copied.error) throw copied.error;
-    if (copied.status === null || copied.status > 7) throw new Error(`robocopy failed with exit code ${copied.status}`);
-    run(iscc, ["/Qp", `/DAppVersion=${version}`, `/DSourceDir=${staging}`, installerScript], "Building the Inno Setup installer");
-  } finally {
-    fs.rmSync(staging, { recursive: true, force: true });
-  }
-  const installer = path.join(ROOT, "release", "installer", `pi-desktop-setup-${version}.exe`);
-  if (!fs.existsSync(installer)) throw new Error(`Installer was not created: ${installer}`);
-  return installer;
 }
 
 function linkTree(source, destination) {

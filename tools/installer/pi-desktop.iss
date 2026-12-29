@@ -8,7 +8,7 @@
 ; 输入：release/pi-desktop-win32-x64/  绿色版目录（tools/pack.js 产物）
 ; 输出：release/installer/pi-desktop-setup-<version>.exe
 ;
-; 向导内容：欢迎 → 选择安装目录 → 附加任务（桌面图标/开机启动）→ 安装 → 完成
+; 首屏可直接安装，按需更改目录或自定义快捷方式和开机启动。
 ; ============================================================================
 
 #ifndef AppVersion
@@ -31,11 +31,12 @@ AppId={{8F4E9A2C-6D3B-4A1E-9C5D-1A2B3C4D5E6F}
 AppName={#AppDisplayName}
 AppVersion={#AppVersion}
 AppPublisher={#AppPublisher}
+ArchitecturesAllowed=x64compatible
 ; 默认安装到用户目录，无需管理员权限
 DefaultDirName={autopf}\PI Desktop
 DefaultGroupName={#AppDisplayName}
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
+PrivilegesRequiredOverridesAllowed=commandline
 ; 输出
 OutputDir=..\..\release\installer
 OutputBaseFilename=pi-desktop-setup-{#AppVersion}
@@ -57,8 +58,14 @@ VersionInfoProductName={#AppDisplayName}
 VersionInfoProductVersion={#AppVersion}.0
 ; 覆盖安装时直接升级（保留用户数据，数据在 userData 目录不在安装目录）
 UsePreviousAppDir=yes
+; 仅在确认安装后检测目标目录中被占用的文件，保留其他目录正在运行的实例。
+CloseApplications=yes
+RestartApplications=no
 DirExistsWarning=no
+DisableWelcomePage=yes
+DisableDirPage=no
 DisableProgramGroupPage=yes
+DisableReadyPage=yes
 AllowNoIcons=yes
 ; 中文界面
 ShowLanguageDialog=no
@@ -82,17 +89,18 @@ ButtonYes=是(&Y)
 ButtonNo=否(&N)
 ButtonOK=确定
 ButtonBrowse=浏览(&B)...
+ButtonWizardBrowse=浏览(&B)...
 WelcomeLabel1=欢迎使用 [name] 安装向导
 WelcomeLabel2=这将在你的计算机上安装 [name/ver]。%n%n建议你在继续之前关闭所有其他应用程序。
 ClickNext=单击“下一步”继续，或单击“取消”退出安装程序。
-SelectDirTitle=选择安装位置
-SelectDirDesc=[name] 将安装到哪个文件夹？
-SelectDirLabel3=安装程序将把 [name] 安装到以下文件夹。
-SelectDirBrowseLabel=单击“下一步”继续。如果你想选择其他文件夹，请单击“浏览”。
+WizardSelectDir=安装 [name]
+SelectDirDesc=选择安装位置
+SelectDirLabel3=单击“安装”即可开始安装 [name]。
+SelectDirBrowseLabel=如需更改安装位置，请单击“浏览”。
 DiskSpaceMBLabel=至少需要 [mb] MB 的可用磁盘空间。
-SelectTasksTitle=选择附加任务
-SelectTasksDesc=要执行哪些附加任务？
-SelectTasksLabel2=选择安装 [name] 时要执行的附加任务，然后单击“下一步”。
+WizardSelectTasks=自定义安装
+SelectTasksDesc=快捷方式和开机启动
+SelectTasksLabel2=选择需要的选项，然后单击“安装”。
 ReadyLabel1=安装程序已准备好在你的计算机上安装 [name]。
 ReadyLabel2a=单击“安装”继续安装，单击“上一步”查看或更改设置。
 ReadyLabel2b=单击“安装”继续安装。
@@ -131,16 +139,39 @@ Name: "{userstartup}\{#AppDisplayName}"; Filename: "{app}\{#AppExeName}"; Tasks:
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "立即启动 {#AppDisplayName}"; Flags: nowait postinstall skipifsilent
 
-[UninstallRun]
-; 卸载前确保进程退出（静默执行，不阻塞卸载）
-Filename: "taskkill"; Parameters: "/F /IM {#AppExeName}"; Flags: runhidden; RunOnceId: "killapp"
-
 [Code]
-// 安装前关闭正在运行的 pi-desktop，避免文件占用导致安装失败
-function InitializeSetup(): Boolean;
 var
-  ResultCode: Integer;
+  CustomizeTasks: TNewCheckBox;
+
+procedure UpdateInstallButton(Sender: TObject);
 begin
-  Exec('taskkill', '/F /IM {#AppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Result := True;
+  if CustomizeTasks.Checked then
+    WizardForm.NextButton.Caption := SetupMessage(msgButtonNext)
+  else
+    WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
+end;
+
+procedure InitializeWizard;
+begin
+  CustomizeTasks := TNewCheckBox.Create(WizardForm);
+  CustomizeTasks.Parent := WizardForm.SelectDirPage;
+  CustomizeTasks.Left := WizardForm.DirEdit.Left;
+  CustomizeTasks.Top := WizardForm.DirEdit.Top + WizardForm.DirEdit.Height + ScaleY(16);
+  CustomizeTasks.Width := WizardForm.DirEdit.Width;
+  CustomizeTasks.Caption := '自定义桌面快捷方式和开机启动';
+  CustomizeTasks.OnClick := @UpdateInstallButton;
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := (PageID = wpSelectTasks) and not CustomizeTasks.Checked;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  case CurPageID of
+    wpSelectDir: UpdateInstallButton(nil);
+    wpSelectTasks: WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
+    wpFinished: WizardForm.NextButton.Caption := SetupMessage(msgButtonFinish);
+  end;
 end;
