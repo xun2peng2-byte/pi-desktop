@@ -1,3 +1,4 @@
+// PI Desktop 主进程入口，在窗口和后端启动前选定当前账号空间。
 "use strict";
 
 const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, nativeImage, safeStorage, session, Notification, Menu, screen, protocol, net, nativeTheme } = require("electron");
@@ -101,9 +102,12 @@ installIpcSenderGuard(ipcMain, { rendererFile, getWindow: () => win, getWindows:
 // Small persisted config (projects, pinned sessions, last cwd)
 // ---------------------------------------------------------------------------
 
-const defaultEmptyProjectCwd = path.join(app.getPath("userData"), "empty-project");
+const profile = require("./sync/profile").selectProfile(app.getPath("userData"));
+// Chromium 的标签、草稿和外观镜像同样按账号分区。系统密钥和应用运行时仍归本机所有。
+if (profile.browser) app.setPath("sessionData", profile.browser);
+const defaultEmptyProjectCwd = path.join(profile.directory, "empty-project");
 const configStore = new AppConfigStore(
-  path.join(app.getPath("userData"), "pi-desktop-config.json"),
+  profile.configFile,
   defaultEmptyProjectCwd,
   { excludedProjects: [defaultEmptyProjectCwd] }
 );
@@ -119,7 +123,7 @@ configStore.fallbackCwd = emptyProjectCwd;
 for (const directory of [emptyProjectCwd, ...(configStore.load().emptyProjectDirectories || [])]) configStore.excludedProjects.add(directory);
 const appearanceStore = new AppearanceStore({
   configStore,
-  assetDir: path.join(app.getPath("userData"), "appearance"),
+  assetDir: path.join(profile.directory, "appearance"),
 });
 const systemProxy = createSystemProxyController({
   getSession: () => session.defaultSession,
@@ -426,14 +430,14 @@ function initDeferredServices() {
 
   let channelManager = null;
   const workspaceCheckpoints = new WorkspaceCheckpoints({
-    dataDir: path.join(app.getPath("userData"), "workspace-checkpoints"),
+    dataDir: path.join(profile.directory, "workspace-checkpoints"),
     fs,
     path,
     git,
     logger: smokeLog,
   });
   // 工作树目录不进项目列表：它的会话挂在原项目下面显示
-  const worktreeStore = new WorktreeStore({ file: path.join(app.getPath("userData"), "worktrees.json") });
+  const worktreeStore = new WorktreeStore({ file: path.join(profile.directory, "worktrees.json") });
   const excludeWorktreeProjects = () => {
     for (const record of worktreeStore.list()) configStore.excludedProjects.add(record.cwd);
   };
@@ -442,8 +446,9 @@ function initDeferredServices() {
   require("./agent-environment").configureAgentEnvironment(agentRuntime);
   require("./sessions").configureSessionPathMapper((value) => agentRuntime.toHostPath(value));
   const sessionStorageResult = applyPendingSessionMigration(configStore);
-  configureSessionMetadataCache(path.join(app.getPath("userData"), "session-metadata-v1.json"));
-  configureSessionStorageRoot(configStore.getSessionStorageDir());
+  configureSessionMetadataCache(path.join(profile.directory, "session-metadata-v1.json"));
+  const defaultSessionsRoot = getSessionsRoot();
+  configureSessionStorageRoot(configStore.getSessionStorageDir() || profile.sessions);
   const loadConfig = () => configStore.read();
   // 上次打开的项目目录若已不存在（换机迁移、目录被删、外接盘未挂载），启动时回退到
   // 空项目：拿失效目录去启动 pi 只会得到误导性的 "spawn node.exe ENOENT"。
@@ -477,7 +482,7 @@ function initDeferredServices() {
   const restartRecoveryStore = createRestartRecoveryStore({
     fs,
     path,
-    file: path.join(app.getPath("userData"), "pi-desktop-restart-recovery.json"),
+    file: path.join(profile.directory, "pi-desktop-restart-recovery.json"),
     sessionsRoot: getSessionsRoot(),
     mapSessionFile: (file) => remapSessionPath(file, configStore.read().sessionStorageMigration),
   });
@@ -539,10 +544,10 @@ function initDeferredServices() {
     loadModelRuntime: () => piServices.runtime(),
   });
   const artifactStore = new ArtifactStore({ root: path.join(getAgentDir(), "artifacts") });
-  const planModeStore = new PlanModeStore({ file: path.join(app.getPath("userData"), "plan-mode-sessions.json") });
+  const planModeStore = new PlanModeStore({ file: path.join(profile.directory, "plan-mode-sessions.json") });
   const broadcastPlanMode = (payload) => sendToRenderer("planMode:changed", payload);
   registerPlanModeIpc({ ipcMain, store: planModeStore, onChange: broadcastPlanMode });
-  const genuiStateStore = new GenuiStateStore({ root: path.join(app.getPath("userData"), "genui-state") });
+  const genuiStateStore = new GenuiStateStore({ root: path.join(profile.directory, "genui-state") });
   // 同轮自动修正的「试跑」只在主窗口渲染层的 pi-genui 沙箱里执行模型代码
   const genuiSandbox = createSandboxRequester({ getWindow: () => win });
   const genuiValidateCompile = createCompileCache(16);
@@ -568,7 +573,7 @@ function initDeferredServices() {
   const artifactThumbnails = new ArtifactThumbnails({ BrowserWindow, store: artifactStore });
   const memoryService = new MemoryService({
     listSessions,
-    file: path.join(app.getPath("userData"), "memory.json"),
+    file: path.join(profile.directory, "memory.json"),
     excludedCwds: [...configStore.excludedProjects],
     mapAgentPath: (value) => agentRuntime.toHostPath(value),
     onChange: () => sendToRenderer("memory:changed", {}),
@@ -693,7 +698,7 @@ function initDeferredServices() {
     },
     smokeLog,
     dev: DEV,
-    historyCacheDir: path.join(app.getPath("userData"), "session-history-index"),
+    historyCacheDir: path.join(profile.directory, "session-history-index"),
     workspaceCheckpoints,
   });
   const {
@@ -887,13 +892,18 @@ function initDeferredServices() {
   });
   const feedbackService = new FeedbackService({
     configStore,
-    historyFile: path.join(app.getPath("userData"), "feedback-history.json"),
+    historyFile: path.join(profile.directory, "feedback-history.json"),
     app,
     resolvePiCli,
     dialog,
   });
   registerFeedbackIpc({ ipcMain, service: feedbackService, BrowserWindow, getWindow: () => win });
   const { checkForUpdatesAndNotify } = platformIpc;
+  require("./sync/ipc").registerSyncIpc({
+    app, profile, configStore, credentialCodec, channelManager, ipcMain, sendToRenderer,
+    sessions: require("./sessions"), emptyCwd: agentRuntime.toAgentPath(emptyProjectCwd),
+    defaultRoot: defaultSessionsRoot, running: () => runningSessions(true).length > 0,
+  });
 
   const { startAgentBridges } = require("./bridge-startup").createBridgeStartup({
     automation, sshManager, dbManager, visionBridge, browserManager, imageGenerationBridge, artifactBridge, memoryService, startup, externalMcp, configStore, antigravityAcp, channelManager, sendToRenderer, smokeLog,

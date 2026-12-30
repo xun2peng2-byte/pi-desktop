@@ -1,0 +1,32 @@
+# Run the independent PI account and transcript store behind the site's HTTPS proxy.
+[Unit]
+Description=PI Desktop account and session sync
+After=network.target
+
+[Service]
+Type=simple
+User=pi-desktop-sync
+Group=pi-desktop-sync
+WorkingDirectory=/opt/pi-desktop-sync
+StateDirectory=pi-desktop-sync
+StateDirectoryMode=0700
+Environment=PI_SYNC_DATA=/var/lib/pi-desktop-sync
+Environment=PI_SYNC_PORT=3456
+Environment=PI_SYNC_ITEM_MIB=64
+ExecStart=/usr/bin/python3 -B /opt/pi-desktop-sync/app.py serve
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

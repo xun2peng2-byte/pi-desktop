@@ -1,3 +1,4 @@
+// 可信窗口的 Electron API 桥，仅暴露明确登记的操作与订阅。
 "use strict";
 
 const { contextBridge, ipcRenderer, webUtils } = require("electron");
@@ -31,6 +32,14 @@ contextBridge.exposeInMainWorld("piDesktop", {
   getSeepAgent: () => ipcRenderer.invoke("seepAgent:get"),
   setSeepAgent: (patch) => ipcRenderer.invoke("seepAgent:set", patch || {}),
   // DEV_WORKBENCH_END
+  syncStatus: () => ipcRenderer.invoke("sync:status"),
+  syncAction: (request) => ipcRenderer.invoke("sync:action", request),
+  /** 订阅不含设备凭据的同步状态，返回取消订阅函数。 */
+  onSyncStatus: (callback) => {
+    const listener = (_event, status) => callback(status);
+    ipcRenderer.on("sync:status", listener);
+    return () => ipcRenderer.removeListener("sync:status", listener);
+  },
   getGeneralSettings: () => ipcRenderer.invoke("generalSettings:get"),
   saveGeneralSettings: (settings) => ipcRenderer.invoke("generalSettings:save", settings),
   pickEmptyProjectDirectory: () => ipcRenderer.invoke("generalSettings:pickDirectory"),

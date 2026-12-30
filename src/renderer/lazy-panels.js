@@ -871,7 +871,10 @@ LazyPanels.bindLazyAction(els.btnRemoteControl, () => LazyPanels.loadSequential(
 
 // 常规设置（含记忆页）与命令面板：首次打开时才加载。两者都在加载时绑好自己的按钮/快捷键，
 // 所以按钮拦下首次点击后重放，快捷键在模块就绪前由这里代为打开。
-const GENERAL_SETTINGS_PATHS = ["styles-general-settings.css", "memory-settings.js", "external-mcp-settings.js", "general-settings.js"];
+const GENERAL_SETTINGS_PATHS = [
+  "styles-general-settings.css", "memory-settings.js", "external-mcp-settings.js",
+  "styles-sync-settings.css", "sync-settings-view.js", "sync-settings.js", "general-settings.js",
+];
 function appendToChatDraft(text) {
   WorkspaceTabs.activateCurrentSession();
   const input = els.input;
@@ -894,9 +897,10 @@ async function openGitHistory({ root = state.cwd, file, refresh } = {}) {
 const COMMAND_PALETTE_PATHS = ["command-palette.js"];
 const FEEDBACK_PANEL_PATHS = ["styles-feedback.css", "feedback-dialog.js"];
 
-function openGeneralSettings() {
+/** 从命令面板直达指定设置页，未指定时恢复上次页签。 */
+function openGeneralSettings(page) {
   return LazyPanels.loadSequential(GENERAL_SETTINGS_PATHS)
-    .then(() => GeneralSettings.open())
+    .then(() => GeneralSettings.open(page))
     .catch((error) => toast(`常规设置加载失败：${(error && error.message) || error}`, "error"));
 }
 

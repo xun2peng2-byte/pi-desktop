@@ -1,3 +1,4 @@
+// 协调会话频道池、内核启动和空闲频道回收。
 "use strict";
 
 const { createChannelSettings } = require("./channel-settings");
@@ -353,6 +354,14 @@ function createChannelManager(deps) {
     channel.client.stop();
     smokeLog(`${reason} channel ${channel.sessionFile || channel.id}`);
     return true;
+  }
+
+  /** 同步落盘前释放指定文件的空闲频道，正在响应或等待确认的会话留待下次。 */
+  function releaseForSync(file) {
+    const channel = pool.get(file);
+    if (!channel) return true;
+    if (channel.pendingUi?.size || channel.remoteOnly) return false;
+    return disposeChannel(channel, "同步远端会话");
   }
 
   function releaseCwd(cwd) {
@@ -917,6 +926,7 @@ function createChannelManager(deps) {
     pushPoolStatus: runtime.pushPoolStatus,
     poolStatus: runtime.poolStatus,
     releaseCwd,
+    releaseForSync,
     runningSessions: runtime.runningSessions,
     resumeInterruptedSessions: runtime.resumeInterruptedSessions,
     reapPool,

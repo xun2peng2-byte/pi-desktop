@@ -43,6 +43,14 @@ function invalidateSessionListCache() {
   searchSessionListCache = null;
 }
 
+/** 同步可能整体替换文件，不能沿用旧索引的增量偏移。 */
+function invalidateSyncedSession(file) {
+  metaCache.delete(file);
+  dropSearchText(file);
+  metaCacheDirty = true;
+  invalidateSessionListCache();
+}
+
 function configureSessionPathMapper(mapper) {
   sessionPathMapper = mapper;
   searchSessionListCache = null;
@@ -686,6 +694,7 @@ async function sessionToMarkdown(file, options = {}) {
 module.exports = {
   flushMetadataCache,
   invalidateSessionListCache,
+  invalidateSyncedSession,
   configureSessionPathMapper,
   configureSessionStorageRoot,
   sessionStorageEnvironment,

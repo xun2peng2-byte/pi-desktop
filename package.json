@@ -30,6 +30,7 @@
     "test:critical": "node tools/test-critical.js",
     "test:coverage": "node --experimental-test-coverage --test --test-concurrency=5 --test-coverage-include=\"src/**/*.js\" --test-coverage-include=\"src/renderer/workbench/*.mjs\" --test-coverage-lines=75 --test-coverage-branches=60 --test-coverage-functions=70 test/*.test.js .github/scripts/check-updates.js",
     "smoke": "node tools/perf-smoke.js --dev",
+    "smoke:sync": "node test/sync-smoke.js",
     "smoke:mobile": "node test/mobile-smoke.js",
     "smoke:workbench": "node test/workbench-smoke.js",
     "smoke:pi": "node test/native-tools-smoke.js && node test/diagram-app-smoke.js",

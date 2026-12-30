@@ -1,22 +1,26 @@
+// 枚举可用会话文件；同步需要区分目录不可读与会话已删除。
 "use strict";
 
 const fsp = require("fs/promises");
 const path = require("path");
 const MAX_DIRECTORY_DEPTH = 3;
 
-async function findSessionFiles(root) {
+/** 返回根目录中的 JSONL 文件。strict 模式遇到目录读取失败时中止整次扫描。 */
+async function findSessionFiles(root, { strict = false } = {}) {
   const files = [];
   async function walk(dir, depth) {
     if (depth > MAX_DIRECTORY_DEPTH) return;
     let entries;
     try {
       entries = await fsp.readdir(dir, { withFileTypes: true });
-    } catch {
+    } catch (error) {
+      if (strict) throw error;
       return;
     }
     const subdirs = [];
     for (const entry of entries) {
       const file = path.join(dir, entry.name);
+      if (strict && entry.isSymbolicLink()) throw new Error("同步目录包含符号链接 " + file);
       if (entry.isDirectory()) subdirs.push(walk(file, depth + 1));
       else if (entry.isFile() && entry.name.endsWith(".jsonl")) files.push(file);
     }

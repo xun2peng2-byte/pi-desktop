@@ -161,6 +161,7 @@ const CommandPalette = (() => {
       { group: "面板", label: "通知中心", keys: "notifications tongzhi", run: click("btn-notifications") },
       { group: "面板", label: "SSH 连接", keys: "ssh remote", run: click("btn-ssh") },
       { group: "设置", label: "常规设置", keys: "settings preferences shezhi", run: () => openGeneralSettings() },
+      { group: "设置", label: "多端同步", keys: "sync account devices tongbu 账号 密钥 设备", run: () => openGeneralSettings("sync") },
       {
         group: "设置",
         label: state.autoPin ? "关闭发送消息时自动置顶会话" : "开启发送消息时自动置顶会话",

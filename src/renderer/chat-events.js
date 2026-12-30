@@ -616,6 +616,14 @@ function handleCompactionEndEvent(event) {
   refreshStats();
 }
 
+/** 重读当前账号的列表和主题；已打开的会话由主进程保留，不替换正在输入的内容。 */
+async function refreshSyncedLibrary() {
+  await refreshSessions();
+  const result = await api.getAppearance();
+  if (!result.ok) throw new Error(result.error);
+  hydrateAppearance(result.appearance);
+}
+
 function handleEvent(raw) {
   if (!raw || typeof raw !== "object") return;
   const {
@@ -674,6 +682,11 @@ function handleEvent(raw) {
   // 重启恢复结果由主进程事件推送（app:init 不再等恢复完成）：
   // 响应与事件两条路径共用本函数，重复到达只提示一次。
   if (event.type === "__restart_recovery__") { applyRestartRecovery(event); return; }
+
+  if (event.type === "__sync_applied__") {
+    refreshSyncedLibrary().catch(error => showErrorToast("刷新同步内容失败", error.message));
+    return;
+  }
 
   // 置顶列表与自动置顶开关跨窗口同步（主窗口、小窗、手机远程发消息共享同一份状态）。
   if (event.type === "__pin_state__") {

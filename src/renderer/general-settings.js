@@ -111,6 +111,7 @@ const GeneralSettings = (() => {
   }
 
   function selectPage(page) {
+    if (selectedPage === "sync" && page !== "sync") SyncSettings.close();
     selectedPage = page;
     UiSelect.closeAll(overlay);
     for (const tab of pageTabs) {
@@ -123,6 +124,7 @@ const GeneralSettings = (() => {
       if (panel && panel.hidden !== !selected) panel.hidden = !selected;
     }
     if (page === "memory") MemorySettings.open(field("memory"));
+    if (page === "sync") SyncSettings.open(field("sync"));
     if (page === "terminal") ExternalMcpSettings.open(field("external-mcp"));
   }
 
@@ -242,6 +244,7 @@ const GeneralSettings = (() => {
         title: "未保存的设置", message: "部分设置未能保存，确定放弃这些修改？", okText: "放弃修改", danger: true,
       })) return;
     } finally { closing = false; }
+    SyncSettings.close();
     UiSelect.closeAll(overlay);
     overlay.classList.add("hidden");
     previousFocus?.focus();
@@ -351,9 +354,11 @@ const GeneralSettings = (() => {
     } catch (error) { showError(error); }
   }
 
-  async function open() {
+  /** 打开指定页签或恢复上次页签，按钮点击传来的事件不参与页签选择。 */
+  async function open(page) {
     ensureOverlay();
     if (busy) return;
+    const target = pageTabs.some(tab => tab.dataset.generalPage === page) ? page : selectedPage;
     returnObserver?.disconnect();
     returnObserver = null;
     previousFocus = document.activeElement;
@@ -364,7 +369,7 @@ const GeneralSettings = (() => {
       // 热打开直接复用已渲染的表单 DOM，消除加载闪烁；同时后台静默刷新最新配置。
       const expectedSig = renderSignature(info);
       if (expectedSig !== lastRenderSig && !pendingGroups().length) render();
-      selectPage(selectedPage);
+      selectPage(target);
       field("close").focus();
       api.getGeneralSettings().then((next) => {
         if (seq !== openSeq || !next || !next.ok) return;
@@ -379,7 +384,7 @@ const GeneralSettings = (() => {
       return;
     }
     field("workspace").innerHTML = '<p>正在读取设置和可用应用…</p>';
-    selectPage(selectedPage);
+    selectPage(target);
     try {
       const next = await api.getGeneralSettings();
       if (seq !== openSeq) return;
@@ -389,6 +394,7 @@ const GeneralSettings = (() => {
       field("close").focus();
     } catch (error) {
       if (seq !== openSeq) return;
+      SyncSettings.close();
       overlay.classList.add("hidden");
       showErrorToast("读取常规设置失败", String(error.message || error));
     }

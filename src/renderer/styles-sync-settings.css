@@ -1,0 +1,118 @@
+/* 多端同步复用常规设置的按钮和排版，窄窗口下凭据表单改为单列。 */
+@layer general-settings {
+  #sync-controls {
+    border: 0;
+    min-width: 0;
+    padding: 0;
+    margin: 0;
+    font-size: var(--fs-md);
+    overflow-wrap: anywhere;
+  }
+  #sync-controls p {
+    font-size: var(--fs-sm);
+    color: var(--text-dim);
+    line-height: 1.6;
+    margin: 4px 0 0;
+  }
+  #sync-controls h4 {
+    margin: 0;
+    font-weight: 600;
+    font-size: var(--fs-xl);
+  }
+  #sync-controls strong { font-weight: 500; font-size: var(--fs-lg); }
+  #sync-controls label { display: grid; gap: 6px; min-width: 0; }
+  #sync-controls input {
+    min-width: 0;
+    width: 100%;
+    height: 36px;
+    padding: 0 11px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--r-md);
+    color: var(--text);
+    background: var(--tint);
+    font: inherit;
+    margin: 0;
+  }
+  #sync-controls input:focus { outline: none; border-color: var(--accent-border); box-shadow: var(--ring); }
+  #sync-controls button:disabled { opacity: .55; cursor: default; }
+  #sync-controls .btn { flex: none; }
+  #sync-controls .sync-privacy {
+    margin-top: 18px;
+    padding-top: 13px;
+    border-top: 1px solid var(--border);
+    color: var(--text-faint);
+  }
+  #sync-error, #sync-notice { margin: 0 0 12px; }
+  #sync-auth { padding-top: 7px; }
+  .sync-modes {
+    display: flex;
+    padding: 3px;
+    margin: 20px 0 16px;
+    background: var(--tint);
+    border: 1px solid var(--border);
+    border-radius: var(--r-md);
+  }
+  .sync-modes button {
+    flex: 1;
+    height: 30px;
+    font: inherit;
+    color: var(--text-dim);
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    cursor: pointer;
+  }
+  .sync-modes button:hover { color: var(--text); background: var(--bg-hover); }
+  .sync-modes button[aria-pressed="true"] {
+    color: var(--text);
+    font-weight: 550;
+    background: var(--bg-elevated);
+    box-shadow: 0 1px 4px var(--border-strong);
+  }
+  .sync-modes button:focus-visible { outline: 2px solid var(--accent-border); }
+  .sync-fields, #sync-key-row { margin-top: 14px; }
+  .sync-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .sync-fields > label:last-child { grid-column: 1 / -1; }
+  #sync-controls input:disabled { opacity: .55; }
+  #sync-auth #sync-hint { margin: 12px 0 14px; }
+  .sync-line {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 0;
+  }
+  .sync-line > :first-child { flex: 1; min-width: 0; }
+  .sync-line:first-child { padding-top: 7px; }
+  #sync-space > .sync-line + .sync-line, #sync-space > .sync-line:last-child { border-top: 1px solid var(--border); }
+  #sync-device-list {
+    list-style: none;
+    padding: 0;
+    margin: 0 0 14px;
+    max-height: 190px;
+    overflow-y: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--r-md);
+  }
+  #sync-device-list:empty { display: none; }
+  #sync-device-list li {
+    display: flex;
+    align-items: center;
+    padding: 9px 12px;
+    gap: 12px;
+  }
+  #sync-device-list li + li { border-top: 1px solid var(--border); }
+  #sync-device-list li > span { flex: 1; }
+  #sync-device-list small { font-size: var(--fs-sm); color: var(--text-faint); }
+  #sync-device-list strong { font-size: var(--fs-sm); color: var(--accent); min-width: 52px; text-align: center; }
+  #sync-device-list button { min-height: 26px; padding: 3px 12px; font-size: var(--fs-sm); }
+  #sync-manage .sync-line { align-items: flex-end; }
+  #sync-manage button { min-height: 36px; }
+  #sync-issued { padding: 9px 12px 0; border-radius: var(--r-md); background: var(--accent-soft); margin-bottom: 14px; }
+  #sync-space > .sync-line:last-child { padding-bottom: 0; }
+  @media (max-width: 660px) {
+    .sync-fields { grid-template-columns: 1fr; }
+    .sync-line, #sync-device-list li { flex-wrap: wrap; gap: 8px; }
+    .sync-line > :first-child { flex-basis: 100%; }
+    #sync-device-list small { order: 1; width: 100%; }
+  }
+}
