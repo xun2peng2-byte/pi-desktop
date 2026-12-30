@@ -5,8 +5,8 @@ const path = require("node:path");
 
 let cache;
 
-async function desktopCommands() {
-  if (cache && Date.now() - cache.time < 30000) return cache.commands;
+async function desktopCommands(refresh = false) {
+  if (!refresh && cache && Date.now() - cache.time < 30000) return cache.commands;
   const { resources } = await require("./resource-scan").scanResources();
   const commands = [];
   for (const type of ["skills", "prompts"]) {

@@ -269,6 +269,7 @@ class CodexAdapter extends EventEmitter {
   async prompt(cmd) {
     if (this.busy) throw new Error("Codex 正在执行，请先停止或排队。");
     const user = promptInput(cmd);
+    if (cmd.composerInput) user.input.push(cmd.composerInput);
     const start = { cancelled: false };
     this.starting = start;
     try {
@@ -378,7 +379,7 @@ class CodexAdapter extends EventEmitter {
           autoCompactionEnabled: true, messageCount: s.messageCount, agentVersion: this.kernel.snapshot().version };
       case "get_available_models": return { models: this.kernel.snapshot().models };
       case "get_available_thinking_levels": return { levels: this.model.levels, currentLevel: s.thinkingLevel };
-      case "get_commands": return { commands: await this.desktop?.commands() || [] };
+      case "get_commands": return { commands: await this.desktop?.commands([], cmd.refresh === true) || [] };
       case "get_messages": return { messages: this.turn?.messages || [] };
       case "get_session_stats": return s.stats();
       case "get_queue": case "clear_queue": return { steering: [], followUp: [] };

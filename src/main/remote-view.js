@@ -112,6 +112,7 @@ function remoteBundle(bundle, describe) {
 function mobileEvent(event, cwd, session, command) {
   if (command) return { type: event.type, toolName: event.toolName, command, isError: event.isError };
   switch (event.type) {
+    case "plan_mode":
     case "fast_mode":
       return { type: event.type, enabled: event.enabled === true };
     case "message_start":

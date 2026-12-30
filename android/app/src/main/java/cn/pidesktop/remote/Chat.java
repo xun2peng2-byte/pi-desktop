@@ -44,6 +44,9 @@ final class Chat {
     private final Transcript transcript;
     private final LinearLayout header, composeLine, tools;
     private final TextView title, project, host, placeholder, progress, action, model, effort, older, transfer;
+    final Drafts.Draft draftState;
+    private ComposerMenu composerMenu;
+    private final TextView planChip, toolChip;
     private final List<Attachment> attachments;
     private final HorizontalScrollView tray;
     private final LinearLayout cards;
@@ -57,10 +60,11 @@ final class Chat {
     private Ui.Sheet activePrompt;
     private String promptId = "";
 
-    Chat(MainActivity activity, Conversation data, String draft) {
+    Chat(MainActivity activity, Conversation data, Drafts.Draft draft) {
         a = activity;
         u = a.ui;
         this.data = data;
+        draftState = draft;
         files = new RemoteFiles(a, data);
         layout = u.col();
         FrameLayout messages = u.add(layout, new FrameLayout(a), M, 0, 1);
@@ -88,7 +92,9 @@ final class Chat {
         computer.addView(connection, new FrameLayout.LayoutParams(u.dp(6), u.dp(6), Gravity.END | Gravity.BOTTOM));
         host = u.add(line, u.label("", 12, u.muted, false), 0, W, 1);
         u.pad(host, 3, 0, 0, 0);
-        info.setOnClickListener(v -> options());
+        host.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, u.glyph("down", u.muted, 14), null);
+        info.setContentDescription("选择或管理电脑");
+        info.setOnClickListener(v -> a.devices());
         u.gap(header, 8);
         LinearLayout actions = u.add(header, u.row(), W, 48);
         pill(actions);
@@ -128,7 +134,10 @@ final class Chat {
         u.pad(composer, 6, 5, 6, 5);
         composer.setBackground(u.shape(u.bg, 25, u.line));
         composer.setElevation(u.dp(2));
-        attachments = a.attachmentsFor(data.file);
+        attachments = draft.attachments;
+        LinearLayout flags = u.add(composer, u.row(), M, W);
+        planChip = flag(flags, "plan", "计划模式", this::togglePlan);
+        toolChip = flag(flags, "plugin", "", () -> setTool(null));
         tray = u.add(composer, new HorizontalScrollView(a), M, 62);
         tray.setHorizontalScrollBarEnabled(false);
         cards = u.row();
@@ -147,7 +156,7 @@ final class Chat {
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(65536)});
         input.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         u.pad(input, 12, 9);
-        input.setText(draft == null ? "" : draft);
+        input.setText(draft.text);
         input.setSelection(input.length());
         input.setOnKeyListener((view, key, event) -> {
             if (key != KeyEvent.KEYCODE_ENTER || !(event.isCtrlPressed() || event.isMetaPressed())
@@ -156,7 +165,7 @@ final class Chat {
             return true;
         });
         tools = u.add(composeLine, u.row(), M, 44);
-        attach = u.add(tools, u.action("add", "添加附件", this::attachmentMenu), 42, 42);
+        attach = u.add(tools, u.action("add", "添加附件、计划模式与插件", this::attachmentMenu), 48, 44);
         model = chip(tools, "切换模型", this::models, true);
         effort = chip(tools, "思考强度", this::levels, false);
         fast = u.add(tools, u.action("fast", "Fast 模式", () -> setFast(!data.fastMode)), 40, 40);
@@ -168,7 +177,7 @@ final class Chat {
         input.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            @Override public void afterTextChanged(Editable s) { controls(); }
+            @Override public void afterTextChanged(Editable s) { draftState.text = s.toString(); controls(); }
         });
         resize(a.getResources().getConfiguration());
         a.main.postDelayed(loadTimeout, 20000);
@@ -180,6 +189,7 @@ final class Chat {
     }
 
     void resize(Configuration config) {
+        if (composerMenu != null) composerMenu.close();
         boolean wide = config.screenWidthDp >= 600 && config.screenHeightDp < 520;
         int height = wide ? 54 : 68;
         project.setMaxWidth(u.dp(Math.max(42, Math.min(190, (config.screenWidthDp - 246) / 2))));
@@ -211,7 +221,20 @@ final class Chat {
         return v;
     }
 
+    private TextView flag(LinearLayout flags, String icon, String text, Runnable tap) {
+        TextView v = u.add(flags, u.label(text, 13, u.accent, true), W, 40);
+        v.setBackground(u.ripple(u.tint, 20, 0));
+        v.setCompoundDrawablesRelativeWithIntrinsicBounds(u.glyph(icon, u.accent, 16), null, u.glyph("close", u.accent, 14), null);
+        v.setCompoundDrawablePadding(u.dp(5));
+        u.pad(v, 10, 0);
+        u.margin(v, 3, 2, 3, 2);
+        v.setOnClickListener(view -> tap.run());
+        v.setVisibility(View.GONE);
+        return v;
+    }
+
     void dispose() {
+        if (composerMenu != null) composerMenu.close();
         if (upload != null) upload.cancel();
         a.main.removeCallbacks(repaint);
         a.main.removeCallbacks(loadTimeout);
@@ -229,7 +252,22 @@ final class Chat {
     }
 
     String draft() { return input.getText().toString(); }
-    boolean hasPendingInput() { return sending || processing || !attachments.isEmpty() || input.length() > 0; }
+    boolean busy() { return sending || processing || changing; }
+
+    boolean available() {
+        return a.online && data.ready && !data.running && data.approvals.isEmpty() && !busy();
+    }
+
+    void togglePlan() {
+        if (!available() || !data.planSupported) { u.toast("当前无法切换计划模式"); return; }
+        change(obj("type", "set_plan_mode", "enabled", !data.planMode));
+    }
+
+    void setTool(Drafts.Tool tool) {
+        if (busy()) return;
+        draftState.tool = tool;
+        controls();
+    }
 
     void commandDetails(JSONArray refs, Consumer<JSONObject> done) {
         while (refs.length() > 128) refs.remove(0);
@@ -270,6 +308,7 @@ final class Chat {
     private boolean canSend() {
         return a.online && data.ready && !changing && !sending && !processing
                 && (TextUtils.getTrimmedLength(input.getText()) > 0 || !attachments.isEmpty()) && data.approvals.isEmpty()
+                && (draftState.tool == null || data.composerTools && !data.running)
                 && (!data.running || attachments.isEmpty());
     }
 
@@ -277,7 +316,17 @@ final class Chat {
         boolean allow = a.online && data.ready && !changing;
         u.enable(send, canSend());
         boolean idle = allow && !sending && !processing && !data.running;
-        u.enable(attach, idle && attachments.size() < Attachment.MAX_COUNT);
+        u.enable(attach, !sending && !processing);
+        planChip.setVisibility(data.planMode ? View.VISIBLE : View.GONE);
+        u.enable(planChip, available() && data.planSupported);
+        Drafts.Tool tool = draftState.tool;
+        toolChip.setVisibility(tool == null ? View.GONE : View.VISIBLE);
+        if (tool != null) {
+            toolChip.setText(tool.name());
+            toolChip.setContentDescription("移除 " + tool.name());
+            toolChip.setMaxWidth(u.dp(Math.max(90, Math.min(340, a.getResources().getConfiguration().screenWidthDp - (data.planMode ? 185 : 55)))));
+            u.enable(toolChip, !busy());
+        }
         u.enable(model, idle && data.models.length() > 0);
         u.enable(effort, idle);
         u.enable(fast, idle);
@@ -289,6 +338,8 @@ final class Chat {
     }
 
     void render(boolean latest) {
+        if (composerMenu != null && (!a.online || !data.ready || data.running || !data.approvals.isEmpty()))
+            composerMenu.close();
         scheduled = false;
         statusChanged = false;
         a.main.removeCallbacks(repaint);
@@ -308,6 +359,7 @@ final class Chat {
         u.enable(older, data.ready && !fetching);
         older.setText(fetching ? "正在加载…" : "加载更早的消息");
         String tip = !a.online ? a.connection : !data.issue.isEmpty() ? data.issue
+                : draftState.tool != null && data.ready && !data.composerTools ? "请移除已选工具或更新电脑端"
                 : sending ? "正在发送…" : changing ? "正在切换…"
                 : data.running ? data.activity.isEmpty() ? "正在处理…" : data.activity : "";
         progress.setText(tip);
@@ -337,14 +389,14 @@ final class Chat {
     private void submit() {
         if (!canSend()) return;
         String text = draft().trim();
-        if (attachments.isEmpty() && (isCodex() || isAcp()) && text.matches("(?i)/fast( +(on|off|status))?")) {
+        if (draftState.tool == null && attachments.isEmpty() && (isCodex() || isAcp()) && text.matches("(?i)/fast( +(on|off|status))?")) {
             String op = text.toLowerCase(java.util.Locale.ROOT);
             if (op.endsWith("status")) u.toast(speedLabel());
             else setFast(op.endsWith("on") || !op.endsWith("off") && !data.fastMode);
             input.setText("");
             return;
         }
-        String type = data.running ? "steer" : "prompt";
+        String type = data.running ? "steer" : draftState.tool != null ? "prompt_with_tool" : "prompt";
         JSONArray images = new JSONArray();
         List<Attachment> docs = new ArrayList<>();
         for (Attachment item : attachments) {
@@ -357,7 +409,9 @@ final class Chat {
         else {
             upload = new AttachmentUpload(a, data.file, docs, transfer::setText, id -> {
                 upload = null;
-                if (id == null || !a.current(this) || data.running || !data.ready) {
+                if (id == null || !a.current(this) || data.running || !data.ready || !data.approvals.isEmpty()) {
+                    if (id != null && a.current(this) && a.online)
+                        a.uploadCommand(data.file, obj("type", "upload_cancel", "uploadId", id), ignored -> {});
                     sending = false;
                     if (id != null) u.toast("会话已变化，附件未发送");
                     render(false);
@@ -372,13 +426,18 @@ final class Chat {
         render(false);
         String body = text.isEmpty() ? (uploadId == null ? "[图片]" : "[附件]") : text;
         List<Attachment> submitted = new ArrayList<>(attachments);
-        a.command(data.file, obj("type", type, "message", body, "images", images, "uploadId", uploadId), result -> {
+        JSONObject prompt = obj("type", type, "message", body, "images", images, "uploadId", uploadId,
+                "toolId", draftState.tool == null ? null : draftState.tool.id());
+        a.command(data.file, prompt, result -> {
             sending = false;
             if (result != null) {
+                draftState.tool = null;
                 attachments.removeAll(submitted);
                 submitted.forEach(Attachment::discard);
             }
             if (!a.current(this)) return;
+            if (result == null && uploadId != null && a.online)
+                a.uploadCommand(data.file, obj("type", "upload_cancel", "uploadId", uploadId), ignored -> {});
             if (result != null) {
                 if (draft().trim().equals(text)) input.setText("");
                 refreshCards();
@@ -422,8 +481,7 @@ final class Chat {
             sheet.item("协作任务与蜂群", false, this::agents);
             sheet.item("预览项目文件", false, this::pickFile);
             if (!data.running) {
-                sheet.item(data.planMode ? "关闭计划模式" : "开启计划模式", false,
-                    () -> change(obj("type", "set_plan_mode", "enabled", !data.planMode)));
+                if (data.planSupported) sheet.item(data.planMode ? "关闭计划模式" : "开启计划模式", false, this::togglePlan);
                 if (isCodex() || isAcp()) sheet.item("会话权限   ·   " + data.permission, false, this::permissions);
                 sheet.item("切换模型与内核", false, this::models);
                 if (data.levels.length() > 1) sheet.item("思考强度", false, this::levels);
@@ -509,7 +567,9 @@ final class Chat {
                 a.open(applied);
                 return;
             }
-            if (applied != null && applied.has("fastMode")) {
+            if (applied != null && applied.has("planMode")) {
+                data.planMode = applied.optBoolean("planMode");
+            } else if (applied != null && applied.has("fastMode")) {
                 data.fastMode = applied.optBoolean("fastMode");
                 u.toast(isAcp() ? "已更新快速思考" : data.fastMode ? "已开启 Fast，可能更快消耗额度" : "已切换到标准速度");
             } else if (result != null) a.refresh();
@@ -626,22 +686,9 @@ final class Chat {
     }
 
     private void attachmentMenu() {
-        Ui.Sheet sheet = u.new Sheet("添加附件");
-        pickOption(sheet, "camera", "拍照", "camera");
-        pickOption(sheet, "photo", "选择照片", "photos");
-        pickOption(sheet, "document", "选择文件", "files");
-        sheet.detail(data.fileUploads ? "最多 8 个附件。文件按原样上传，合计最多 64 MB。照片会压缩后发送。"
-                : "请更新电脑端 PI Desktop 以支持文件上传。");
-        sheet.show();
-    }
-
-    private void pickOption(Ui.Sheet sheet, String icon, String title, String kind) {
-        TextView row = sheet.item(title, false, () -> {
-            if ("files".equals(kind) && !data.fileUploads) u.toast("请先更新电脑端 PI Desktop");
-            else a.pickAttachments(kind);
-        });
-        row.setCompoundDrawablesRelativeWithIntrinsicBounds(u.glyph(icon, u.ink, 21), null, null, null);
-        row.setCompoundDrawablePadding(u.dp(14));
+        if (composerMenu != null) composerMenu.close();
+        composerMenu = new ComposerMenu(a, this, attach);
+        composerMenu.open();
     }
 
     private void refreshCards() {

@@ -25,7 +25,18 @@ final class Wire {
 
     static final class Host {
         final String sessionId, relay, secret, device;
-        String name;
+        String name, note, original;
+        long lastConnected;
+
+        static String clean(String value, int limit) {
+            String text = value.replaceAll("[\\p{Cntrl}\\p{Cf}]", "").trim();
+            if (text.length() <= limit) return text;
+            return text.substring(0, Character.isHighSurrogate(text.charAt(limit - 1)) ? limit - 1 : limit);
+        }
+
+        boolean samePairing(Host other) {
+            return sessionId.equals(other.sessionId) && secret.equals(other.secret) && relay.equals(other.relay);
+        }
 
         Host(JSONObject p, boolean stored) throws JSONException {
             sessionId = p.getString("sessionId");
@@ -34,9 +45,11 @@ final class Wire {
                     ? "wss://sub.superlower.bond/pi-desktop/remote-ws" : address;
             secret = p.getString("secret");
             device = stored ? p.getString("device") : UUID.randomUUID().toString();
-            name = p.optString("hostName").replaceAll("[\\p{Cntrl}\\p{Cf}]", "").trim();
+            name = clean(p.optString("hostName"), 48);
+            original = stored ? clean(p.optString("original"), 48) : name;
+            note = stored ? clean(p.optString("note"), 120) : "";
+            lastConnected = stored ? p.optLong("lastConnected") : 0;
             if (name.isEmpty()) name = "PI Desktop";
-            if (name.length() > 48) name = name.substring(0, 48);
             URI url = URI.create(relay);
             if (!"wss".equalsIgnoreCase(url.getScheme()) || url.getHost() == null
                     || url.getUserInfo() != null || url.getRawFragment() != null
@@ -58,7 +71,7 @@ final class Wire {
 
         JSONObject saved() {
             return obj("sessionId", sessionId, "secret", secret, "relayUrl", relay,
-                    "device", device, "hostName", name);
+                    "device", device, "hostName", name, "original", original, "note", note, "lastConnected", lastConnected);
         }
     }
 

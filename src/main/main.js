@@ -545,7 +545,11 @@ function initDeferredServices() {
   });
   const artifactStore = new ArtifactStore({ root: path.join(getAgentDir(), "artifacts") });
   const planModeStore = new PlanModeStore({ file: path.join(profile.directory, "plan-mode-sessions.json") });
-  const broadcastPlanMode = (payload) => sendToRenderer("planMode:changed", payload);
+  let remotePlanChanged;
+  const broadcastPlanMode = (payload) => {
+    sendToRenderer("planMode:changed", payload);
+    remotePlanChanged?.(payload);
+  };
   registerPlanModeIpc({ ipcMain, store: planModeStore, onChange: broadcastPlanMode });
   const genuiStateStore = new GenuiStateStore({ root: path.join(profile.directory, "genui-state") });
   // 同轮自动修正的「试跑」只在主窗口渲染层的 pi-genui 沙箱里执行模型代码
@@ -716,6 +720,9 @@ function initDeferredServices() {
 
   const { externalMcp, remoteControl } = require("./remote-services").createRemoteServices({
     app, ipcMain, configStore, credentialCodec, channelManager, emptyProjectCwd, sendToRenderer, dbManager, sshManager, browserManager, memoryService, visionBridge, imageGenerationBridge, piWorkerManager, nativeImage, powerMonitor, powerSaveBlocker, getProjects, listSessions, listedSession, shell, workspaceCheckpoints, getWindow: () => win,
+  });
+  remotePlanChanged = ({ sessionFile, on }) => remoteControl.forwardChannelEvent({
+    sessionFile, event: { type: "plan_mode", enabled: on },
   });
 
   const { automation } = require("./automation-services").createAutomationServices({

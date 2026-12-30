@@ -2489,7 +2489,7 @@ class AntigravityAcpAdapter extends EventEmitter {
           type: "response",
           command: "get_commands",
           success: true,
-          data: { commands: await this.desktop?.commands(this.commands) || this.commands },
+          data: { commands: await this.desktop?.commands(this.commands, cmd.refresh === true) || this.commands },
         };
 
       case "get_messages":

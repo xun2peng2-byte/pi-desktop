@@ -91,7 +91,7 @@ final class Conversation {
     JSONObject model = new JSONObject(), providers = new JSONObject();
     String cwd, title, backend, effort = "", issue = "", activity = "";
     boolean running, ready, hasMore;
-    boolean fileUploads, fastMode, planMode;
+    boolean fileUploads, fastMode, planMode, planSupported, composerTools;
     String permission = "";
     JSONArray acpModes = new JSONArray();
     JSONObject cursor;
@@ -142,6 +142,8 @@ final class Conversation {
         fileUploads = payload.optBoolean("fileUploads");
         fastMode = state.optBoolean("fastMode");
         planMode = state.optBoolean("planMode");
+        planSupported = payload.optBoolean("planModeSupported", state.has("planMode"));
+        composerTools = payload.optBoolean("composerTools");
         permission = state.optString("permissionMode", state.optString("acpMode"));
         acpModes = array(state, "acpModes");
         JSONObject names = bundle.optJSONObject("providerNames");
@@ -331,6 +333,7 @@ final class Conversation {
             return;
         }
         switch (type) {
+            case "plan_mode" -> planMode = e.optBoolean("enabled");
             case "fast_mode" -> fastMode = e.optBoolean("enabled");
             case "agent_start", "prompt_sent" -> { running = true; activity = ""; }
             case "agent_end", "agent_settled", "__rpc_exit__" -> {

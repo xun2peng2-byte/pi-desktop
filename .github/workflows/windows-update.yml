@@ -70,9 +70,17 @@ jobs:
       - name: Prepare and verify Pi runtime
         run: node -e "require('./tools/pi-runtime').ensureHealthyVendored().catch(e => { console.error(e.message); process.exitCode = 1 })"
       - name: Build native macOS app and drag-to-install disk image
-        run: node tools/pack.js --dmg
+        run: node tools/pack.js --dmg --zip
       - name: Mount DMG, copy, verify and start the installed app
         run: bash .github/scripts/check-macos.sh
+      # The personal update feed requires the original .app ZIP, including symlinks.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site-update-${{ matrix.arch }}-${{ env.RELEASE_VERSION }}
+          path: release/pi-desktop-darwin-${{ matrix.arch }}.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-${{ matrix.arch }}-${{ env.RELEASE_VERSION }}

@@ -81,6 +81,7 @@ function createRemoteChannels({
       if (setting.type === "set_plan_mode") {
         const on = planModeStore.set(file, setting.enabled);
         broadcastPlanMode({ sessionFile: file, on });
+        return { success: true, data: { ...summary(channel), planMode: on } };
       } else {
         if (bundle.state.fullAccess) throw new Error("请先在电脑设置中关闭完全权限，再修改会话权限。");
         if (setting.type === "set_codex_permission") setting.sessionId = bundle.state.sessionId;

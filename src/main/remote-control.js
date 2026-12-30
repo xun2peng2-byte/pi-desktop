@@ -255,6 +255,7 @@ class RemoteControlManager {
     this.newSession = options.newSession || null;
     this.createRemoteSession = options.createRemoteSession;
     this.changeRemoteSetting = options.changeRemoteSetting;
+    this.composerTools = options.composerTools;
     this.readOlderPage = options.readOlderPage;
     this.uploads = options.attachmentRoot ? new RemoteUploads(options.attachmentRoot) : null;
     this.hostName = options.hostName;
@@ -1007,6 +1008,8 @@ class RemoteControlManager {
       file,
       bundle: remoteBundle(bundle, this.commandDetails.history(file, bundle?.cwd)),
       fileUploads: !!this.uploads,
+      composerTools: !!this.composerTools,
+      planModeSupported: !!this.changeRemoteSetting,
       interactions: this.sessionPending(file),
       error,
     });
@@ -1119,6 +1122,24 @@ class RemoteControlManager {
     if (payload.type === "hello_device") return this.handleDeviceHello(payload);
     if (payload.type === "command" && ["upload_start", "upload_chunk", "upload_cancel"].includes(payload.command?.type))
       return this.handleUpload(payload);
+    if (payload.type === "command" && payload.command?.type === "composer_tools") {
+      const { deviceId, file, localId } = payload;
+      const pairing = this.pairing;
+      const allowed = () => pairing && this.pairing === pairing && this.deviceRegistry.allowed(deviceId)
+        && this.deviceSubs.get(deviceId)?.has(file);
+      let response;
+      try {
+        if (!allowed() || !this.composerTools) throw new Error();
+        const tools = await this.composerTools(file, false);
+        if (!allowed()) return;
+        response = { success: true, data: { tools: tools.map(({ id, name, kind, description }) => ({ id, name, kind, description })) } };
+      } catch {
+        response = { success: false, error: "无法读取插件与技能，请重新打开会话" };
+      }
+      if (this.pairing !== pairing) return;
+      return this.deliver({ type: "command_result", ephemeral: true, deviceId,
+        localId: String(localId || "").slice(0, 64), response });
+    }
     if (payload.type === "command" && payload.command?.type === "command_details") {
       const { deviceId, file, localId, command } = payload;
       const allowed = this.deviceRegistry.allowed(deviceId) && this.deviceSubs.get(deviceId)?.has(file);
@@ -1211,7 +1232,20 @@ class RemoteControlManager {
       const session = await this.checkSession(file);
       if (this.pairing !== pairing) return;
       const pending = new Map(this.sessionPending(file).map((request) => [request.id, request]));
-      const command = sessionCommand(payload.command, pending);
+      const allowed = () => !!pairing && pairing === this.pairing && this.deviceRegistry.allowed(payload.deviceId) && this.deviceSubs.get(payload.deviceId)?.has(file);
+      const withTool = payload.command?.type === "prompt_with_tool";
+      const command = sessionCommand(withTool ? { ...payload.command, type: "prompt" } : payload.command, pending);
+      if (withTool) {
+        const id = payload.command.toolId;
+        if (!allowed() || !this.composerTools || typeof id !== "string" || !/^[0-9a-f]{64}$/.test(id))
+          throw new Error("请在已配对设备上重新选择插件或技能");
+        const tools = await this.composerTools(file, true);
+        const tool = tools.find(entry => entry.id === id);
+        if (!allowed() || !tool || this.sessionPending(file).length)
+          throw new Error("插件、技能或会话状态已变化，请重新选择");
+        if (typeof tool.input === "string") command.message = tool.input + " " + command.message;
+        else command.composerInput = tool.input;
+      }
       if (payload.command.uploadId != null) {
         if (command.type !== "prompt" || !this.uploads || !this.deviceRegistry.allowed(payload.deviceId)
             || !this.deviceSubs.get(payload.deviceId)?.has(file)) throw new Error("请在原会话发送附件");
@@ -1222,7 +1256,7 @@ class RemoteControlManager {
       let response;
       const agent = ["agents_list", "agent_control"].includes(command.type);
       const setting = ["set_model", "set_thinking_level", "set_fast_mode", "set_plan_mode", "set_codex_permission", "set_acp_mode"].includes(command.type);
-      const allowed = () => !!pairing && pairing === this.pairing && this.deviceRegistry.allowed(payload.deviceId) && this.deviceSubs.get(payload.deviceId)?.has(file);
+      if (withTool && !allowed()) return;
       if ((agent || setting) && !allowed()) throw new Error("请在已配对设备上打开目标会话");
       if (command.type === "set_fast_mode" && (!this.changeRemoteSetting
           || !this.deviceRegistry.allowed(payload.deviceId) || !this.deviceSubs.get(payload.deviceId)?.has(file)))

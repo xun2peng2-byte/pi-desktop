@@ -55,9 +55,10 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     private record Request(Consumer<JSONObject> callback, Runnable timeout, boolean inlineRead) {}
     private final Map<String, Request> waiting = new LinkedHashMap<>();
     private Consumer<Uri> saveResult;
-    private final Map<String, String> drafts = new LinkedHashMap<>();
-    private final Map<String, List<Attachment>> attachments = new LinkedHashMap<>();
-    private String pickerSession;
+    private final Drafts drafts = new Drafts();
+    private Drafts.Draft pickerSession;
+    private Wire.Host notificationHost;
+    private TextView deviceStatus;
     private File capture;
     private HostStore store;
     private LinearLayout root;
@@ -140,7 +141,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
                 else moveTaskToBack(true);
             }
         });
-        if (!store.hosts.isEmpty()) use(store.hosts.get(0));
+        if (store.active != null) use(store.active);
         else welcome();
     }
 
@@ -161,7 +162,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         super.onNewIntent(intent);
         if (!"cn.pidesktop.remote.SHOW_REQUEST".equals(intent.getAction())) return;
         String file = MessageService.takeFile();
-        if (file == null || file.isEmpty() || chat != null && file.equals(chat.data.file)) return;
+        if (file == null || file.isEmpty() || selected == null || !canLeave() || chat != null && file.equals(chat.data.file)) return;
         JSONArray entries = Conversation.array(index, "sessions");
         for (int i = 0; i < entries.length(); i++) {
             JSONObject item = entries.optJSONObject(i);
@@ -187,7 +188,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         main.removeCallbacksAndMessages(null);
         if (relay != null) relay.close();
         if (chat != null) chat.dispose();
-        clearAttachments();
+        drafts.clear();
         super.onDestroy();
     }
 
@@ -195,11 +196,11 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         super.onConfigurationChanged(config);
         boolean before = ui.dark;
         theme();
-        if (before != ui.dark) {
+        if (before != ui.dark && (chat == null || !chat.busy())) {
             if (chat != null) {
                 Conversation data = chat.data;
                 leaveChat();
-                chat = new Chat(this, data, drafts.get(data.file));
+                chat = new Chat(this, data, drafts.forSession(selected, data.file));
                 replace(chat.layout);
                 chat.render(true);
                 refresh();
@@ -231,9 +232,13 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     }
 
     boolean hasPendingInput() {
-        return pickerSession != null || attachments.values().stream().anyMatch(list -> !list.isEmpty())
-                || chat != null && chat.hasPendingInput() || drafts.keySet().stream()
-                .anyMatch(file -> chat == null || !file.equals(chat.data.file));
+        return pickerSession != null || drafts.pending() || chat != null && chat.busy();
+    }
+
+    private boolean canLeave() {
+        if (pickerSession == null && !creating && (chat == null || !chat.busy())) return true;
+        ui.toast("请先等待操作完成，正在上传的附件可点击取消");
+        return false;
     }
 
     private void welcome() {
@@ -270,6 +275,10 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
                 try { store.reset(); welcome(); } catch (Exception e) { ui.toast("清除失败，请检查系统密钥存储"); }
             }), M, W);
         } else {
+            if (!store.hosts.isEmpty()) {
+                ui.add(page, ui.button("我的电脑", true, this::devices), M, W);
+                ui.gap(page, 10);
+            }
             ui.add(page, ui.button("扫描二维码", true, this::scan), M, W);
             ui.gap(page, 10);
             ui.add(page, ui.button("粘贴配对链接", false, this::paste), M, W);
@@ -366,26 +375,35 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     }
 
     private void select(Wire.Host host) {
-        try { use(store.select(host)); }
+        if (!canLeave()) return;
+        try {
+            Wire.Host saved = store.select(host);
+            if (saved != selected) use(saved);
+            else if (!online) connect();
+        }
         catch (Exception e) { ui.toast("无法保存配对信息，请检查系统密钥存储"); }
     }
 
     private void use(Wire.Host host) {
         tools.reset();
-        if (selected != null && host != selected) MessageService.stop(this);
+        if (selected != null && host != selected) {
+            notificationHost = null;
+            MessageService.takeFile();
+            MessageService.stop(this);
+        }
         leaveChat();
         if (relay != null) relay.close();
         relay = null;
         for (Request request : waiting.values()) main.removeCallbacks(request.timeout());
         waiting.clear();
-        drafts.clear();
-        clearAttachments();
+        pickerSession = null;
         inboxPosition = null;
         query = "";
         project = "";
         index = null;
         online = false;
         creating = false;
+        connection = "未连接";
         selected = host;
         if (host == null) { welcome(); return; }
         showInbox();
@@ -396,22 +414,44 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         Ui.Sheet sheet = ui.new Sheet("我的电脑");
         for (Wire.Host host : store.hosts) {
             boolean current = host == selected;
-            sheet.item(host.name + (current ? "  ·  " + connection : ""), current, () -> {
-                if (current) connect();
-                else select(host);
+            LinearLayout row = ui.add(sheet.body, ui.row(), M, W);
+            if (current) row.setBackground(ui.shape(ui.tint, 18, 0));
+            LinearLayout button = ui.add(row, ui.row(), 0, W, 1);
+            button.setBackground(ui.ripple(0, 18, 0));
+            ui.pad(button, 12, 12, 4, 12);
+            ui.add(button, ui.icon("computer", current ? ui.accent : ui.muted, 22), 30, 38);
+            ui.gap(button, 10);
+            LinearLayout labels = ui.add(button, ui.col(), 0, W, 1);
+            ui.add(labels, ui.label(host.name, 16, ui.ink, true), M, W);
+            boolean duplicate = store.hosts.stream().anyMatch(other -> host != other && host.name.equals(other.name));
+            String detail = duplicate && !host.original.isEmpty() ? host.original : host.note;
+            String status = current ? connection : host.lastConnected <= 0 ? "已配对" :
+                    "上次连接 " + android.text.format.DateUtils.getRelativeTimeSpanString(host.lastConnected);
+            TextView state = ui.add(labels, ui.label(status, 13, ui.muted, false), M, W);
+            if (!detail.isEmpty()) ui.add(labels, ui.label(detail, 13, ui.muted, false), M, W);
+            if (current) {
+                deviceStatus = state;
+                ui.add(button, ui.icon("check", ui.accent, 17), 22, 42);
+            }
+            button.setOnClickListener(v -> {
+                sheet.dialog.dismiss();
+                if (!current) select(host);
             });
+            ui.add(row, ui.action("more", "管理 " + host.name, () -> {
+                sheet.dialog.dismiss();
+                deviceDetails(host);
+            }), 48, 48);
         }
+        sheet.dialog.setOnDismissListener(d -> deviceStatus = null);
+        ui.gap(sheet.body, 6);
+        sheet.item("添加电脑", false, this::addComputer);
         if (selected != null) {
             sheet.item(tools.powerLabel(), false, tools::power);
             sheet.item(MessageService.active() ? "停止后台同步" : "开启后台同步和提醒", false, this::toggleBackground);
-            sheet.item("重命名这台电脑", false, this::rename);
             sheet.item("重新连接", false, this::connect);
         }
-        sheet.item("扫码添加电脑", false, this::scan);
-        sheet.item("粘贴配对链接", false, this::paste);
         sheet.item("连接帮助", false, this::help);
         sheet.item("应用更新   ·   " + BuildConfig.VERSION_NAME, false, updates::show);
-        if (selected != null) sheet.item("移除当前电脑", false, this::forget).setTextColor(ui.danger);
         sheet.show();
     }
 
@@ -427,6 +467,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         ui.add(sheet.body, ui.button("开启后台同步", true, () -> {
             sheet.dialog.dismiss();
             if (android.os.Build.VERSION.SDK_INT >= 33 && !MessageService.allowed(this)) {
+                notificationHost = selected;
                 requestNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS);
             } else startBackground();
         }), M, W);
@@ -434,7 +475,9 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     }
 
     private void notificationPermission(boolean granted) {
-        if (granted && selected != null) startBackground();
+        if (notificationHost == null || notificationHost != selected) return;
+        notificationHost = null;
+        if (granted) startBackground();
         else ui.toast("未开启通知，离开应用后会暂停连接");
     }
 
@@ -448,36 +491,79 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         ui.toast("后台同步已开启");
     }
 
-    private void rename() {
-        Ui.Sheet sheet = ui.new Sheet("电脑名称");
-        EditText box = ui.add(sheet.body, ui.input("仅在这部手机上显示"), M, 52);
-        box.setSingleLine();
-        box.setText(selected.name);
-        box.setFilters(new InputFilter[]{new InputFilter.LengthFilter(48)});
-        ui.pad(box, 14, 0);
-        ui.gap(sheet.body, 12);
-        ui.add(sheet.body, ui.button("保存", true, () -> {
-            String name = box.getText().toString().trim();
-            if (name.isEmpty()) { box.setError("请输入名称"); return; }
-            selected.name = name;
-            try { store.save(); }
-            catch (Exception e) { ui.toast("保存名称失败"); }
-            sheet.dialog.dismiss();
-            if (inbox != null) inbox.render();
-        }), M, W);
+    private void addComputer() {
+        Ui.Sheet sheet = ui.new Sheet("添加电脑");
+        sheet.item("扫描二维码", false, this::scan);
+        sheet.item("粘贴配对链接", false, this::paste);
         sheet.show();
     }
 
-    private void forget() {
-        Ui.Sheet sheet = ui.new Sheet("移除「" + selected.name + "」？");
-        sheet.detail("只清除本机配对信息，电脑上的会话和任务会保留。需要撤销访问时，请在电脑端停止配对。");
-        ui.add(sheet.body, ui.button("移除", true, () -> {
+    private String identity(Wire.Host host) {
+        return (host.original.isEmpty() ? "" : "配对时名称   " + host.original + "\n")
+                + "中继域名   " + URI.create(host.relay).getHost();
+    }
+
+    private void deviceDetails(Wire.Host host) {
+        Ui.Sheet sheet = ui.new Sheet("电脑详情");
+        sheet.detail(host.name + "\n" + (host.note.isEmpty() ? "" : host.note + "\n") + identity(host));
+        sheet.item("编辑信息与重命名", false, () -> editHost(host));
+        if (host != selected) sheet.item("切换到这台电脑", false, () -> select(host));
+        sheet.item("从本机移除", false, () -> forget(host)).setTextColor(ui.danger);
+        sheet.item("返回我的电脑", false, this::devices);
+        sheet.dialog.setOnCancelListener(d -> devices());
+        sheet.show();
+    }
+
+    private EditText hostField(Ui.Sheet sheet, String label, String value, int limit) {
+        sheet.detail(label);
+        EditText box = ui.add(sheet.body, ui.input(label), M, 52);
+        box.setSingleLine();
+        box.setFilters(new InputFilter[]{new InputFilter.LengthFilter(limit)});
+        box.setText(value);
+        box.setBackground(ui.shape(ui.soft, 14, 0));
+        ui.pad(box, 14, 0);
+        return box;
+    }
+
+    private void editHost(Wire.Host host) {
+        Ui.Sheet sheet = ui.new Sheet("编辑电脑信息");
+        EditText name = hostField(sheet, "显示名称", host.name, 48);
+        EditText note = hostField(sheet, "备注", host.note, 120);
+        sheet.detail("仅在这部手机上显示。\n" + identity(host));
+        if (!host.original.isEmpty()) {
+            ui.add(sheet.body, ui.button("使用配对时的名称", false, () -> name.setText(host.original)), M, W);
+            ui.gap(sheet.body, 8);
+        }
+        ui.add(sheet.body, ui.button("保存", true, () -> {
+            String text = Wire.Host.clean(name.getText().toString(), 48);
+            if (text.isEmpty()) { name.setError("请输入名称"); return; }
+            try { store.edit(host, text, note.getText().toString()); }
+            catch (Exception e) { ui.toast("保存失败，请重试"); return; }
             sheet.dialog.dismiss();
-            store.hosts.remove(selected);
-            try { store.save(); }
-            catch (Exception e) { ui.toast("清除配对失败"); }
-            use(store.hosts.isEmpty() ? null : store.hosts.get(0));
+            if (inbox != null) inbox.render();
+            if (chat != null) chat.render(false);
+            devices();
         }), M, W);
+        sheet.item("取消", false, () -> deviceDetails(host));
+        sheet.dialog.setOnCancelListener(d -> deviceDetails(host));
+        sheet.show();
+    }
+
+    private void forget(Wire.Host host) {
+        Ui.Sheet sheet = ui.new Sheet("移除「" + host.name + "」？");
+        sheet.detail(identity(host) + (host.note.isEmpty() ? "" : "\n备注   " + host.note));
+        sheet.detail("将删除这部手机上该电脑的配对和未发送的草稿。电脑上的会话和任务会保留。需要撤销访问时，请在电脑端停止配对。");
+        ui.add(sheet.body, ui.button("确认移除", true, () -> {
+            if (host == selected && !canLeave()) return;
+            try { store.remove(host); }
+            catch (Exception e) { ui.toast("清除配对失败，请重试"); return; }
+            sheet.dialog.dismiss();
+            if (host == selected) use(null);
+            drafts.discard(host);
+            if (!store.hosts.isEmpty()) devices();
+        }), M, W);
+        sheet.item("取消", false, () -> deviceDetails(host));
+        sheet.dialog.setOnCancelListener(d -> deviceDetails(host));
         sheet.show();
     }
 
@@ -490,8 +576,13 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     }
 
     @Override public void status(String label, boolean ready) {
+        if (ready && !online && selected != null) {
+            selected.lastConnected = System.currentTimeMillis();
+            try { store.save(); } catch (Exception e) { ui.toast("无法保存上次连接时间"); }
+        }
         online = ready;
         connection = label;
+        if (deviceStatus != null) deviceStatus.setText(label);
         if (!ready) tools.reset();
         MessageService.connection(ready);
         if (inbox != null) inbox.render();
@@ -580,6 +671,10 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         sendCommand("", command, callback, true);
     }
 
+    void composerTools(String file, Consumer<JSONObject> callback) {
+        sendCommand(file, obj("type", "composer_tools"), callback, true);
+    }
+
     void commandDetails(String file, JSONArray refs, Consumer<JSONObject> callback) {
         sendCommand(file, obj("type", "command_details", "refs", refs), callback, true);
     }
@@ -610,16 +705,14 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
             return request.inlineRead();
         });
         String file = chat.data.file;
-        String draft = chat.draft();
-        if (draft.isEmpty()) drafts.remove(file);
-        else drafts.put(file, draft);
-        if (attachments.get(file) != null && attachments.get(file).isEmpty()) attachments.remove(file);
+        drafts.prune(selected, file);
         if (relay != null) relay.send(obj("type", "unsubscribe", "file", file));
         chat.dispose();
         chat = null;
     }
 
     void showInbox() {
+        if (!canLeave()) return;
         leaveChat();
         inbox = new Inbox(this);
         replace(inbox.layout);
@@ -629,12 +722,13 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     }
 
     void open(JSONObject summary) {
+        if (!canLeave()) return;
         if (summary == null || summary.optString("file").isEmpty()) { ui.toast("未找到会话"); return; }
         if (inbox != null) inboxPosition = inbox.position();
         leaveChat();
         inbox = null;
         Conversation data = new Conversation(summary);
-        chat = new Chat(this, data, drafts.get(data.file));
+        chat = new Chat(this, data, drafts.forSession(selected, data.file));
         replace(chat.layout);
         chat.render(true);
         if (relay != null) relay.send(obj("type", "subscribe", "file", data.file));
@@ -643,6 +737,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     boolean current(Chat page) { return chat == page; }
 
     void chooseProject(boolean create) {
+        if (!canLeave()) return;
         if (create && (!online || creating)) { ui.toast(creating ? "正在新建会话" : "尚未连接电脑"); return; }
         Ui.Sheet sheet = ui.new Sheet(create ? "在哪个项目中开始？" : "筛选项目");
         JSONArray projects = Conversation.array(index, "projects");
@@ -674,19 +769,9 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         });
     }
 
-    List<Attachment> attachmentsFor(String file) {
-        return attachments.computeIfAbsent(file, key -> new ArrayList<>());
-    }
-
-    private void clearAttachments() {
-        for (List<Attachment> list : attachments.values()) list.forEach(Attachment::discard);
-        attachments.clear();
-        pickerSession = null;
-    }
-
     void pickAttachments(String kind) {
         if (chat == null) return;
-        pickerSession = chat.data.file;
+        pickerSession = chat.draftState;
         try {
             switch (kind) {
                 case "camera" -> cameraAccess.launch(android.Manifest.permission.CAMERA);
@@ -737,7 +822,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     }
 
     private void picked(List<Uri> uris, boolean photos, File temporary) {
-        if (chat != null && chat.data.file.equals(pickerSession) && !uris.isEmpty())
+        if (chat != null && chat.draftState == pickerSession && !uris.isEmpty())
             chat.attach(uris, photos, temporary);
         else if (temporary != null) temporary.delete();
         pickerSession = null;

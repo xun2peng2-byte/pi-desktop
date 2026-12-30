@@ -67,7 +67,9 @@ test("empty Codex sessions stay in memory and keep per-thread settings across re
   await cmd("set_fast_mode", { enabled: true, modelId: "a" });
   await cmd("set_thinking_level", { level: "low" });
   assert.ok(!fs.existsSync(initial.sessionFile));
-  await cmd("prompt", { message: "first" });
+  const composerInput = { type: "mention", name: "pdf", path: "plugin://pdf@local" };
+  await cmd("prompt", { message: "first", composerInput });
+  assert.deepEqual(last("turn/start").input[1], composerInput);
   assert.equal(last("thread/start").dynamicTools[0].name, "artifact");
   assert.equal(last("thread/start").sandbox, "workspace-write");
   assert.equal(last("turn/start").sandboxPolicy.type, "workspaceWrite");

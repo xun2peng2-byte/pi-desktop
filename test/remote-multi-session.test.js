@@ -291,3 +291,88 @@ test("设备表持久化并可撤销、恢复、删除", () => {
   reloaded.remove("ph-abcdefgh");
   assert.deepEqual(reloaded.list(), []);
 });
+
+test("手机只收到当前会话的工具摘要，发送时重新解析，禁用、未订阅和失效的选择均不能执行", async t => {
+  const { composerEntries } = require("../src/main/remote-composer");
+  const catalog = composerEntries([
+    { source: "skill", name: "skill:docs", description: "新文档", sourceInfo: { path: "/private/docs" } },
+    { source: "prompt", name: "skill:other" },
+  ], { marketplaces: [{ plugins: [
+    { name: "pdf", id: "pdf@test", installed: true, enabled: true },
+    { name: "hidden", id: "hidden@test", installed: false, enabled: true },
+    { name: "blocked", id: "disabled@test", installed: true, enabled: false },
+  ] }] }, { data: [{ skills: [
+    { name: "forms", path: "/private/forms", enabled: true },
+    { name: "off", path: "/private/off", enabled: false },
+  ] }] });
+  const file = "two.jsonl";
+  let available = catalog;
+  const { manager, socket, key, desktop } = await paired(harness({
+    composerTools: async target => { assert.equal(target, file); return available; },
+  }));
+  t.after(() => manager.stopPairing());
+  const send = (command, localId = "test") => fromPhone(manager, key, { type: "command", file, command, localId });
+  const last = async () => (await payloads(socket, key)).filter(p => p.type === "command_result").at(-1);
+  await fromPhone(manager, key, { type: "hello_device", name: "Android", platform: "Android" });
+  await send({ type: "composer_tools" });
+  assert.equal((await last()).response.success, false);
+  await fromPhone(manager, key, { type: "subscribe", file });
+  await send({ type: "composer_tools" });
+  const result = await last();
+  assert.equal(result.ephemeral, true);
+  const list = result.response.data.tools;
+  assert.deepEqual(list.map(tool => tool.name), ["pdf", "docs", "forms"]);
+  assert.doesNotMatch(JSON.stringify(list), /private|plugin:|sourceInfo/);
+  const prompt = toolId => send({ type: "prompt_with_tool", toolId, message: "hello", composerInput: { path: "ignored" } });
+  await prompt(list[0].id);
+  assert.deepEqual(desktop.commands.at(-1).composerInput, { type: "mention", name: "pdf", path: "plugin://pdf@test" });
+  assert.equal(desktop.commands.at(-1).__sessionFile, file);
+  await prompt(list[1].id);
+  assert.equal(desktop.commands.at(-1).message, "/skill:docs hello");
+  await prompt(list[2].id);
+  assert.deepEqual(desktop.commands.at(-1).composerInput, { type: "skill", name: "forms", path: "/private/forms" });
+  available = [];
+  await prompt(list[1].id);
+  assert.equal((await last()).response.success, false);
+  await prompt("../fake");
+  available = catalog;
+  await fromPhone(manager, key, { type: "unsubscribe", file });
+  await prompt(list[0].id);
+  assert.equal(desktop.commands.length, 3);
+  assert.equal(desktop.active, "one.jsonl");
+});
+
+test("按会话目录读取 Codex 插件和技能，空会话不新建线程，频道更换后拒绝旧结果", async () => {
+  const { readComposerTools } = require("../src/main/remote-composer");
+  const requests = [];
+  let stopped = 0;
+  const server = {
+    start: async () => {},
+    stop: () => { stopped++; },
+    request: async (method, params) => {
+      requests.push({ method, params });
+      if (method === "plugin/installed") return { marketplaces: [{ plugins: [
+        { name: "local", installed: true, enabled: true, id: "local@test" },
+      ] }] };
+      return { data: [{ skills: [{ name: "forms", enabled: true, path: "/folder/forms" }] }] };
+    },
+  };
+  const client = {
+    cwd: "/folder", running: true, session: { accountKey: "expected" },
+    sendCommand: async () => ({ data: { commands: [] } }),
+    kernel: { serverFor: () => server, verify: (s, key) => assert.equal(key, "expected") },
+  };
+  const channel = { sessionFile: "f", backend: "codex", client };
+  const pool = new Map([["f", channel]]);
+  assert.deepEqual((await readComposerTools(pool, "f", true)).map(t => t.name), ["local", "forms"]);
+  assert.deepEqual(requests, [
+    { method: "plugin/installed", params: { cwds: ["/folder"] } },
+    { method: "skills/list", params: { cwds: ["/folder"], forceReload: true } },
+  ]);
+  assert.equal(stopped, 1);
+  client.server = server;
+  const inflight = readComposerTools(pool, "f");
+  pool.clear();
+  await assert.rejects(inflight, /已切换/);
+  assert.equal(stopped, 1);
+});

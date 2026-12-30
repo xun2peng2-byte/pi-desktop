@@ -52,8 +52,8 @@ class DesktopTools extends ExternalMcpServer {
     this.approvalEpoch = 0;
   }
 
-  async commands(native = []) {
-    return [...native, ...(await desktopCommands()).filter(c => !native.some(n => n.name === c.name))];
+  async commands(native = [], refresh = false) {
+    return [...native, ...(await desktopCommands(refresh)).filter(c => !native.some(n => n.name === c.name))];
   }
 
   activeTools() {

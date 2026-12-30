@@ -1,0 +1,578 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta name="color-scheme" content="light dark">
+<title>PI Remote · 安卓交互原型</title>
+<style>
+:root {
+  --paper:#fff; --ink:#191b1e; --muted:#6a7076; --line:#e7e9ea; --soft:#f4f5f6;
+  --accent:#107460; --wash:#e5f7ef; --danger:#b23131; --stage:#f1f4f3;
+  --shade:rgb(21 29 32 / .19); --lift:0 6px 30px #1424260f,0 1px 4px #1424260b;
+  font:16px/1.45 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;
+  background:var(--stage); color:var(--ink);
+}
+* {box-sizing:border-box; -webkit-tap-highlight-color:transparent}
+body,h1,h2,p {margin:0}
+body {min-height:100dvh; display:flex; align-items:center; justify-content:center; gap:clamp(50px,10vw,155px); padding:24px}
+button,input,textarea {font:inherit; color:inherit; background:none; border:0; min-width:0; padding:0}
+button {cursor:pointer; display:flex; align-items:center; justify-content:center; gap:12px; min-height:48px; border-radius:15px}
+button:disabled {cursor:default; opacity:.4}
+button:focus-visible,input:focus-visible,textarea:focus-visible {outline:2px solid var(--accent); outline-offset:-2px}
+button:active:not(:disabled) {opacity:.65}
+svg {width:23px; height:23px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; flex:none}
+svg.small {width:17px; height:17px}
+b,strong,h2 {font-weight:600}
+small,.sub {display:block; font-size:13px; line-height:1.55; color:var(--muted)}
+.clip {min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.fill {flex:1; min-width:0}
+.accent {color:var(--accent)}
+.danger {color:var(--danger)}
+aside {width:306px; flex:none}
+.brand {display:flex; align-items:center; gap:11px; letter-spacing:-.5px; font-weight:650; font-size:21px}
+.brand svg {width:40px; height:40px; color:white; background:#191d1e; border-radius:13px; padding:6px}
+aside h1 {font-size:32px; margin:28px 0 24px; letter-spacing:-1px; line-height:1.3}
+aside .step {width:100%; display:flex; text-align:left; gap:15px; padding:16px; margin:8px 0; border-radius:20px}
+.step span {flex:1}
+.step small {font-weight:400; margin-top:4px}
+.step.on {background:var(--paper); box-shadow:var(--lift)}
+.step.on>svg {color:var(--accent)}
+aside footer {padding:12px 16px 0; margin-top:24px; border-top:1px solid var(--line)}
+.reset {gap:7px; font-size:14px; color:var(--accent)}
+.phone {
+  width:min(402px,48vw); height:clamp(600px,calc(100dvh - 48px),844px); position:relative;
+  background:var(--paper); border:7px solid #202323; box-shadow:0 25px 50px -22px #1c312e42,0 0 0 2px #818685;
+  border-radius:44px; overflow:hidden; display:flex; flex-direction:column; isolation:isolate;
+}
+.status {display:flex; align-items:center; justify-content:space-between; padding:10px 23px 2px; font-size:14px; font-weight:650}
+.status>span {display:flex; align-items:center; gap:6px}
+.battery {font-size:10px; background:var(--ink); color:var(--paper); border-radius:4px; padding:0 6px}
+#app {flex:1; display:flex; flex-direction:column; min-height:0}
+#app>header {display:flex; align-items:center; gap:10px; padding:10px 15px; z-index:1}
+.round {height:48px; width:48px; flex:none; border-radius:50%}
+.floating {box-shadow:var(--lift); border:1px solid var(--line); background:var(--paper)}
+.head {flex-direction:column; gap:2px; font-size:16px}
+.head .sub {display:flex; align-items:center; gap:5px; max-width:100%}
+.dot {display:inline-block; width:7px; height:7px; border-radius:50%; background:#20ae73; flex:none}
+.scroller {overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:var(--line) transparent}
+.feed {flex:1; padding:12px 18px; min-height:0}
+#app.menu-open .feed {filter:blur(3px); opacity:.35}
+#app.menu-open .composer :is(.chips,textarea), #app[inert] .empty {visibility:hidden}
+.empty {height:100%; display:flex; align-items:center; justify-content:center; flex-direction:column; gap:8px; color:var(--muted)}
+.empty svg {width:49px; height:49px; color:var(--ink); margin-bottom:6px}
+.bubble {border-radius:19px; background:var(--soft); padding:11px 15px; margin:12px 0 4px auto; width:fit-content; max-width:90%; white-space:pre-wrap; overflow-wrap:anywhere}
+.bubble+small {text-align:right; margin-bottom:18px}
+.composer {position:relative; margin:6px 12px max(15px,env(safe-area-inset-bottom)); border-radius:26px; padding:5px 6px; max-height:60%}
+textarea {display:block; width:100%; resize:none; line-height:24px; height:44px; padding:10px 12px; border-radius:18px}
+.tools {display:flex; align-items:center; gap:2px}
+.tools .model {font-size:14px; gap:4px; font-weight:550; justify-content:flex-start; padding-left:4px}
+.send {width:40px; height:40px; min-height:40px; background:var(--accent); color:var(--paper); margin:0 4px}
+.chips {display:flex; gap:5px; padding:4px; overflow-x:auto; scrollbar-width:thin}
+.chips:empty {display:none}
+.chip {min-height:36px; border-radius:20px; padding:0 10px; font-size:13px; background:var(--soft); max-width:95%; gap:6px; flex:none}
+.chip.accent {background:var(--wash)}
+#layer:empty {display:none}
+#layer {position:absolute; inset:0; display:flex; flex-direction:column; justify-content:end; align-items:center;
+  z-index:2; background:var(--shade); padding:12px 10px max(10px,env(safe-area-inset-bottom))}
+#layer.pop {background:linear-gradient(180deg,transparent 16%,#1f292612 68%,transparent); align-items:start; padding:6px 18px; top:max(74px,env(safe-area-inset-top))}
+.sheet {width:100%; max-height:93%; padding:13px 12px 16px; border-radius:28px; background:var(--paper); box-shadow:0 14px 50px #17242122,0 1px 5px #1724210a}
+.sheet>header {display:flex; align-items:center; justify-content:space-between; gap:6px; margin-bottom:8px}
+.sheet h2 {font-size:19px; text-align:center; flex:1}
+.sheet .round,.sheet header i {width:48px; min-height:48px; background:var(--soft)}
+.sheet header i {background:none}
+.sheet header .round svg {width:20px; height:20px}
+.pop .sheet {width:min(324px,95%); max-height:100%; padding:11px 10px 12px; border:1px solid var(--line); border-radius:24px}
+.pop .item[aria-pressed=true] {font-weight:550}
+.pop .item {min-height:50px; padding:11px 13px; gap:17px; font-size:17px}
+.pop .item small {margin-top:2px; font-size:14px}
+.item {width:100%; text-align:left; justify-content:flex-start; padding:12px; gap:13px; min-height:52px; font-size:16px; overflow-wrap:anywhere}
+.item.active {color:var(--accent); background:var(--wash)}
+hr {border:0; border-top:1px solid var(--line); margin:9px 10px}
+.caption {font-size:14px; color:var(--muted); padding:9px 13px 5px}
+.host {display:flex; align-items:center; gap:2px; padding-right:4px; margin:2px 0; border-radius:18px}
+.host.current {background:var(--wash)}
+.host .item {padding:13px 5px 13px 12px; gap:10px}
+.host .device {width:38px; height:38px; border-radius:12px; background:var(--soft); display:grid; place-items:center; flex:none}
+.current .device {background:var(--paper); color:var(--accent)}
+.host .sub {margin-top:2px}
+.form {padding:2px 9px 6px}
+.form label {display:block; font-size:14px; font-weight:550; margin:12px 0 5px}
+.form .restore {width:100%; font-size:14px; color:var(--accent)}
+.form input,.form textarea {width:100%; background:var(--soft); border-radius:13px; padding:12px; line-height:24px}
+.form textarea {height:84px}
+.form p {color:var(--muted); font-size:14px; line-height:1.65; margin:10px 0 16px; overflow-wrap:anywhere}
+.form .id {display:flex; padding:7px 0; gap:10px; font-size:14px; overflow-wrap:anywhere; justify-content:space-between}
+.form .id span {color:var(--muted); flex:none}
+.form .id b {text-align:right}
+.transfer {width:100%; color:var(--accent); font-size:14px; background:var(--wash)}
+.offline {background:var(--muted)}
+.retry {width:fit-content; margin:0 auto; min-height:34px; color:var(--accent); font-size:14px}
+.primary,.secondary {width:100%; margin-top:10px; border-radius:28px; min-height:50px; font-weight:600; padding:0 14px}
+.primary {background:var(--ink); color:var(--paper)}
+.secondary {background:var(--soft)}
+.primary.remove {background:#b23131; color:white}
+#toast {pointer-events:none; position:absolute; z-index:4; left:50%; transform:translateX(-50%); top:13%; width:max-content; max-width:90%; text-align:center; padding:9px 16px; background:var(--ink); color:var(--paper); border-radius:22px; font-size:14px; box-shadow:var(--lift)}
+#toast:empty {display:none}
+.inbox h2 {font-size:27px; padding:10px 10px 14px}
+.inbox .item {padding:16px 10px}
+.inbox .item small {margin-top:5px}
+.inbox+.primary {width:auto; margin:10px 20px max(20px,env(safe-area-inset-bottom))}
+@media (hover:hover) {
+  button:hover:not(:disabled,.primary,.send,.on) {background:var(--soft)}
+  .host.current button:hover {background:#10746012}
+}
+@media (max-width:760px) {
+  body {padding:0; background:var(--paper)}
+  aside,.status {display:none}
+  .phone {border:0; box-shadow:none; width:100%; height:100dvh; border-radius:0; padding-top:env(safe-area-inset-top)}
+  #layer {padding-top:max(12px,env(safe-area-inset-top))}
+  .sheet {max-width:490px}
+  #app>header {padding-top:14px}
+}
+@media (max-height:540px) {
+  .status {display:none}
+  .phone {height:100dvh; border:0; border-radius:0}
+  body {padding:0}
+  #app>header {padding-block:2px}
+  .composer {margin-block:0 5px}
+  #layer.pop {top:0}
+}
+@media (prefers-color-scheme:dark) {
+  :root {--paper:#17191b; --ink:#f2f4f4; --muted:#abb1b5; --soft:#272a2d; --line:#35393b; --stage:#101213; --accent:#81dec5; --wash:#193a33; --danger:#ff9a9a; --shade:#0007}
+}
+</style>
+</head>
+<body>
+<aside>
+  <div class="brand">
+    <svg viewBox="0 0 24 24"><path d="M4 8Q5 6 8 6H20M9 7L8 15Q8 17 6 18M15 7L14 15Q14 19 19 17"/><circle cx="20" cy="2" r="1.3" stroke="none" fill="#82ecc8"/></svg>
+    PI Remote
+  </div>
+  <h1>安卓端交互原型</h1>
+  <nav aria-label="预览场景"></nav>
+  <footer>
+    <button class="reset" data-do="reset">还原示例</button>
+    <small>仅使用本页示例数据。关闭或刷新页面后，所有改动都会清除。</small>
+  </footer>
+</aside>
+<main class="phone" aria-label="PI Remote 安卓原型">
+  <div class="status" aria-hidden="true"><span>15:47</span><span>
+    <svg class="small" viewBox="0 0 24 24"><path d="M4 20V17M9 20V13M14 20V8M19 20V4" stroke-width="3"/></svg>
+    <svg class="small" viewBox="0 0 24 24"><path d="M2 8Q12 0 22 8M5 12Q12 6 19 12M8 16Q12 12 16 16M12 20h.1" stroke-width="2.5"/></svg>
+    <span class="battery">74</span>
+  </span></div>
+  <section id="app"></section>
+  <section id="layer"></section>
+  <div id="toast" role="status"></div>
+</main>
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const app = $("#app"), layer = $("#layer");
+const escapeHtml = text => String(text).replaceAll("&", "&amp;").replaceAll("<", "&lt;")
+  .replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+const paths = {
+  pi:"M4 8Q5 6 8 6H20M9 7L8 15Q8 17 6 18M15 7L14 15Q14 19 19 17",
+  plus:"M5 12H19M12 5V19", back:"M20 12H4M11 5L4 12L11 19", right:"M9 6L15 12L9 18",
+  down:"M6 9L12 15L18 9", close:"M6 6L18 18M6 18L18 6", check:"M4 12L9.5 17.5L20 6",
+  more:"M5 12h.1M12 12h.1M19 12h.1", dots:"M12 5v.1M12 12v.1M12 19v.1",
+  up:"M12 20V4M5 11L12 4L19 11", fast:"M13.5 2L4 13H11L10 22L20 10H13Z",
+  camera:"M5 7H7L9 4H15L17 7H19Q22 7 22 10V17Q22 20 19 20H5Q2 20 2 17V10Q2 7 5 7ZM16 13A4 4 0 1 0 8 13A4 4 0 1 0 16 13",
+  photo:"M6 8V6Q6 4 8 4H18Q21 4 21 7V14Q21 16 19 16M4 10L14 8Q16 7.6 16.5 10L18 17Q18.4 19 16 19.5L6 21.5Q4 22 3.5 20L2 13Q1.5 10.5 4 10ZM3.5 19L7 14L14 20M12 12L12.2 12",
+  file:"M7 3H14L19 8V19Q19 21 17 21H7Q5 21 5 19V5Q5 3 7 3ZM14 3V6Q14 8 16 8H19",
+  plan:"M2.5 6L5 8.5L9 3.5M13 6H21M8 17A3 3 0 1 0 2 17A3 3 0 1 0 8 17M13 17H21",
+  plugin:"M8 7V5A4 4 0 1 1 16 5V7M8 17V19A4 4 0 1 0 16 19V17M7 8H5A4 4 0 1 0 5 16H7M17 8H19A4 4 0 1 1 19 16H17M12 9L15 12L12 15L9 12Z",
+  pc:"M5 4H19Q21 4 21 6V15Q21 17 19 17H5Q3 17 3 15V6Q3 4 5 4ZM12 17V20M8 20H16",
+  laptop:"M4 16V6Q4 4 6 4H18Q20 4 20 6V16M4 16H20L22 19Q22 20 20 20H4Q2 20 2 19Z",
+  edit:"M13 4H6Q4 4 4 6V18Q4 20 6 20H18Q20 20 20 18V11M10 14L11 10L18 3Q19 2 20 3L21 4Q22 5 21 6L14 13Z",
+  remove:"M3 6H21M9 6V3H15V6M5 6L6 19Q6 21 8 21H16Q18 21 18 19L19 6M10 10V17M14 10V17",
+  refresh:"M20 10A8 8 0 1 0 19.3 16M20 4V10H14",
+  scan:"M3 8V5Q3 3 5 3H8M16 3H19Q21 3 21 5V8M21 16V19Q21 21 19 21H16M8 21H5Q3 21 3 19V16M3 12H21",
+  link:"M10 14L14 10M8 10L5 13A4 4 0 0 0 11 19L14 16M10 8L13 5A4 4 0 0 1 19 11L16 14",
+  folder:"M3 7Q3 5 5 5H9L11.5 7.5H19Q21 7.5 21 9.5V17Q21 19 19 19H5Q3 19 3 17Z",
+  chat:"M7 19L3 21L4 16A9 8 0 1 1 7 19"
+};
+function icon(key, small = false) {
+  return `<svg viewBox="0 0 24 24" aria-hidden="true" class="${small ? 'small' : ''}">
+    <path d="${paths[key]}" stroke-width="${['more','dots'].includes(key) ? 3.3 : 1.8}"/></svg>`;
+}
+function round(action, symbol, label, cls = "") {
+  return `<button class="round ${cls}" data-do="${action}" aria-label="${escapeHtml(label)}">${icon(symbol)}</button>`;
+}
+function item(action, symbol, label, sub = "", active = false, extra = "") {
+  return `<button data-do="${action}" class="item ${active ? 'active' : ''}" ${extra}>
+    ${symbol ? icon(symbol) : ''}<span class="fill">${escapeHtml(label)}${sub ? `<small>${escapeHtml(sub)}</small>` : ''}</span>
+    ${active ? icon("check", true) : ''}</button>`;
+}
+const plugins = [
+  ["documents","创建和编辑文档"], ["pdf","阅读和整理 PDF"], ["spreadsheets","分析和编辑表格"]
+];
+const sources = [
+  ["camera","拍照",[["拍摄照片.jpg","模拟拍摄"]]],
+  ["photo","上传照片",[["项目截图.png","今天"],["白板笔记.jpg","昨天"],["界面草图.png","昨天"]]],
+  ["file","上传文件",[["需求说明.pdf","2 MiB",2],["测试结果.xlsx","4 MiB",4],["打包文件.zip","62 MiB",62]]]
+];
+function session(title, project) {
+  return { title, project, text:"", attachments:[], plugin:null, plan:false, fast:false, level:"极高", messages:[] };
+}
+function computer(id, name, original, note, last, tools, project, kind = "pc") {
+  return {id, name, original, note, last, tools, kind, project, chats:[session("新会话",project),session("检查最近一次构建",project)]};
+}
+let hosts, current, chat, panel, target, candidate, timer, serial;
+let picker, selection, offline, uploading;
+function reset() {
+  clearTimeout(uploading);
+  uploading = null;
+  offline = false;
+  target = candidate = null;
+  hosts = [
+    computer(1,"办公室电脑","DEV-WIN11","日常开发","刚刚",[0,1,2],"pi-desktop"),
+    computer(2,"家里的 Mac","MacBook-Pro","个人项目","昨天 21:16",[1],"pi-desktop","laptop"),
+    computer(3,"测试机","LAB-02","安卓测试","周一 10:02",[],"android-lab")
+  ];
+  serial = 4;
+  current = hosts[0];
+  chat = current.chats[0];
+  show("plus");
+}
+function toast(message = "") {
+  clearTimeout(timer);
+  $("#toast").textContent = message;
+  if (message) timer = setTimeout(() => $("#toast").textContent = "", 2300);
+}
+function renderNav() {
+  const entries = [
+    ["plus","消息工具","添加附件、切换计划模式或选插件"],
+    ["pc","我的电脑","点名称切换，点右侧 ⋯ 管理"],
+    ["edit","编辑电脑信息","直接修改其他电脑的名字和备注"]
+  ];
+  const selected = ["edit","info","remove"].includes(panel) ? 2 : !chat || ["hosts","add","pair"].includes(panel) ? 1 : 0;
+  $("nav").innerHTML = entries.map(([symbol,title,tip],i) =>
+    `<button class="step ${i === selected ? 'on' : ''}" data-do="scene:${i}" ${i === selected ? 'aria-current="step"' : ''}>
+      ${icon(symbol)}<span><b>${title}</b><small>${tip}</small></span>${icon("right",true)}
+    </button>`).join("");
+}
+function chip(action,symbol,text,accent = false) {
+  return `<button data-do="${action}" class="chip ${accent ? 'accent' : ''}" aria-label="${accent && symbol === 'plan' ? '关闭' : '移除'}${escapeHtml(text)}">
+    ${icon(symbol,true)}<span class="clip">${escapeHtml(text)}</span>${icon("close",true)}</button>`;
+}
+function resizeInput() {
+  if (!$("#draft")) return;
+  const field = $("#draft");
+  field.style.height = "44px";
+  field.style.height = Math.min(field.scrollHeight,100,window.innerHeight*.22) + "px";
+  $(".send").disabled = offline || !!uploading || (!chat.text.trim() && !chat.attachments.length);
+}
+function renderApp() {
+  if (!current) {
+    app.innerHTML = `<div class="empty">${icon("pi")}<h2>连接你的电脑</h2>
+      <button class="accent" data-do="hosts">${icon("pc")}${hosts.length ? "选择电脑" : "添加电脑"}</button>
+      <button class="reset" data-do="reset">还原示例</button></div>`;
+    return;
+  }
+  const hostButton = `<button class="head fill" data-do="hosts">
+    <b class="clip" style="max-width:100%">${escapeHtml(chat ? chat.project : "PI Remote")}</b>
+    <span class="sub"><i class="dot ${offline ? 'offline' : ''}"></i><span class="clip">${escapeHtml(current.name)}</span>${icon("down",true)}</span></button>`;
+  app.innerHTML = `<header>${chat ? round("inbox","back","返回会话列表","floating") : round("hosts","pc","我的电脑","floating")}
+    ${hostButton}${round("options","dots","更多选项","floating")}</header>`;
+  if (offline) app.innerHTML += '<button class="retry" data-do="reconnect">已断开连接，点此重连</button>';
+  if (!chat) {
+    app.innerHTML += `<div class="scroller feed inbox"><h2>会话</h2>${current.chats.map((s,i) =>
+      item("open:"+i,"chat",s.title,s.project + (s.text || s.attachments.length || s.plugin !== null ? " · 有草稿" : ""))).join("")}
+      </div><button class="primary" data-do="new" ${offline ? "disabled" : ""}>${icon("edit")}新建会话</button>`;
+    return;
+  }
+  const chips = [
+    chat.plan ? chip("plan","plan","计划模式",true) : "",
+    chat.plugin === null ? "" : chip("unpick","plugin",plugins[chat.plugin][0],true),
+    ...chat.attachments.map(([symbol,name],i) => chip("detach:"+i,symbol,name))
+  ];
+  const history = chat.messages.map(m => `<div class="bubble">${escapeHtml(m)}</div><small>已模拟发送 · ${escapeHtml(current.name)}</small>`);
+  app.innerHTML += `<div class="scroller feed">${history.join("") || `<div class="empty">${icon("pi")}想让电脑做些什么？<small>交互原型 · 仅模拟发送</small></div>`}</div>
+    <div class="composer floating">
+      ${uploading ? '<button class="transfer" data-do="cancel-upload">模拟上传中 · 点击取消</button>' : ''}
+      <div class="chips">${chips.join("")}</div>
+      <textarea id="draft" rows="1" placeholder="发送消息" aria-label="消息草稿">${escapeHtml(chat.text)}</textarea>
+      <div class="tools">
+        ${round("plus","plus","添加附件与工具")}
+        <button class="model fill" data-do="model"><span class="clip">Codex · ${chat.level}</span>${icon("down",true)}</button>
+        ${round("fast","fast",chat.fast ? "关闭 Fast" : "开启 Fast",chat.fast ? "accent" : "")}
+        ${round("send","up","模拟发送","send")}
+      </div>
+    </div>`;
+  $("#draft").value = chat.text;
+  if (uploading) {
+    document.querySelectorAll("#app button:not(.transfer), #app textarea").forEach(el => el.disabled = true);
+  }
+  if (offline) document.querySelectorAll('[data-do="plan"],[data-do="model"],[data-do="fast"]').forEach(el => el.disabled = true);
+  resizeInput();
+  $(".feed").scrollTop = $(".feed").scrollHeight;
+}
+function plusMenu() {
+  const full = chat.attachments.length >= 8;
+  return sources.map(([symbol,title],i) => item("attach:"+i,symbol,title,"",false,full || offline ? "disabled" : "")).join("") +
+    (full ? '<small class="caption">已添加 8 个附件，移除后可以继续添加</small>' : "") +
+    item("plan","plan","计划模式",offline ? "重新连接后可用" : "",chat.plan,`aria-pressed="${chat.plan}" ${offline ? "disabled" : ""}`) +
+    `<hr><div class="caption">插件与技能</div>` +
+    (offline ? item("reconnect","refresh","重新连接电脑") : current.tools.map(i => item("pick:"+i,"plugin",...plugins[i],chat.plugin === i)).join("") ||
+      '<small class="caption">这台电脑的当前会话没有可用插件</small>');
+}
+function hostRows() {
+  return hosts.map(h => {
+    const active = h === current;
+    const status = active ? (offline ? "已断开" : "已连接") : "上次连接 " + h.last;
+    const extra = hosts.some(other => other !== h && other.name === h.name) ? h.original : h.note;
+    return `<div class="host ${active ? 'current' : ''}">
+      <button class="item fill" data-do="switch:${h.id}">
+        <span class="device">${icon(h.kind)}</span>
+        <span class="fill">
+          <b class="clip" style="display:block">${escapeHtml(h.name)}</b>
+          <span class="sub clip">${escapeHtml(status + (extra ? " · " + extra : ""))}</span>
+        </span>${active ? '<span class="accent">' + icon("check",true) + '</span>' : ''}
+      </button>
+      ${round("info:"+h.id,"more","管理"+h.name)}
+    </div>`;
+  }).join("");
+}
+function details(h) {
+  return `<div class="id"><span>配对时名称</span><b>${escapeHtml(h.original)}</b></div>
+    <div class="id"><span>中继域名</span><b>relay.example.org</b></div>`;
+}
+function sheet(title, body, back = "") {
+  return `<div class="sheet scroller" role="dialog" aria-label="${escapeHtml(title)}">
+    <header>${back ? round(back,"back","返回上一级") : "<i></i>"}<h2 class="clip">${escapeHtml(title)}</h2>
+      ${round("close","close","关闭")}</header>${body}</div>`;
+}
+function panelContent() {
+  switch (panel) {
+    case "plus":
+      return `<div class="sheet scroller" role="dialog" aria-label="添加附件与工具">${plusMenu()}</div>`;
+    case "picker": {
+      const [symbol,title,files] = sources[picker];
+      return sheet(title,`<div class="form">
+        <p>${picker === 0 ? "模拟拍照，不会打开相机。" : "可多选示例附件，不读取手机内容。最多 8 项，原文件合计最多 64 MiB。"}</p>
+        ${files.map(([name,desc],i) => item("mark:"+i,symbol,name,desc,selection.has(i),picker === 0 ? "disabled" : "")).join("")}
+        <button data-do="confirm-files" class="primary" ${selection.size ? "" : "disabled"}>${picker === 0 ? "使用照片" : "添加所选（" + selection.size + "）"}</button>
+        <button data-do="close" class="secondary">取消</button></div>`,"plus");
+    }
+    case "hosts":
+      return sheet("我的电脑", hostRows() + `<hr>${item("add","plus","添加电脑")}
+        ${current ? item("reconnect","refresh","重新连接当前电脑") : ""}
+        <div class="caption">点电脑名切换。点右侧 ⋯ 可直接编辑资料。</div>`);
+    case "info":
+      return sheet("电脑详情", `<div class="form">
+        <div class="id"><span>显示名称</span><b>${escapeHtml(target.name)}</b></div>
+        <div class="id"><span>备注</span><b>${escapeHtml(target.note || "未填写")}</b></div>
+        ${details(target)}
+        <div class="id"><span>连接</span><b>${current === target ? (offline ? "已断开" : "当前已连接") : "上次连接 " + target.last}</b></div>
+        </div><hr>${item("edit","edit","编辑信息与重命名")}
+        ${current !== target ? item("switch:"+target.id,"pc","切换到这台电脑") : ""}
+        <button class="item danger" data-do="remove">${icon("remove")}从本机移除</button>`, "hosts");
+    case "edit":
+      return sheet("编辑电脑信息", `<form class="form" id="edit">
+        <label for="name">显示名称</label>
+        <input id="name" maxlength="48" required autocomplete="off" value="${escapeHtml(target.name)}">
+        <label for="note">备注</label>
+        <textarea id="note" maxlength="120" placeholder="用途、位置等信息">${escapeHtml(target.note)}</textarea>
+        <p>仅在这部手机上显示，不会修改电脑系统名称。</p>
+        ${details(target)}
+        ${target.name !== target.original ? '<button type="button" class="restore" data-do="restore-name">使用配对时的名称</button>' : ""}
+        <button class="primary" type="submit">保存</button>
+        <button class="secondary" type="button" data-do="info">取消</button>
+        </form>`,"info");
+    case "remove":
+      return sheet("从本机移除？", `<div class="form">
+        <p>将移除「${escapeHtml(target.name)}」的配对记录和本机未发送的草稿。电脑上的会话和任务会保留。再次连接需要重新配对。</p>
+        ${details(target)}
+        ${target.note ? `<div class="id"><span>备注</span><b>${escapeHtml(target.note)}</b></div>` : ""}
+        <button data-do="forget" class="primary remove">确认移除</button>
+        <button data-do="info" class="secondary">取消</button></div>`,"info");
+    case "add":
+      return sheet("添加电脑", item("scan","scan","扫描二维码") + item("paste","link","粘贴配对链接") +
+        `<div class="form"><p>原型使用示例配对信息，不会打开相机或读取剪贴板。</p></div>`,"hosts");
+    case "pair":
+      return sheet("确认配对", `<div class="form"><p>${candidate.method}已识别示例电脑，请核对电脑名称与中继域名。</p>
+        ${details(candidate)}
+        <button data-do="pair" class="primary">确认配对并切换</button>
+        <button data-do="add" class="secondary">取消</button></div>`,"add");
+    case "options":
+      return sheet("更多选项", item("hosts","pc","管理电脑",current.name) +
+        (chat ? item("plan","plan","计划模式","",chat.plan,offline ? "disabled" : "") + item("new","edit","新建会话","",false,offline ? "disabled" : "") : "") +
+        "<hr>" + item(offline ? "reconnect" : "disconnect","pc",offline ? "重新连接" : "模拟断线") +
+        item("reset","refresh","还原示例","清除本页原型中的所有改动"));
+    case "model":
+      return sheet("Codex · 思考强度", ["中","高","极高"].map(x => item("level:"+x,"",x,"",x === chat.level)).join(""));
+    case "new":
+      return sheet("选择项目",item("create","folder",current.project,current.name));
+    default: return "";
+  }
+}
+function positionMenu() {
+  layer.style.bottom = panel === "plus" ?
+    ($(".phone").getBoundingClientRect().bottom - $(".tools").getBoundingClientRect().top) + "px" : "";
+}
+// Use one temporary history entry for the sheet, so Android Back dismisses it first.
+function show(next = "") {
+  toast();
+  panel = next;
+  try {
+    if (panel && !history.state?.sheet) history.pushState({sheet:true},"");
+  } catch {
+    // Local document viewers may restrict the history API. The on-screen controls still work.
+  }
+  renderNav();
+  renderApp();
+  app.classList.toggle("menu-open", panel === "plus");
+  app.inert = !!panel && panel !== "plus";
+  layer.classList.toggle("pop", panel === "plus");
+  layer.innerHTML = panelContent();
+  positionMenu();
+}
+function goBack() {
+  if (uploading) { handle("cancel-upload"); return; }
+  if (panel) show(({info:"hosts",edit:"info",remove:"info",add:"hosts",pair:"add",picker:"plus"})[panel]);
+  else if (chat) { chat = null; show(); }
+}
+window.addEventListener("popstate",goBack);
+window.addEventListener("keydown",event => { if (event.key === "Escape") goBack(); });
+window.addEventListener("resize",() => { resizeInput(); positionMenu(); });
+document.addEventListener("input",event => {
+  if (event.target.id === "draft") { chat.text = event.target.value; resizeInput(); }
+  if (event.target.id === "name") event.target.setCustomValidity("");
+});
+document.addEventListener("submit",event => {
+  event.preventDefault();
+  const clean = value => value.replace(/[\p{Cc}\p{Cf}]/gu," ").trim();
+  const name = clean($("#name").value);
+  if (!name) {
+    $("#name").setCustomValidity("请输入电脑名称");
+    $("#name").reportValidity();
+    return;
+  }
+  target.name = name;
+  target.note = clean($("#note").value);
+  show("hosts");
+  toast("已保存电脑信息");
+});
+function switchTo(h) {
+  if (current !== h) {
+    current = h;
+    offline = false;
+    current.last = "刚刚";
+    chat = null;
+  }
+  show();
+}
+function handle(action) {
+  if (uploading && !["cancel-upload","reset"].includes(action)) { toast("请先等待或取消上传"); return; }
+  const [name,arg] = action.split(":");
+  const id = Number(arg);
+  switch (name) {
+    case "scene":
+      if (id === 0) {
+        if (!current) { show("hosts"); return; }
+        chat ??= current.chats[0];
+        show("plus");
+      } else if (id === 1) show("hosts");
+      else {
+        target = hosts.find(h => h !== current) || current;
+        show(target ? "edit" : "add");
+      }
+      return;
+    case "reset": reset(); return;
+    case "close": show(); return;
+    case "plus": show(panel === "plus" ? "" : "plus"); return;
+    case "inbox": chat = null; show(); return;
+    case "open": chat = current.chats[id]; show(); return;
+    case "create":
+      chat = session("新会话",current.project);
+      current.chats.unshift(chat);
+      show(); return;
+    case "plan": chat.plan = !chat.plan; show(); return;
+    case "fast": chat.fast = !chat.fast; show(); toast(chat.fast ? "Fast 已开启" : "已切换到标准速度"); return;
+    case "level": chat.level = arg; show(); return;
+    case "attach":
+      picker = id;
+      selection = new Set(id === 0 ? [0] : []);
+      show("picker"); return;
+    case "mark":
+      if (picker === 0) return;
+      if (selection.has(id)) selection.delete(id);
+      else selection.add(id);
+      show("picker"); return;
+    case "confirm-files": {
+      const [symbol,,files] = sources[picker];
+      const next = [...chat.attachments,...Array.from(selection,i => [symbol,files[i][0],files[i][2] || 0])];
+      if (next.length > 8) { toast("一次最多添加 8 个附件"); return; }
+      if (next.reduce((sum,file) => sum + file[2],0) > 64) { toast("文件合计不能超过 64 MiB"); return; }
+      chat.attachments = next;
+      show();
+      toast("已添加示例附件");
+      return;
+    }
+    case "detach": chat.attachments.splice(id,1); show(); return;
+    case "pick": chat.plugin = chat.plugin === id ? null : id; show(); return;
+    case "unpick": chat.plugin = null; show(); return;
+    case "cancel-upload":
+      clearTimeout(uploading);
+      uploading = null;
+      show(); toast("已取消上传，草稿已保留"); return;
+    case "send":
+      if (chat.attachments.some(([kind]) => kind === "file")) {
+        uploading = setTimeout(() => { uploading = null; handle("sent"); },3000);
+        show();
+        return;
+      }
+      handle("sent"); return;
+    case "sent": {
+      const lines = [chat.plan ? "计划模式" : "", chat.plugin === null ? "" : "@" + plugins[chat.plugin][0],
+        ...chat.attachments.map(([,file]) => file), chat.text.trim()];
+      chat.messages.push(lines.filter(Boolean).join("\n"));
+      if (chat.title === "新会话") chat.title = (chat.text.trim() || chat.attachments[0][1]).slice(0,24);
+      chat.text = "";
+      chat.attachments = [];
+      chat.plugin = null;
+      show(); return;
+    }
+    case "restore-name":
+      $("#name").value = target.original;
+      $("#name").setCustomValidity("");
+      return;
+    case "info":
+      if (arg) target = hosts.find(h => h.id === id);
+      show("info"); return;
+    case "switch": switchTo(hosts.find(h => h.id === id)); return;
+    case "disconnect": offline = true; show(); return;
+    case "reconnect": offline = false; show(); toast("已模拟重新连接"); return;
+    case "forget":
+      hosts = hosts.filter(h => h !== target);
+      if (current === target) { current = null; chat = null; }
+      target = null;
+      show(hosts.length ? "hosts" : "");
+      toast("已移除这台示例电脑");
+      return;
+    case "scan": case "paste":
+      candidate = computer(serial,"开发机 " + serial,"DEV-0" + serial,"","刚刚",[0,2],"workspace");
+      candidate.method = name === "scan" ? "扫码" : "链接";
+      show("pair"); return;
+    case "pair":
+      hosts.push(candidate);
+      serial++;
+      switchTo(candidate);
+      candidate = null;
+      toast("已添加示例电脑"); return;
+    default: show(name);
+  }
+}
+document.addEventListener("click",event => {
+  if (event.target === layer) { show(); return; }
+  const button = event.target.closest("button[data-do]");
+  if (button) handle(button.dataset.do);
+  else if (panel === "plus" && event.target.closest("#app")) show();
+});
+$(".reset").insertAdjacentHTML("afterbegin",icon("refresh",true));
+reset();
+</script>
+</body>
+</html>

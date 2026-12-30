@@ -42,6 +42,7 @@ function createRemoteServices({ app, ipcMain, configStore, credentialCodec, chan
     newSession: (cwd) => channelManager.newSession(cwd),
     createRemoteSession: (cwd) => channelManager.createRemoteSession(cwd),
     changeRemoteSetting: (...args) => channelManager.changeRemoteSetting(...args),
+    composerTools: (file, refresh) => require("./remote-composer").readComposerTools(channelManager.pool, file, refresh),
     readOlderPage: (file, cursor) => channelManager.historyStore.readOlderPage(file, cursor),
     hostName: require("node:os").hostname(),
     readProjectFile: ({ cwd, path: target }) => remoteFileReader.read({ cwd, target }),
