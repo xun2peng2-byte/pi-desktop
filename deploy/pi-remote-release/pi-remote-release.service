@@ -1,0 +1,32 @@
+[Unit]
+Description=PI Remote Android release service
+After=network-online.target
+
+[Service]
+User=pirelease
+Group=pirelease
+WorkingDirectory=/opt/pi-remote-release
+ExecStart=/usr/bin/python3 -B -u /opt/pi-remote-release/receiver.py
+Restart=on-failure
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ReadWritePaths=/var/lib/pi-remote-release/work /srv/pi-remote-delivery
+InaccessiblePaths=-/var/lib/ink-release -/var/lib/inkreader -/var/lib/inkreader-signing
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+LimitCORE=0
+MemoryMax=768M
+TasksMax=96
+CPUQuota=100%
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

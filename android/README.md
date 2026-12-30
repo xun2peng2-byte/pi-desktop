@@ -93,15 +93,11 @@ Windows 发布密钥在 `%LOCALAPPDATA%\PI Desktop\android-signing`。密钥文�
 
 ## 发布
 
-在 Windows 的仓库根目录运行。常规发版只需最后一条命令，使用 PI Desktop 已保存的个人站点 SSH 密钥连接和本机原始签名密钥。
+从任意电脑登录仓库所有者账号，进入 [PI Remote 安卓发布](https://github.com/xun2peng2-byte/pi-desktop/actions/workflows/android-release.yml)。发起后可以关机，个人服务器需在线。
 
-```powershell
-pnpm publish:android --check
-pnpm publish:android --build-only --notes="仅构建和验证当前版本"
-pnpm publish:android --deploy-only
-pnpm publish:android --notes="本次更新说明"
-```
+1. 点 **Run workflow**，选择 main 和 **verify**，填写更新说明。工作流自动选择高于线上的版本。个人服务器签名并核对证书，下载页暂时不变。
+2. 成功后在运行摘要中核对版本、提交和 SHA-256，记下 `verified_run`。管理员可从个人服务器的受限候选目录获取签名 APK 进行覆盖安装测试。GitHub 上的 unsigned 构建产物不能安装或分发。
+3. 再次选择 main 和 **publish**，填写上一次的 `verified_run` 数字。服务器会发布已验证的同一份 APK 和更新说明。main 变化后需要重新演练。
+4. 确认摘要中 `published` 为 true，核对[下载页](https://sub.superlower.bond/pi-desktop/android/)及[更新清单](https://sub.superlower.bond/pi-desktop/android/latest.json)。
 
-`--check` 只核对连接和下载页。分步发版时先手动提高 `app/build.gradle` 中的版本号和 versionCode，使用 `--build-only` 生成本地包，验收后用 `--deploy-only` 发布原包。常规命令会在本地版本不足时自动提升到高于站点的补丁版本和 versionCode，再测试、签名、发布。请保留更新后的版本文件和下载页。
-
-发布工具会在 `release/android/before-*` 备份原下载页、原清单及要替换的资源，先上传带版本号的 APK 和校验文件，核对公网内容后再更新下载页，最后切换 `android/latest.json`。保留已发布 APK，同一版本不可覆盖为不同内容。需要修复已安装版本时请发布更高版本。桌面版与中继单独发布，详见[站点说明](../deploy/pi-desktop-site/README.md)。
+持有原始密钥的 Windows 电脑仍可使用 `pnpm publish:android --build-only` 本机签名测试。旧版直接上传命令仅适用于未启用独立签名服务的站点。详见[发布维护说明](../deploy/pi-remote-release/README.md)。

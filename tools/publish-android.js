@@ -128,6 +128,9 @@ async function publish({ info, name, json, apk, sum, page }, { read, put }) {
   const previous = await read("android/latest.json");
   const oldPage = await read("android/index.html");
   if (!oldPage) throw new Error("未找到原安卓下载页，请核对发布目录");
+  if (previous && !previous.equals(await publicFile("android/latest.json"))) {
+    throw new Error("站点已切换发布目录，请使用 GitHub Actions 的 PI Remote 安卓发布流程");
+  }
   if (previous) {
     const old = JSON.parse(previous);
     if (old.versionCode >= info.versionCode || compareVersions(old.versionName, info.versionName) >= 0)
