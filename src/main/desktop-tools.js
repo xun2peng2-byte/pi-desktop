@@ -82,6 +82,10 @@ class DesktopTools extends ExternalMcpServer {
     return !!this.artifacts?.isPlanSession(this.session().sessionFile);
   }
 
+  get fullAccess() {
+    return this.session().fullAccess === true && !this.planTurn && !this.isPlan();
+  }
+
   ask(form, signal) {
     if (signal?.aborted || !this.emitUi) return Promise.resolve({ cancelled: true });
     const id = "desktop-" + randomUUID();
@@ -177,6 +181,7 @@ class DesktopTools extends ExternalMcpServer {
       if (!this.workerOnly) await this.beforeTool?.(name, current);
       signal.throwIfAborted();
       const latest = this.session();
+      if (current.fullAccess && !latest.fullAccess) throw new Error("完全权限已关闭，请重新发起操作");
       if (epoch !== this.approvalEpoch || latest.sessionFile !== sessionFile || latest.mode !== current.mode || !latest.busy || !latest.running) throw new Error("会话已切换");
       desktopPolicy({ ...latest, plan: this.planTurn || this.isPlan() }).check(name, args);
       const options = { cwd, sessionFile, toolCallId: context.toolCallId || "" };

@@ -17,6 +17,7 @@ function setup(t, options = {}) {
   const activeSettings = readGeneralSettings(store.read(), root);
   registerGeneralSettingsIpc({
     ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
+    sendToRenderer: options.sendToRenderer,
     configStore: store, defaultCwd: root, activeSettings, platform: options.platform || "win32",
     getAgentKernel: () => ({ id: "pi" }),
     openers: { listDefaultOpeners: async () => [{ id: "pycharm", label: "PyCharm" }] },
@@ -32,9 +33,42 @@ test("new installations keep native agents and system file openers", async (t) =
   const info = await invoke("get");
   assert.equal(info.settings.emptyProjectCwd, root);
   assert.equal(info.settings.agentEnvironment, "native");
+  assert.equal(info.settings.fullAccess, false);
   assert.equal(info.settings.defaultFileOpener, "system");
   assert.equal(info.restartRequired, false);
   assert.deepEqual(info.distributions, ["Ubuntu"]);
+});
+
+test("完全权限需要显式确认，跨重启保留，关闭不改原有权限或依赖其他设置校验", async t => {
+  const events = [];
+  const config = { generalSettings: { fullAccess: "true", reviewModel: "mock/test", emptyProjectCwd: "missing" },
+    codexPermissions: { a: "read-only" }, dbAgentPermissions: { defaultMode: "ask" } };
+  const { invoke, store, root } = setup(t, { config, sendToRenderer: (...args) => events.push(args) });
+  assert.equal(store.getFullAccess(), false);
+  for (const patch of [{ fullAccess: true }, { fullAccess: "true", confirmed: true }, { fullAccess: true, confirmed: true, reviewModel: "" }])
+    assert.equal((await invoke("save", patch)).ok, false);
+  assert.deepEqual(events, []);
+  const result = await invoke("save", { fullAccess: true, confirmed: true });
+  assert.equal(result.settings.fullAccess, true);
+  assert.equal(result.restartRequired, false);
+  assert.equal(new AppConfigStore(store.file, root).getFullAccess(), true);
+  assert.deepEqual(events, [["pi:event", { type: "__full_access__", enabled: true }]]);
+  assert.equal((await invoke("save", { fullAccess: false })).settings.fullAccess, false);
+  assert.equal(store.getFullAccess(), false);
+  assert.deepEqual(store.read().codexPermissions, config.codexPermissions);
+  assert.deepEqual(store.read().dbAgentPermissions, config.dbAgentPermissions);
+  assert.equal(store.read().generalSettings.reviewModel, "mock/test");
+  store.writeStrict = () => { throw new Error("disk full"); };
+  assert.equal((await invoke("save", { fullAccess: true, confirmed: true })).ok, false);
+  assert.equal(store.getFullAccess(), false);
+  assert.equal(events.length, 2);
+});
+
+test("异步保存其他设置不能恢复已关闭的完全权限", async t => {
+  const { invoke, store } = setup(t, { check: async () => invoke("save", { fullAccess: false }) });
+  await invoke("save", { fullAccess: true, confirmed: true });
+  assert.equal((await invoke("save", { agentEnvironment: "wsl" })).ok, true);
+  assert.equal(store.getFullAccess(), false);
 });
 
 test("directory and environment persist without changing the running workspace", async (t) => {

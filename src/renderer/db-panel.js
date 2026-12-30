@@ -165,6 +165,7 @@ window.DbPanel = (() => {
     ctx = context;
     ctx.api.onDbDriverProgress(onDriverProgress);
     if (ctx.api.onDbAgentPermissionsChanged) ctx.api.onDbAgentPermissionsChanged(applyAgentPermissions);
+    window.addEventListener("pi:full-access", () => applyAgentPermissions(dp.agentPermissions));
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && dp.open && !document.querySelector(".modal-overlay:not(.hidden)")) {
         // 标签页模式：数据库标签不是当前标签时不响应
@@ -510,6 +511,7 @@ window.DbPanel = (() => {
 
   function agentModeOf(src) {
     if (src && src.readOnly) return { mode: "readonly", origin: "protected" };
+    if (ctx.state.fullAccess) return { mode: "full", origin: "fullAccess" };
     const own = src && dp.agentPermissions.sources && dp.agentPermissions.sources[src.id];
     return own ? { mode: own, origin: "source" } : { mode: dp.agentPermissions.defaultMode || "readonly", origin: "default" };
   }
@@ -525,9 +527,10 @@ window.DbPanel = (() => {
   function renderAgentPermissionButton() {
     const button = panelEl() && panelEl().querySelector("[data-action=\"agent-permission\"]");
     if (!button) return;
-    const mode = dp.agentPermissions.defaultMode || "readonly";
+    const mode = ctx.state.fullAccess ? "full" : dp.agentPermissions.defaultMode || "readonly";
     button.dataset.mode = mode;
-    button.querySelector(".dbp-agent-perm-label").textContent = `AI 权限：${AGENT_MODE_LABELS[mode] || mode}`;
+    button.dataset.tip = ctx.state.fullAccess ? "完全权限已开启，数据源只读保护仍有效" : "AI 修改数据库的全局默认权限；可在数据源右键菜单里单独设置";
+    button.querySelector(".dbp-agent-perm-label").textContent = ctx.state.fullAccess ? "AI 完全权限" : `AI 权限：${AGENT_MODE_LABELS[mode] || mode}`;
   }
 
   function applyAgentPermissions(settings) {

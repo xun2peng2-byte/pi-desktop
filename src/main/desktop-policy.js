@@ -20,9 +20,9 @@ function settingRequest(command, backend) {
   return { type, mode, confirmed: command.confirmed === true };
 }
 
-function desktopPolicy({ backend, mode, plan }) {
-  const restricted = !!plan || mode === "plan" || mode === "read-only";
-  const full = backend === "codex" ? mode === "danger-full-access" : backend === GOOGLE && mode === "auto";
+function desktopPolicy({ backend, mode, plan, fullAccess }) {
+  const restricted = !!plan || mode === "plan" || (mode === "read-only" && fullAccess !== true);
+  const full = fullAccess === true || (backend === "codex" ? mode === "danger-full-access" : backend === GOOGLE && mode === "auto");
   return {
     restricted, full,
     check(name, args) {

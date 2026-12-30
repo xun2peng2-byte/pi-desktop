@@ -2,8 +2,8 @@
 
 const { randomUUID } = require("node:crypto");
 
-// Server initiated requests are independent of outgoing JSON-RPC ids. No
-// automatic grants, session-wide approvals or execution of client-side tools.
+// Server initiated requests are independent of outgoing JSON-RPC ids.
+// Global full access only applies to the matching local turn, never to user input.
 class CodexRequests {
   constructor(reply, emit) {
     this.reply = reply;
@@ -17,12 +17,14 @@ class CodexRequests {
     this.emit({ type: "extension_ui_request", id, ...form });
   }
 
-  receive({ method, id, params }, threadId, permissionMode, desktopTurnId) {
+  receive({ method, id, params }, threadId, permissionMode, desktopTurnId, fullAccessTurnId) {
     const p = params || {};
     if (p.threadId && p.threadId !== threadId) return false;
+    const auto = permissionMode === "danger-full-access" && fullAccessTurnId &&
+      p.threadId === threadId && p.turnId === fullAccessTurnId;
     if (method === "item/commandExecution/requestApproval" || method === "item/fileChange/requestApproval") {
-      if (permissionMode === "read-only") {
-        this.reply(id, { decision: "decline" });
+      if (auto || permissionMode === "read-only") {
+        this.reply(id, { decision: auto ? "accept" : "decline" });
         return true;
       }
       const command = method.includes("commandExecution");
@@ -31,8 +33,8 @@ class CodexRequests {
         message: info || "本次操作需要额外权限。" },
       response => this.reply(id, { decision: response.confirmed === true && !response.cancelled ? "accept" : "decline" }));
     } else if (method === "item/permissions/requestApproval") {
-      if (permissionMode === "read-only") {
-        this.reply(id, { permissions: {}, scope: "turn" });
+      if (auto || permissionMode === "read-only") {
+        this.reply(id, { permissions: auto ? p.permissions || {} : {}, scope: "turn" });
         return true;
       }
       this.ask(id, { method: "confirm", title: "仅在本轮允许 Codex 使用这些权限？",
@@ -69,6 +71,10 @@ class CodexRequests {
           p._meta?.codex_approval_kind === "mcp_tool_call" &&
           p.requestedSchema?.type === "object" && !Object.keys(p.requestedSchema.properties || {}).length &&
           !p.requestedSchema.required?.length) {
+        if (auto) {
+          this.reply(id, { action: "accept", content: {} });
+          return true;
+        }
         this.ask(id, { method: "confirm", title: "允许 Codex 本次调用桌面工具？",
           message: [p.message, JSON.stringify(p._meta.tool_params || {}, null, 2)].filter(Boolean).join("\n").slice(0, 3500) },
         response => this.reply(id, response.confirmed === true && !response.cancelled

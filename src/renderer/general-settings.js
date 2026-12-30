@@ -56,6 +56,7 @@ const GeneralSettings = (() => {
     PiTranscriptView.subscribe(renderTranscriptView);
     renderBusyEnter();
     SendMode.subscribe(renderBusyEnter);
+    window.addEventListener("pi:full-access", () => renderFullAccess());
     overlay.addEventListener("click", (event) => { if (event.target === overlay) close(); });
     document.addEventListener("keydown", (event) => {
       if (event.defaultPrevented || !overlay || overlay.classList.contains("hidden")) return;
@@ -256,12 +257,48 @@ const GeneralSettings = (() => {
     return `${sessionModel}\u0000${models}\u0000${JSON.stringify(data)}`;
   }
 
+  function renderFullAccess() {
+    const button = field("full-access");
+    if (!button) return;
+    const enabled = state.fullAccess === true;
+    button.setAttribute("aria-pressed", String(enabled));
+    field("access-status").textContent = enabled ? "已开启" : "已关闭";
+    field("review-model").closest(".pv-select").querySelector(".pv-select-trigger").disabled = enabled;
+    field("review-description").textContent = enabled
+      ? "完全权限已开启，已暂停辅助审查。关闭完全权限后恢复原设置。"
+      : "默认在本机分析。选用 Pi 模型会发送经筛选的用户目标和操作类别，额外消耗 Token。高危操作始终需要确认。";
+  }
+
+  async function toggleFullAccess() {
+    if (busy || closing) return;
+    const enabled = !state.fullAccess;
+    busy = true;
+    try {
+      if (enabled && !await confirmDialog({
+        title: "开启完全权限？",
+        message: "所有项目的 AI 都可直接执行命令、联网、读写项目外文件、调用工具和修改数据库。高危操作也不再询问，包括已配对设备和已启用的终端 MCP 发起的操作。\n\n此设置会覆盖会话、SSH 和数据库的 AI 权限，保留计划模式和数据源只读保护。关闭后恢复原设置。",
+        okText: "开启完全权限", danger: true,
+      })) return;
+      field("full-access").disabled = true;
+      const result = await api.saveGeneralSettings({ fullAccess: enabled, confirmed: enabled });
+      if (!result?.ok || result.settings?.fullAccess !== enabled) throw new Error(result?.error || "权限设置未生效");
+      info = { ...info, ...result };
+      renderFullAccess();
+      toast(enabled ? "已开启完全权限" : "已恢复原有权限设置", "info");
+    } catch (error) {
+      showErrorToast("无法更改完全权限", String(error.message || error));
+    } finally {
+      busy = false;
+      field("full-access").disabled = false;
+    }
+  }
+
   function terminalMarkup(settings, aiModels, titleModels) {
     const models = [{ value: "", label: "本地规则审查" }, ...aiModels.slice(1).filter(m => !/^(codex-app-server|antigravity-acp)\//.test(m.value))];
     if (settings.reviewModel && !models.some(m => m.value === settings.reviewModel))
       models.push({ value: settings.reviewModel, label: settings.reviewModel + "（不可用）" });
     return '<div class="general-settings-rows">' +
-        `<div class="general-settings-row"><div><span>SSH 与数据库辅助审查</span><p>默认在本机分析。选用 Pi 模型会发送经筛选的用户目标和操作类别，额外消耗 Token。高危操作始终需要确认。</p></div>` +
+        `<div class="general-settings-row"><div><span>SSH 与数据库辅助审查</span><p id="general-review-description"></p></div>` +
           `<div class="general-settings-control">${select("review-model", settings.reviewModel, models, "辅助审查模型")}</div></div>` +
         `<details class="tool-review-history"><summary>最近审查记录（${info.reviews?.length || 0}）</summary>${(info.reviews || []).map(row =>
           "<p>" + escapeHtml(new Date(row.at).toLocaleString() + " · " + row.label) + "</p>").join("")}</details>` +
@@ -294,6 +331,8 @@ const GeneralSettings = (() => {
     if (settings.wslDistribution && !info.distributions.includes(settings.wslDistribution)) distributions.push({ value: settings.wslDistribution, label: `${settings.wslDistribution}（未检测到）` });
     field("workspace").innerHTML =
       '<div class="general-settings-rows">' +
+        '<div class="general-settings-row"><div><span>完全权限</span><p id="general-access-desc">跳过聊天工具、SSH 和数据库的逐次审批，包括高危操作。保留计划模式和数据源只读保护。Codex 从下一轮起应用。</p></div>' +
+          '<div class="general-settings-control"><span id="general-access-status"></span><button id="general-full-access" class="btn general-settings-toggle" type="button" aria-label="完全权限" aria-describedby="general-access-desc" aria-pressed="false"></button></div></div>' +
         '<div class="general-settings-row"><div><label for="general-directory">无项目任务文件夹</label><p>未选择项目时，智能体使用的工作目录。已有文件和会话保留在原处。</p></div>' +
           `<div class="general-settings-control"><input id="general-directory" type="text" spellcheck="false" value="${escapeHtml(settings.emptyProjectCwd)}"><button class="btn" id="general-pick-directory" type="button">更改</button></div></div>` +
         '<div class="general-settings-row"><div><span id="general-opener-label">默认文件打开位置</span><p>点击代码/文本文件或文件夹时，使用此应用打开；Office 文档、PDF、图片、音视频等文件仍使用系统默认应用。</p></div>' +
@@ -308,6 +347,8 @@ const GeneralSettings = (() => {
       '<p id="general-status" class="general-settings-status" role="status"></p><p id="general-error" class="general-settings-error" role="alert" hidden></p>' +
       '<div class="modal-buttons" id="general-actions" hidden><button class="btn btn-send" id="general-restart" type="button">立即重启</button></div>';
     field("terminal-settings").innerHTML = terminalMarkup(settings, aiModels, titleModels);
+    field("full-access").onclick = toggleFullAccess;
+    renderFullAccess();
     field("restart").onclick = () => requestAppRelaunch(600, { skipConfirm: true });
     field("pick-directory").onclick = () => pick("directory", () => api.pickEmptyProjectDirectory());
     field("pick-application").onclick = () => pick("custom", () => api.pickDefaultApplication());
@@ -370,6 +411,7 @@ const GeneralSettings = (() => {
       const expectedSig = renderSignature(info);
       if (expectedSig !== lastRenderSig && !pendingGroups().length) render();
       selectPage(target);
+      if (page === "workspace") field("workspace").scrollTop = 0;
       field("close").focus();
       api.getGeneralSettings().then((next) => {
         if (seq !== openSeq || !next || !next.ok) return;

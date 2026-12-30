@@ -12,6 +12,7 @@ const INTELLIGENT_UI_MODES = ["rich", "simple", "off"];
 function readGeneralSettings(config, defaultCwd) {
   const value = config.generalSettings || {};
   return {
+    fullAccess: value.fullAccess === true,
     agentEnvironment: value.agentEnvironment === "wsl" ? "wsl" : "native",
     wslDistribution: typeof value.wslDistribution === "string" ? value.wslDistribution : "",
     emptyProjectCwd: typeof value.emptyProjectCwd === "string" && value.emptyProjectCwd.trim() ? value.emptyProjectCwd : defaultCwd,
@@ -27,7 +28,7 @@ function readGeneralSettings(config, defaultCwd) {
   };
 }
 
-function registerGeneralSettingsIpc({ ipcMain, configStore, defaultCwd, activeSettings, openers, dialog, BrowserWindow, getWindow,
+function registerGeneralSettingsIpc({ ipcMain, configStore, defaultCwd, activeSettings, openers, dialog, BrowserWindow, getWindow, sendToRenderer,
   platform = process.platform, createEnvironment = (options) => new AgentEnvironment(options) }) {
   const current = () => readGeneralSettings(configStore.read(), defaultCwd);
   const parent = (event) => BrowserWindow.fromWebContents(event.sender) || getWindow();
@@ -74,10 +75,21 @@ function registerGeneralSettingsIpc({ ipcMain, configStore, defaultCwd, activeSe
   ipcMain.handle("generalSettings:save", async (_event, patch) => {
     try {
       if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("无效设置");
+      // 权限开关独立保存。即使原工作目录或默认应用已失效，也能随时撤销授权。
+      if (Object.hasOwn(patch, "fullAccess")) {
+        if (typeof patch.fullAccess !== "boolean" || Object.keys(patch).some(key => !["fullAccess", "confirmed"].includes(key)))
+          throw new Error("请单独设置完全权限");
+        if (patch.fullAccess && patch.confirmed !== true) throw new Error("请先确认开启完全权限");
+        const config = configStore.read();
+        config.generalSettings = { ...config.generalSettings, fullAccess: patch.fullAccess };
+        configStore.writeStrict(config);
+        sendToRenderer?.("pi:event", { type: "__full_access__", enabled: patch.fullAccess });
+        return { ok: true, ...snapshot() };
+      }
       const previous = current();
       const next = { ...previous };
       for (const key of Object.keys(next)) {
-        if (!(key in patch)) continue;
+        if (!Object.hasOwn(patch, key)) continue;
         if (typeof patch[key] !== "string" || patch[key].includes("\0")) throw new Error("设置值必须是有效文本");
         next[key] = patch[key].trim();
       }
@@ -106,7 +118,7 @@ function registerGeneralSettingsIpc({ ipcMain, configStore, defaultCwd, activeSe
       }
       // Re-read after async validation so unrelated configuration updates are preserved.
       const config = configStore.read();
-      config.generalSettings = next;
+      config.generalSettings = { ...next, fullAccess: config.generalSettings?.fullAccess === true };
       if (previous.emptyProjectCwd !== next.emptyProjectCwd) {
         config.emptyProjectDirectories = [...new Set([...(config.emptyProjectDirectories || []), previous.emptyProjectCwd, next.emptyProjectCwd])];
         if (config.lastCwd === previous.emptyProjectCwd) config.lastCwd = next.emptyProjectCwd;

@@ -9,6 +9,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { LocalBridge } = require("./local-bridge");
 const { classifyCommand, decide, normalizeMode, DEFAULT_MODE, MODE_LABELS } = require("./ssh-permissions");
+const { reviewer, assess } = require("./tool-review");
 const { errorText } = require("./error-text");
 const { historyDirectory, titleFromFile, listConversations, extractText, toolEndEvent, readConversation, prepareConversation } = require("./ssh-assistant-history");
 
@@ -250,7 +251,7 @@ class SshAssistant {
     lines.push(`Shell：${shellName}${shell.integration ? "（已启用命令跟踪：能拿到退出码与当前目录）" : "（未启用命令跟踪：命令结束按输出静默判断，拿不到退出码）"}`);
     lines.push(`当前目录：${shell.cwd || info.home || "未知"}`);
     lines.push(`终端状态：${shell.busy() ? `忙（${shell.busy()}）` : "空闲，停在提示符"}`);
-    lines.push(`权限模式：${MODE_LABELS[state.mode]}`);
+    lines.push(`权限模式：${reviewer.fullAccess ? "完全权限，命令直接执行" : MODE_LABELS[state.mode]}`);
     const recent = shell.recentText(CONTEXT_OUTPUT_CHARS).trim();
     lines.push(`最近终端输出（末尾 ${CONTEXT_OUTPUT_CHARS} 字符内）：`);
     lines.push("```", recent || "（空）", "```", "</terminal_context>");
@@ -473,11 +474,10 @@ class SshAssistant {
     const busy = shell.busy();
     if (busy) return { ok: true, status: "busy", message: `终端暂时不能执行命令：${busy}。可以先用 terminal_read 查看终端在做什么。` };
 
-    const { reviewer, assess } = require("./tool-review");
     const input = { tool: "SSH", command, classification, intent: state.userGoal };
-    const review = state.mode === "readonly" ? assess(input) : await reviewer.review(input);
+    const review = state.mode === "readonly" && !reviewer.fullAccess ? assess(input) : await reviewer.review(input);
     if (signal?.aborted || state.controller.signal.aborted) return { ok: true, status: "cancelled", message: "已取消" };
-    const verdict = decide(state.mode, classification, state.rules);
+    const verdict = review.fullAccess ? { action: "allow" } : decide(state.mode, classification, state.rules);
     if (verdict.action === "deny") {
       reviewer.record(review, "denied");
       return { ok: true, status: "denied", message: `${verdict.reason}（${classification.reasons.join("；") || classification.level}）。如需执行，请用户切换权限模式或自己在终端里执行。` };
@@ -508,7 +508,8 @@ class SshAssistant {
     }
     if (signal?.aborted || state.controller.signal.aborted) return { ok: true, status: "cancelled", message: "已取消" };
     const finalReview = finalCommand === command ? review : assess({ tool: "SSH", command: finalCommand, intent: state.userGoal });
-    const updated = decide(state.mode, classifyCommand(finalCommand), state.rules);
+    const updated = review.fullAccess ? { action: reviewer.fullAccess ? "allow" : "deny" }
+      : decide(state.mode, classifyCommand(finalCommand), state.rules);
     if (updated.action === "deny" || (approvedBy === "auto" && updated.action === "ask")) {
       reviewer.record(finalReview, "denied");
       return { ok: true, status: "denied", message: "当前权限不允许执行该命令" };

@@ -23,6 +23,7 @@ function clampedSetting(option, envName, min, max, fallback, isValid = Number.is
 }
 
 function createChannelManager(deps) {
+  const isFullAccess = () => deps.permissionStore?.getFullAccess?.() === true;
   const {
     fs,
     resolvePiCli,
@@ -280,6 +281,7 @@ function createChannelManager(deps) {
   });
 
   const runtime = createChannelRuntime({
+    isFullAccess, planModeStore: deps.planModeStore,
     pool,
     state,
     kernels,
@@ -420,6 +422,7 @@ function createChannelManager(deps) {
       : null;
     const desktop = (isAcp || isCodex || deps.workersEnabled?.()) ? deps.createDesktopTools?.(() => ({
       backend: targetBackend, cwd, sessionFile: client.session?.file || client.sessionFile || channel.sessionFile,
+      fullAccess: isFullAccess(),
       mode: client.session?.permissionMode || client.acpState?.currentMode,
       running: client.running && !channel.dead, busy: client.busy || client.streaming || channel.streaming || channel.promptPending,
     }), !isAcp && !isCodex) : null;
@@ -678,6 +681,7 @@ function createChannelManager(deps) {
         ...bundle,
         // RPC 快照不包含桌面端自动续跑的等待期，重挂时以频道的实时状态为准。
         state: bundle.state && { ...bundle.state, planMode: !!deps.planModeStore?.isOn(channel.sessionFile), backend: channel.backend, isStreaming: channel.streaming,
+          fullAccess: isFullAccess(),
           ...(channel.selectionError ? { model: null, selectionError: channel.selectionError } : {}) },
         errors: channel.selectionError ? [...bundle.errors, channel.selectionError] : bundle.errors,
         kernels: kernels.describe(),

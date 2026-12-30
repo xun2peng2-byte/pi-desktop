@@ -347,6 +347,7 @@ window.DbPanelSources = {
   function agentPermissionLabel(src) {
     const { mode, origin } = agentModeOf(src);
     if (origin === "protected") return "只读保护";
+    if (origin === "fullAccess") return "完全权限";
     return origin === "default" ? `跟随全局（${AGENT_MODE_LABELS[mode]}）` : AGENT_MODE_LABELS[mode];
   }
 
@@ -356,6 +357,10 @@ window.DbPanelSources = {
     const isDefault = target === "default";
     if (!isDefault && target.readOnly) {
       env.ctx.toast(`「${target.name}」已开启只读保护，AI 不能修改；如需放开，先在「编辑数据源」里关闭只读保护`, "warning", 4200);
+      return;
+    }
+    if (env.ctx.state.fullAccess) {
+      env.ctx.toast("请先在「设置 → 工作环境」关闭完全权限，再修改数据库 AI 权限。", "info");
       return;
     }
     const current = isDefault ? dp.agentPermissions.defaultMode || "readonly" : (dp.agentPermissions.sources || {})[target.id] || "inherit";

@@ -42,7 +42,7 @@ export default function desktopIntegration(pi: ExtensionAPI) {
     if (policy.toolPolicy(event.toolName).exposure === "hidden") return { block: true, reason: "桌面工具策略已禁用此工具（包含嵌套调用）" };
     // MCP annotations 来自服务端，不能以 readOnlyHint 替代用户授权。
     if (event.toolName.startsWith("mcp__")) {
-      if (!ctx.hasUI || !await ctx.ui.confirm("MCP 工具调用授权", `允许 ${event.toolName}？服务端权限提示未经验证；该操作可能修改文件或远程数据。`, { signal: ctx.signal })) {
+      if (!ctx.hasUI || !await ctx.ui.confirm(policy.APPROVAL_TITLES.mcp, `允许 ${event.toolName}？服务端权限提示未经验证；该操作可能修改文件或远程数据。`, { signal: ctx.signal })) {
         return { block: true, reason: "用户未授权 MCP 工具调用" };
       }
     }

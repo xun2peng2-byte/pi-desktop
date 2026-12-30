@@ -36,7 +36,7 @@ const FEATURE_SPECS = Object.freeze([
   {
     id: "database",
     label: "数据库",
-    description: "列出已保存数据源、查看实时表结构、执行只读查询，并按数据源 AI 权限执行修改（写操作沿用桌面确认弹窗）。",
+    description: "列出已保存数据源、查看实时表结构、执行只读查询，并按桌面 AI 权限执行修改。数据源只读保护始终有效。",
     tools: ["database"],
     defaultEnabled: true,
   },
@@ -332,7 +332,7 @@ function buildToolDefinitions() {
           "Discover and query databases saved in pi-desktop without handling credentials. " +
           "Actions: list returns a credential-free source catalog; schema without scope enumerates live databases/schemas on a source, " +
           "while schema with scope returns table/column metadata; query executes one restricted read-only SQL statement (max 200 rows); " +
-          "execute runs one data-changing statement governed by the source's AI permission in pi-desktop (readonly: rejected; ask: prompts user confirmation in pi-desktop; full: runs directly, destructive statements still prompt).",
+          "execute runs one data-changing statement governed by the source's AI permission in pi-desktop (readonly: rejected; ask: prompts user confirmation; full: direct except destructive statements, which prompt unless permissionOrigin is fullAccess).",
         annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
         inputSchema: {
           type: "object",

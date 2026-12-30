@@ -3,6 +3,7 @@
 const { LocalBridge } = require("../local-bridge");
 const { errorText } = require("../error-text");
 const { decide, effectiveMode } = require("./agent-permissions");
+const { reviewer, assess } = require("../tool-review");
 
 const MAX_REQUEST_BYTES = 128 * 1024;
 const MAX_SQL_BYTES = 32 * 1024;
@@ -411,7 +412,7 @@ function createDatabaseAgentService(options) {
 
   const loadPermissions = typeof options.loadPermissions === "function" ? options.loadPermissions : () => null;
   const describeSource = (source, permissions) => {
-    const effective = effectiveMode(permissions, source);
+    const effective = effectiveMode(permissions, source, reviewer.fullAccess);
     return {
       ...publicSource(source, options.getStatus ? options.getStatus(source.id) : null),
       permission: effective.mode,
@@ -460,7 +461,6 @@ function createDatabaseAgentService(options) {
         return { action, source: safeSource, ...described };
       }
 
-      const { reviewer, assess } = require("../tool-review");
       if (action === "query") {
         const sql = validateReadOnlySql(request.sql, source.type);
         const maxRows = clampRows(request.maxRows);
@@ -471,9 +471,10 @@ function createDatabaseAgentService(options) {
 
       if (action === "execute") {
         if (typeof options.write !== "function") throw new Error("当前版本不支持数据库写操作");
-        const effective = effectiveMode(permissions, source);
+        const effective = effectiveMode(permissions, source, reviewer.fullAccess);
         if (effective.mode === "readonly") {
           reviewer.record(assess({ tool: "数据库", classification: { level: "write" } }), "denied");
+          if (effective.origin === "protected") throw new Error("该数据源已开启只读保护，完全权限也不能修改。这条 SQL 未执行，请勿绕过。");
           throw new Error(`${decide(effective, "write").reason}，这条 SQL 未执行。需要修改时请用户在数据库面板把该数据源的 AI 权限切换为「修改需确认」或「允许修改」；不要改用其他工具或命令绕过。`);
         }
         const classified = classifyWriteSql(request.sql, source.type);
@@ -508,8 +509,8 @@ function createDatabaseAgentService(options) {
         signal?.throwIfAborted();
         const current = Object.values(options.loadSources() || {}).find(s => s?.id === source.id);
         const changed = !current || ["type", "host", "port", "database", "user", "username", "file", "sshConnectionId"].some(k => current[k] !== source[k]);
-        const refreshed = decide(effectiveMode(loadPermissions(), current), classified.level);
-        if (changed || refreshed.action === "deny" || (refreshed.action === "ask" && approvedBy !== "user")) {
+        const refreshed = decide(effectiveMode(loadPermissions(), current, reviewer.fullAccess), classified.level);
+        if (changed || (review.fullAccess && !reviewer.fullAccess) || refreshed.action === "deny" || (refreshed.action === "ask" && approvedBy !== "user")) {
           reviewer.record(review, "denied");
           throw new Error("数据源权限已更改，SQL 未执行");
         }

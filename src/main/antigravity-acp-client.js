@@ -960,6 +960,7 @@ class AntigravityAcpAdapter extends EventEmitter {
     transcriptPollMs = BRAIN_TRANSCRIPT_POLL_MS,
     getSessionConfig = null,
     desktop = null,
+    isFullAccess = () => desktop?.fullAccess === true,
   } = {}) {
     super();
     this.spawnFn = spawnFn;
@@ -973,6 +974,7 @@ class AntigravityAcpAdapter extends EventEmitter {
     this.clientVersion = clientVersion;
     this.antigravityDataDir = antigravityDataDir;
     this.desktop = desktop;
+    this.isFullAccess = isFullAccess;
     this.pendingSteers = [];
     this.getSessionConfig = typeof getSessionConfig === "function" ? getSessionConfig : null;
     this.transcriptPollMs = Number.isFinite(Number(transcriptPollMs))
@@ -1442,6 +1444,14 @@ class AntigravityAcpAdapter extends EventEmitter {
   _handleServerRequest(msg) {
     if (msg.method === "session/request_permission") {
       const formatted = formatPermissionPrompt(msg.params);
+      // 只选择协议标明的单次允许。避免写入 ACP 自己的永久授权，关闭开关即可恢复。
+      const once = Array.isArray(msg.params?.options) && msg.params.options.find(option =>
+        option?.kind === "allow_once" && typeof option.optionId === "string" && option.optionId);
+      if (once && this.activeTurn && !this.activeTurn.cancelled && !this.pendingSteers.length &&
+          msg.params.sessionId === this.sessionId && this.acpState.currentMode !== "plan" && this.isFullAccess()) {
+        this._rpcRespond(msg.id, { outcome: { outcome: "selected", optionId: once.optionId } }).catch(() => {});
+        return;
+      }
       if (!formatted.options.length) {
         this._rpcRespond(msg.id, { outcome: { outcome: "cancelled" } }).catch(() => { /* ignore */ });
         return;
@@ -2688,6 +2698,7 @@ class AntigravityAcpAdapter extends EventEmitter {
       }
 
       case "abort": {
+        if (this.activeTurn) this.activeTurn.cancelled = true;
         this.pendingSteers = [];
         for (const [uiId, pending] of this.pendingPermissions.entries()) {
           this.pendingPermissions.delete(uiId);

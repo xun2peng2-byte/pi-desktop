@@ -184,7 +184,8 @@ const CommandPalette = (() => {
     }
     const codex = state.session?.backend === "codex";
     const modes = codex ? ["read-only", "workspace-write", "danger-full-access"].map(id => ({ id, name: id })) : state.session?.acpModes;
-    for (const mode of modes || []) {
+    if (state.fullAccess) commands.push({ group: "权限", label: "管理完全权限", keys: "permission", run: () => openGeneralSettings("workspace") });
+    else for (const mode of modes || []) {
       commands.push({ group: "权限", label: "会话权限 · " + mode.name, keys: "permission " + mode.id, run: () =>
         applyPermission(codex ? "set_codex_permission" : "set_acp_mode", mode.id) });
     }

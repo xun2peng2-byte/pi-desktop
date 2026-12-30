@@ -4,6 +4,8 @@ import { Type } from "typebox";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
+const { APPROVAL_TITLES, toolPolicy } = require("./tool-policy.js");
+
 const ACTIONS = [
   "open", "goto", "snapshot", "click", "fill", "press", "hover", "screenshot",
   "mouse_move", "mouse_click", "eval", "wait", "tabs", "select_tab", "console", "network", "close",
@@ -44,13 +46,13 @@ async function confirmSensitiveCapture(params: { action: string; includeBody?: b
   const detail = params.action === "trace_start"
     ? "将录制当前浏览器会话所有标签页的截图、DOM 和网络数据，保存到项目目录。Trace 原始文件不脱敏，可能包含登录凭证及私人数据；停止录制用 trace_stop。是否允许？"
     : "将读取指定请求的响应体并发送给模型。常见凭证字段会脱敏，但正文仍可能包含私人业务数据。是否允许？";
-  if (!await ctx.ui.confirm("浏览器诊断数据授权", detail, { signal })) throw new Error("用户未授权采集诊断数据");
+  if (!await ctx.ui.confirm(APPROVAL_TITLES.capture, detail, { signal })) throw new Error("用户未授权采集诊断数据");
 }
 
 export default function browserToolsExtension(pi: ExtensionAPI) {
   if (process.platform === "win32") pi.registerTool({
     name: "window_debug",
-    ...require("./tool-policy.js").toolPolicy("window_debug"),
+    ...toolPolicy("window_debug"),
     label: "项目窗口调试",
     description: "Inspect or capture the main window of a Windows executable inside this project by PID. " +
       "Use controls returned by inspect for invoke, select, toggle and fill. Do not use private data or password fields. " +
@@ -67,7 +69,7 @@ export default function browserToolsExtension(pi: ExtensionAPI) {
       const notice = "项目程序 PID " + params.pid + " · " + params.action +
         (params.ref ? " · 控件 " + params.ref : "") +
         "\n仅操作项目程序主窗口。控件信息或截图可能包含私人内容，截图会保存到项目并发送给模型。";
-      if (!await ctx.ui.confirm("允许调试项目窗口？", notice, { signal })) throw new Error("已取消窗口调试");
+      if (!await ctx.ui.confirm(APPROVAL_TITLES.window, notice, { signal })) throw new Error("已取消窗口调试");
       const { debugWindow } = require("../window-debug.js");
       const result = await debugWindow(ctx.cwd, params, signal);
       const content: Array<{type: "text"; text: string} | {type: "image"; data: string; mimeType: string}> =
@@ -78,7 +80,7 @@ export default function browserToolsExtension(pi: ExtensionAPI) {
   });
   pi.registerTool({
     name: "browser",
-    ...require("./tool-policy.js").toolPolicy("browser"),
+    ...toolPolicy("browser"),
     label: "浏览器",
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
     outputSchema: Type.Object({}, { additionalProperties: true }),

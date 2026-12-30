@@ -36,10 +36,11 @@ function effortFor(model, requested) {
 // The channel participates in the same pool as Pi/ACP. Empty tabs and parked
 // spares do not create remote threads, launch MCP servers or use model quota.
 class CodexAdapter extends EventEmitter {
-  constructor({ sessionsRoot, codexKernel, artifactBridge, desktop }) {
+  constructor({ sessionsRoot, codexKernel, artifactBridge, desktop, isFullAccess = () => desktop?.fullAccess === true }) {
     super();
     this.root = sessionsRoot;
     this.desktop = desktop;
+    this.isFullAccess = isFullAccess;
     this.kernel = codexKernel;
     this.artifactBridge = artifactBridge;
     this.running = false;
@@ -53,6 +54,12 @@ class CodexAdapter extends EventEmitter {
 
   get pending() { return this.server?.pending; }
   get busy() { return !!(this.turn || this.starting || this.compacting || this.settling || this.changingPermission); }
+
+  // 全局开关只影响执行，不改写当前会话持久化的权限。
+  get effectivePermission() {
+    if (this.desktop?.planTurn || this.desktop?.isPlan?.()) return "read-only";
+    return this.isFullAccess() ? "danger-full-access" : this.session.permissionMode;
+  }
 
   start({ cwd, initialModelId, initialThinkingLevel, resumeSessionFile }) {
     this.running = true;
@@ -140,8 +147,9 @@ class CodexAdapter extends EventEmitter {
       });
       server.on("request", request => {
         if (this.server === server && !this.desktopRequest(request) &&
-            !this.ui.receive(request, session.threadId, this.desktop?.planTurn ? "read-only" : session.permissionMode,
-              this.desktop && !session.desktopTools ? this.turn?.id : null)) server.unsupported(request.id);
+            !this.ui.receive(request, session.threadId, this.effectivePermission,
+              this.desktop && !session.desktopTools ? this.turn?.id : null,
+              this.turn?.fullAccess && this.isFullAccess() ? this.turn.id : null)) server.unsupported(request.id);
       });
       server.on("exit", info => {
         if (this.server !== server) return;
@@ -160,7 +168,8 @@ class CodexAdapter extends EventEmitter {
     }
     if (!this.attached) {
       const previous = session.threadId;
-      const { approvalPolicy, approvalsReviewer } = codexPermissions(session.permissionMode);
+      const sandbox = this.effectivePermission;
+      const { approvalPolicy, approvalsReviewer } = codexPermissions(sandbox);
       // The app-server only accepts dynamicTools when starting a new thread.
       // Legacy threads can mount the session's loopback tools via a per-thread
       // configuration override without writing a global Codex configuration.
@@ -171,7 +180,7 @@ class CodexAdapter extends EventEmitter {
         ...(!previous && this.artifactBridge ? { dynamicTools: (this.desktop?.definitions() || [diagramTool]).map(({ name, description, inputSchema }) =>
           ({ type: "function", name, description, inputSchema, deferLoading: false })) } : {}),
         cwd: this.cwd, model: session.modelId, modelProvider: "openai",
-        approvalPolicy, approvalsReviewer, sandbox: session.permissionMode,
+        approvalPolicy, approvalsReviewer, sandbox,
         developerInstructions: "你在 PI Desktop 中工作。请使用用户的语言回复，保留实际文件路径，使用 Markdown 展示结果。" +
           (endpoint ? "恢复旧会话时，桌面工具可通过 tool_search 检索 pi_desktop_session 下的工具名。" : "") +
           (this.desktop ? this.desktop.guidance() : this.artifactBridge ? "若工具列表包含 draw_diagram，" + diagramGuidance : "") +
@@ -276,14 +285,17 @@ class CodexAdapter extends EventEmitter {
       const additionalContext = context ? { pi_desktop: { kind: "untrusted", value: context } } : undefined;
       if (start.cancelled) throw Object.assign(new Error("已取消发送。"), { cancelled: true });
       start.events = [];
+      const mode = this.effectivePermission;
+      const fullAccess = mode === "danger-full-access" && this.isFullAccess();
       const { turn } = await this.server.request("turn/start", {
         threadId: this.session.threadId, input: user.input, additionalContext, model: this.model.id, clientUserMessageId: clientId,
-        ...codexPermissions(this.desktop?.planTurn || this.desktop?.isPlan() ? "read-only" : this.session.permissionMode),
+        ...codexPermissions(mode),
         ...(this.model.reasoning ? { effort: level === "off" ? "none" : level } : {}),
         ...(speed !== undefined ? { serviceTier: tier || "default" } : {}),
       });
       if (!turn?.id) throw new Error("Codex 未能启动本轮任务。");
       this.turn = new CodexTurn({ id: turn.id, user: user.message, clientId, tier, session: this.session, emit: this.event });
+      this.turn.fullAccess = fullAccess && !start.cancelled;
       this.starting = null;
       for (const [method, params] of start.events) this.notify(method, params);
       if (start.cancelled && this.turn) await this.abort();
@@ -313,6 +325,7 @@ class CodexAdapter extends EventEmitter {
     if (this.starting) this.starting.cancelled = true;
     const turn = this.turn;
     if (!turn) return;
+    turn.fullAccess = false;
     clearTimeout(this.stopTimer);
     const stop = () => {
       if (turn !== this.turn) return;

@@ -144,6 +144,7 @@ async function boot() {
   state.projects = info.projects || [];
   state.pinnedProjects = new Set(info.pinnedProjects || []);
   state.autoPin = info.autoPin === true;
+  state.fullAccess = info.fullAccess === true;
   if (typeof renderSidebarOptionsState === "function") renderSidebarOptionsState();
   if (Array.isArray(info.initialModels) && info.initialModels.length) {
     state.models = info.initialModels;

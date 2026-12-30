@@ -887,7 +887,7 @@ function initDeferredServices() {
     fileAccess,
   });
   registerGeneralSettingsIpc({
-    ipcMain, configStore, defaultCwd: defaultEmptyProjectCwd, activeSettings: activeGeneralSettings,
+    ipcMain, configStore, sendToRenderer, defaultCwd: defaultEmptyProjectCwd, activeSettings: activeGeneralSettings,
     openers: platformIpc.projectOpeners, dialog, BrowserWindow, getWindow: () => win,
   });
   const feedbackService = new FeedbackService({

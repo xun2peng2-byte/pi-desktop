@@ -373,7 +373,7 @@ window.SshWorkspace = (() => {
       `<div class="sshw-landing-inner ui-empty-state">` +
         `<span class="ui-empty-state-icon">${ICONS.ssh}</span>` +
         `<div class="ui-empty-state-title">${connections.length ? "选择一台服务器" : "添加第一台服务器"}</div>` +
-        `<div class="ui-empty-state-desc">远程文件、终端和 AI 运维助手在同一个工作区；AI 要执行的命令按权限模式确认后才运行。</div>` +
+        `<div class="ui-empty-state-desc">在同一个工作区管理远程文件和终端，AI 运维助手按当前权限模式执行命令。</div>` +
         `<div class="ssh-suggest-slot" data-sshw-suggest-slot></div>` +
         (connections.length
           ? `<div class="ui-empty-state-list">${connections.map((connection) => `
@@ -1319,6 +1319,22 @@ window.SshWorkspace = (() => {
     if (shell.conn.activeShellId === shell.id) renderAi(shell.conn);
   }
 
+  function aiModeMarkup(shell) {
+    const full = ctx.state.fullAccess;
+    const mode = shell.ai.mode;
+    return `<span class="sshw-ai-mode-icon">${ICONS.shield}</span>` +
+      UiSelect.markup({
+        value: full ? "global" : mode,
+        disabled: full,
+        options: full ? [{ value: "global", label: "完全权限" }] : MODES,
+        name: `ssh-ai-mode-${shell.id}`,
+        className: "sshw-mode-select",
+        ariaLabel: "命令权限模式",
+        triggerAttrs: { "data-ai-mode-trigger": "1" },
+      }) +
+      `<span class="sshw-ai-mode-hint">${full ? "高危命令也会直接执行" : esc(MODES.find(item => item.value === mode)?.hint || "")}</span>`;
+  }
+
   function renderAi(conn) {
     const root = $("[data-sshw-ai]", conn.el);
     if (!root) return;
@@ -1341,18 +1357,7 @@ window.SshWorkspace = (() => {
         `<button class="ssh-icon-button" data-ai-reset data-tip="清空对话" aria-label="清空对话">${ICONS.broom}</button>` +
         `<button class="ssh-icon-button" data-sshw-toggle-ai data-tip="收起" aria-label="收起 AI 助手">${ICONS.panel}</button>` +
       `</div>` +
-      `<div class="sshw-ai-mode">` +
-        `<span class="sshw-ai-mode-icon">${ICONS.shield}</span>` +
-        UiSelect.markup({
-          value: ai.mode,
-          options: MODES.map((mode) => ({ value: mode.value, label: mode.label })),
-          name: `ssh-ai-mode-${shell.id}`,
-          className: "sshw-mode-select",
-          ariaLabel: "命令权限模式",
-          triggerAttrs: { "data-ai-mode-trigger": "1" },
-        }) +
-        `<span class="sshw-ai-mode-hint">${esc(MODES.find((mode) => mode.value === ai.mode)?.hint || "")}</span>` +
-      `</div>` +
+      `<div class="sshw-ai-mode">${aiModeMarkup(shell)}</div>` +
       (ai.rules.length ? `<div class="sshw-ai-rules">始终允许：${ai.rules.map((rule) => `<span class="sshw-ai-rule mono">${esc(rule)}<button data-ai-remove-rule="${esc(rule)}" aria-label="移除规则">${ICONS.close}</button></span>`).join("")}</div>` : "") +
       `<div class="sshw-ai-messages" data-ai-messages>${aiMessagesHtml(shell)}</div>` +
       `<div class="sshw-ai-quick">` +
@@ -1375,7 +1380,7 @@ window.SshWorkspace = (() => {
     if (!ai.messages.length) {
       return `<div class="sshw-ai-empty">` +
         `<div class="sshw-ai-empty-title">我能直接在这个终端里帮你做事</div>` +
-        `<div class="sshw-ai-empty-sub">我会先用只读命令调查，需要修改时按当前权限模式请你确认。</div>` +
+        `<div class="sshw-ai-empty-sub">我会先用只读命令调查，再按当前权限模式执行修改。</div>` +
         SUGGESTIONS.map((text) => `<button class="sshw-ai-suggest" data-ai-suggest="${esc(text)}">${esc(text)}</button>`).join("") +
       `</div>`;
     }
@@ -2197,6 +2202,13 @@ window.SshWorkspace = (() => {
   function bindGlobalListeners() {
     if (listenersBound || !api || typeof api.onSshShellData !== "function") return;
     listenersBound = true;
+    window.addEventListener("pi:full-access", () => {
+      for (const conn of conns.values()) {
+        const row = conn.el?.querySelector(".sshw-ai-mode");
+        const shell = activeShell(conn);
+        if (row && shell) row.innerHTML = aiModeMarkup(shell);
+      }
+    });
     api.onSshShellData((payload) => {
       if (!payload || typeof payload.id !== "string" || typeof payload.data !== "string" || !payload.data) return;
       const shell = shells.get(payload.id);

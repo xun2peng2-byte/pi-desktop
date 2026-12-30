@@ -227,7 +227,7 @@ html[data-platform="mac"]:not([data-fullscreen="true"]) body.popout #topbar { pa
 
 #permission-picker .picker-icon { width: 15px; height: 15px; color: inherit; }
 #permission-picker:focus-visible { outline: none; box-shadow: var(--ring); }
-#permission-picker[data-mode="danger-full-access"] {
+#full-access-settings, #permission-picker[data-mode="danger-full-access"] {
   color: color-mix(in srgb, var(--yellow) 72%, var(--text));
   background: color-mix(in srgb, currentColor 9%, transparent);
 }
@@ -238,6 +238,7 @@ html[data-platform="mac"]:not([data-fullscreen="true"]) body.popout #topbar { pa
 #permission-menu [aria-checked="true"]::after { content: "✓"; color: var(--accent); }
 #permission-menu [aria-checked="true"] > svg { color: var(--accent); }
 @container conversation (max-width: 660px) {
+  #full-access-settings .picker-label { display: none; }
   #permission-picker { gap: 3px; padding-inline: 4px; }
   #permission-picker .picker-caret { display: none; }
   #permission-menu { left: -34px; width: min(290px, calc(100cqw - 34px)); }

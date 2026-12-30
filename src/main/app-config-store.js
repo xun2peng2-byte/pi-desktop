@@ -206,6 +206,10 @@ class AppConfigStore {
     return this.load().autoPin === true;
   }
 
+  getFullAccess() {
+    return this.load().generalSettings?.fullAccess === true;
+  }
+
   setAutoPin(enabled) {
     return this.update((config) => {
       config.autoPin = enabled === true;

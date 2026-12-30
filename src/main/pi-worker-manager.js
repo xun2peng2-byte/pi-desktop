@@ -8,6 +8,7 @@ const path = require("node:path");
 const { providerBackend } = require("./chat-kernels");
 const { PiRpcClient, buildRpcArgs } = require("./rpc-client");
 const { errorText } = require("./error-text");
+const { isToolApproval } = require("./extensions/tool-policy");
 
 const DEFAULT_MAX_CONCURRENT = 3;
 const MAX_CONCURRENT_LIMIT = 6;
@@ -754,7 +755,7 @@ class PiWorkerManager extends EventEmitter {
       throw error;
     }
     const worker = {
-      id: workerId, kernel,
+      id: workerId, kernel, verifier,
       title: workerTitle,
       role: workerRole,
       task: prompt,
@@ -899,10 +900,12 @@ class PiWorkerManager extends EventEmitter {
   _handleWorkerEvent(worker, event) {
     worker.lastActivity = this.now();
     if (event.type === "extension_ui_request") {
-      // 无头 Worker 绝不能卡死在扩展弹窗里：通知类直接忽略，交互请求给出安全默认/取消响应
+      // 完全权限只适用于普通 Worker 的工具授权，不能代替用户作答或放开只读审查。
       if (["select", "confirm", "input", "editor"].includes(event.method) && event.id) {
+        const allow = worker.kernel === "pi" && !worker.verifier && worker.status === "running" &&
+          isToolApproval(event) && this.configStore?.getFullAccess?.() === true;
         const response = event.method === "confirm"
-          ? { type: "extension_ui_response", id: event.id, confirmed: false, cancelled: true }
+          ? { type: "extension_ui_response", id: event.id, confirmed: allow, cancelled: !allow }
           : { type: "extension_ui_response", id: event.id, cancelled: true };
         worker.client.sendCommand(response).catch(() => { /* ignore */ });
       }

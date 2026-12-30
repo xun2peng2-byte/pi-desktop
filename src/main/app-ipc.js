@@ -121,6 +121,7 @@ function registerInitIpc({ ipcMain, app, getStartupRecoveryResult, getStartupWar
       projects: projectState.projects,
       pinnedProjects: projectState.pinnedProjects,
       autoPin: config.autoPin === true,
+      fullAccess: config.generalSettings?.fullAccess === true,
       intelligentUi: config.generalSettings?.intelligentUi || "rich",
       kernelMode: configStore?.getKernelMode?.() || "auto",
       appearance: appearanceStore.getState({ includeImageData: false }),

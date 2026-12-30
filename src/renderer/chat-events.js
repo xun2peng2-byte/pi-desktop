@@ -688,6 +688,13 @@ function handleEvent(raw) {
     return;
   }
 
+  if (event.type === "__full_access__" && !__sf) {
+    state.fullAccess = event.enabled === true;
+    updateCodexPermissions();
+    window.dispatchEvent(new CustomEvent("pi:full-access", { detail: state.fullAccess }));
+    return;
+  }
+
   // 置顶列表与自动置顶开关跨窗口同步（主窗口、小窗、手机远程发消息共享同一份状态）。
   if (event.type === "__pin_state__") {
     if (typeof applyPinStateUpdate === "function") applyPinStateUpdate(event);

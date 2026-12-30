@@ -211,6 +211,7 @@ const state = {
   pinned: new Set(), // 置顶会话文件
   archived: new Set(), // 已归档会话文件
   autoPin: false, // 发送消息时自动置顶会话
+  fullAccess: false,
   projectFilter: "",
   runningSessions: new Map(), // 正在运行的会话：file -> cwd
   runDetails: new Map(), // 各会话运行阶段：file -> { cwd, phase, startedAt }

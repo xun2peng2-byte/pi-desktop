@@ -1,6 +1,7 @@
 "use strict";
 
 const { errorText } = require("./error-text");
+const { isToolApproval } = require("./extensions/tool-policy");
 const { extractSourcesFromTool } = require("./chat-sources");
 const { providerBackend, normalizeKernelMode } = require("./chat-kernels");
 
@@ -246,6 +247,7 @@ function createChannelRuntime(ctx) {
     if ((isPrompt || isSteer) && channel.selectionError) return { type: "response", success: false, error: channel.selectionError };
     if (state.maintenanceActive) return { type: "response", success: false, error: "Pi 正在更新，请稍后重试" };
     if (["set_codex_permission", "set_acp_mode"].includes(wireCommand?.type)) {
+      if (ctx.isFullAccess?.()) return { success: false, error: "请先在设置中关闭完全权限，再修改会话权限。" };
       try { require("./desktop-policy").settingRequest(wireCommand, channel.backend); }
       catch (error) { return { success: false, error: error.message }; }
       if (!targetFile) return { success: false, error: "请先打开对应会话。" };
@@ -602,6 +604,12 @@ function createChannelRuntime(ctx) {
       msg.type !== "agent_start" &&
       (channel.abortedRunId === "__abort__" || channel.activeRunId === channel.abortedRunId)
     );
+    if (channel.backend === "pi" && isToolApproval(msg) &&
+        ctx.isFullAccess?.() && !ctx.planModeStore?.isOn(channel.sessionFile)) {
+      channel.client.sendCommand({ type: "extension_ui_response", id: msg.id, confirmed: !isAbortedRunEvent })
+        .catch(error => smokeLog("Pi 工具授权响应失败：" + errorText(error)));
+      return;
+    }
     if (msg && msg.type === "tool_execution_start" && msg.toolCallId) {
       (channel.toolArgsByCallId ||= new Map()).set(msg.toolCallId, {
         toolName: msg.toolName || "",

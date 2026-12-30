@@ -1695,5 +1695,6 @@ function toolReviewBadge(block) {
   if (!review?.label) return "";
   const level = { low: "低风险", medium: "中风险", high: "高风险" }[review.risk];
   if (!level) return "";
-  return `<span class="tool-review-badge" data-risk="${escapeHtml(review.risk)}" data-tip="${escapeHtml(review.label)}" aria-label="${escapeHtml(review.label)}">${level} · ${review.decision === "auto" ? "规则允许" : "已确认"}</span>`;
+  const decision = review.decision === "full" ? "完全权限" : review.decision === "auto" ? "规则允许" : "已确认";
+  return `<span class="tool-review-badge" data-risk="${escapeHtml(review.risk)}" data-tip="${escapeHtml(review.label)}" aria-label="${escapeHtml(review.label)}">${level} · ${decision}</span>`;
 }

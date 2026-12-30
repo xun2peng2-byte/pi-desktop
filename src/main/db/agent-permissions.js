@@ -37,9 +37,10 @@ function normalizeSettings(raw) {
   return { defaultMode: normalizeMode(value.defaultMode), sources };
 }
 
-/** 返回 { mode, origin }；origin: protected（只读保护）| source（数据源单独设置）| default（跟随全局） */
-function effectiveMode(settings, source) {
+/** 完全权限覆盖 AI 模式，不覆盖数据源本身的只读保护，也不改写原配置。 */
+function effectiveMode(settings, source, fullAccess = false) {
   if (source && source.readOnly) return { mode: "readonly", origin: "protected" };
+  if (fullAccess === true) return { mode: "full", origin: "fullAccess" };
   const normalized = normalizeSettings(settings);
   const own = source && normalized.sources[String(source.id)];
   return own ? { mode: own, origin: "source" } : { mode: normalized.defaultMode, origin: "default" };
@@ -82,6 +83,7 @@ function decide(effective, level) {
     };
   }
   if (mode === "ask") return { action: "ask", reason: "当前权限为「修改需确认」" };
+  if (origin === "fullAccess") return { action: "allow", reason: "已开启完全权限" };
   if (level === "danger") return { action: "ask", reason: "高危语句即使在「允许修改」下也需要确认" };
   return { action: "allow", reason: "当前权限为「允许修改」" };
 }

@@ -6,7 +6,7 @@ const { classifyCommand } = require("./ssh-permissions");
 const { clean } = require("./search-fields");
 
 const riskNames = { low: "低风险", medium: "中风险", high: "高风险" };
-const decisions = { auto: "规则允许", approved: "人工确认", rejected: "已拒绝", denied: "权限禁止", cancelled: "已取消", edited: "修改后确认" };
+const decisions = { auto: "规则允许", full: "完全权限", approved: "人工确认", rejected: "已拒绝", denied: "权限禁止", cancelled: "已取消", edited: "修改后确认" };
 const readGoal = /排查|查询|查看|检查|分析|诊断|只读|统计|只看|inspect|investigate|read.only|diagnos|check\b/i;
 const writeGoal = /重启|改动|修改|更新|删除|写入|执行|清理|部署|修复|安装|配置|新增|创建|恢复|restart|update|delete|install|deploy|fix\b/i;
 const noWrite = /只读|只(?:看|查|分析)|(?:不要|不得|禁止|不允许|别)(?:做任何)?(?:改|写|删|修改|重启|执行)|read.only|do not (?:write|change|modify|delete)/i;
@@ -32,8 +32,9 @@ class ToolReviewer {
     this.pending = new Map();
   }
 
-  configure({ directory, model, confirm, generate }) {
+  configure({ directory, model, confirm, generate, isFullAccess }) {
     this.file = directory && path.join(directory, "tool-reviews.json");
+    this.isFullAccess = isFullAccess;
     this.model = model;
     this.confirm = confirm;
     this.generate = generate;
@@ -45,8 +46,13 @@ class ToolReviewer {
     }
   }
 
+  get fullAccess() {
+    return this.isFullAccess?.() === true;
+  }
+
   review(input) {
     const local = assess(input);
+    if (this.fullAccess) return { ...local, ask: false, fullAccess: true };
     const model = this.model?.();
     if (local.risk === "low" || !model || !this.generate) return local;
     const intent = clean(String(input.intent || "").slice(0, 600));
@@ -88,6 +94,7 @@ class ToolReviewer {
   }
 
   record(review, decision) {
+    if (decision === "auto" && review.fullAccess) decision = "full";
     const row = { at: Date.now(), risk: review.risk, tool: review.tool, decision,
       label: [review.tool, riskNames[review.risk], decisions[decision], review.reason].join(" · ") };
     this.history.unshift(row);
@@ -104,6 +111,7 @@ class ToolReviewer {
   async authorizeSsh(connection, command, signal, intent = "") {
     const review = await this.review({ tool: "SSH", command, intent });
     signal?.throwIfAborted();
+    if (review.fullAccess && !this.fullAccess) throw new Error("完全权限已关闭，SSH 命令未执行");
     if (review.ask) {
       const accepted = await this.confirm?.({ connection, command, review, signal });
       if (!accepted || signal?.aborted) {

@@ -85,6 +85,7 @@
 .general-settings-toggle:hover { background: var(--dsh-selector-hover); }
 .general-settings-toggle[aria-pressed="true"], .general-settings-toggle[aria-pressed="true"]:hover { background: var(--accent); border-color: transparent; }
 .general-settings-toggle[aria-pressed="true"]::after { transform: translateX(16px); }
+#general-access-status { font-size: var(--fs-sm); color: var(--text-faint); }
 /* 外观：浅色 / 深色 / 跟随系统 三张微缩桌面预览卡片 */
 .general-theme-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; width: 100%; }
 .general-theme-card {

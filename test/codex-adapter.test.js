@@ -117,6 +117,38 @@ test("empty Codex sessions stay in memory and keep per-thread settings across re
   await assert.rejects(client.restoreRemoteTurns(), /分支/);
 });
 
+test("完全权限使 Codex 按轮次跳过审批，保留计划和用户输入，关闭后恢复原只读权限", async t => {
+  const { client, cmd, server, last, desktop, writes, events, settled, kernel } = await fixture(t);
+  await cmd("set_codex_permission", { sessionId: client.session.id, mode: "read-only" });
+  desktop.fullAccess = true;
+  await cmd("prompt", { message: "first" });
+  assert.equal(last("thread/start").sandbox, "danger-full-access");
+  assert.equal(last("turn/start").sandboxPolicy.type, "dangerFullAccess");
+  assert.equal(last("turn/start").approvalPolicy, "never");
+  const request = (id, method, params = {}) => server.emit("request", { id, method, params: { threadId: "right", turnId: client.turn.id, ...params } });
+  request(1, "item/commandExecution/requestApproval");
+  assert.equal(writes.at(-1).result.decision, "accept");
+  request(2, "item/permissions/requestApproval", { permissions: { network: { enabled: true } } });
+  assert.deepEqual(writes.at(-1).result, { permissions: { network: { enabled: true } }, scope: "turn" });
+  request(3, "item/tool/requestUserInput", { questions: [{ id: "q", question: "which?" }] });
+  assert.equal(events.at(-1).method, "input");
+  await cmd("extension_ui_response", { id: events.at(-1).id, value: "first" });
+  request(4, "item/fileChange/requestApproval", { turnId: "stale" });
+  assert.equal(events.at(-1).method, "confirm");
+  await settled();
+  desktop.planTurn = true;
+  await cmd("prompt", { message: "plan" });
+  assert.equal(last("turn/start").sandboxPolicy.type, "readOnly");
+  request(5, "item/commandExecution/requestApproval");
+  assert.equal(writes.at(-1).result.decision, "decline");
+  await settled();
+  desktop.planTurn = desktop.fullAccess = false;
+  await cmd("prompt", { message: "restored" });
+  assert.equal(last("turn/start").sandboxPolicy.type, "readOnly");
+  assert.equal(kernel.saved, "read-only");
+  await settled();
+});
+
 test("Codex rejects stale authorizations and binds desktop calls to the active turn", async t => {
   const { client, cmd, last, server, kernel, desktop, notify, events, writes, settled, item } = await fixture(t);
   const sessionId = client.session.id;

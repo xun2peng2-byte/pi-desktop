@@ -82,6 +82,7 @@ function createRemoteChannels({
         const on = planModeStore.set(file, setting.enabled);
         broadcastPlanMode({ sessionFile: file, on });
       } else {
+        if (bundle.state.fullAccess) throw new Error("请先在电脑设置中关闭完全权限，再修改会话权限。");
         if (setting.type === "set_codex_permission") setting.sessionId = bundle.state.sessionId;
         if (setting.type === "set_acp_mode" && setting.mode !== "inherit" && !bundle.state.acpModes?.some(m => m.id === setting.mode))
           throw new Error("当前 ACP 服务不支持此权限");

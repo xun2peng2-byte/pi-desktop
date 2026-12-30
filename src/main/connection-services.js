@@ -8,6 +8,7 @@ const { SshManager } = require("./ssh-manager");
 function createConnectionServices({ app, ipcMain, dialog, safeStorage, dbManager, systemProxy, configStore, defaultEmptyProjectCwd, APP_ROOT, loadConfig, saveConfig, sendToRenderer, getWindow, windows, resolvePiCli }) {
   require("./tool-review").reviewer.configure({
     directory: app.getPath("userData"),
+    isFullAccess: () => configStore.getFullAccess(),
     model: () => configStore.load().generalSettings?.reviewModel,
     generate: request => require("./pi-oneshot").runPiOneShot(request),
     confirm: async ({ connection, command, review, signal }) => {

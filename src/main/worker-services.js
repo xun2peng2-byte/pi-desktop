@@ -12,9 +12,10 @@ function createWorkerServices({ app, ipcMain, configStore, resolvePiCli, codexKe
     resolvePiCli,
     createClient: (kernel, { verifier } = {}) => {
       const sessionsRoot = path.join(app.getPath("userData"), "worker-sessions");
-      if (kernel === "codex") return new (require("./codex-adapter").CodexAdapter)({ sessionsRoot, codexKernel });
+      const isFullAccess = () => !verifier && configStore.getFullAccess();
+      if (kernel === "codex") return new (require("./codex-adapter").CodexAdapter)({ sessionsRoot, codexKernel, isFullAccess });
       if (kernel === "antigravity-acp") return new AntigravityAcpAdapter({
-        sessionsRoot, binaryPath: antigravityAcp.resolveBinary(), permissionMode: verifier ? "plan" : "default",
+        sessionsRoot, binaryPath: antigravityAcp.resolveBinary(), permissionMode: verifier ? "plan" : "default", isFullAccess,
       });
       return new PiRpcClient();
     },

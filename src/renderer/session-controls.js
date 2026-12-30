@@ -1060,11 +1060,15 @@ function applyStats(data) {
 // Codex 的权限跟随会话，切换内核或打开其他会话时从主进程重新读取。
 // ---------------------------------------------------------------------------
 
+const fullAccessSettings = document.getElementById("full-access-settings");
+fullAccessSettings.addEventListener("click", () => openGeneralSettings("workspace"));
+
 function updateCodexPermissions() {
   const trigger = els.permissionPicker;
   const menu = els.permissionMenu;
   const session = state.session;
-  const visible = session?.backend === "codex" && session.model?.provider === "codex-app-server"
+  fullAccessSettings.classList.toggle("hidden", !state.fullAccess);
+  const visible = !state.fullAccess && session?.backend === "codex" && session.model?.provider === "codex-app-server"
     && !!session.sessionId && session.sessionFile === state.activeFile;
   els.codexPermissions.classList.toggle("hidden", !visible);
   if (!visible || trigger.dataset.session !== session.sessionId) UiMenu.close(menu);

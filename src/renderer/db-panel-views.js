@@ -217,6 +217,7 @@ window.DbViews = (() => {
 
   /** 模型写权限徽标：只读是默认不显示；单独设为只读（全局放开时）才提示。 */
   function agentBadge(src) {
+    if (src.agentOrigin === "fullAccess") return `<span class="dbt-ai-badge full" data-tip="完全权限已开启，高危语句也会直接执行">AI 可写</span>`;
     if (src.agentMode === "full") return `<span class="dbt-ai-badge full" data-tip="AI 可直接修改此数据源（高危语句仍需确认）">AI 可写</span>`;
     if (src.agentMode === "ask") return `<span class="dbt-ai-badge ask" data-tip="AI 修改此数据源前需要你确认">AI 需确认</span>`;
     if (src.agentMode === "readonly" && src.agentOrigin === "source") return `<span class="dbt-ai-badge" data-tip="此数据源单独设为 AI 只读">AI 只读</span>`;

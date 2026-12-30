@@ -82,6 +82,26 @@ async function check() {
     assert.equal(result.reviewModel, "");
     assert.match(result.low, /低风险/);
     assert.deepEqual(result.prefs, ["fixture"]);
+    const access = page.locator("#general-full-access");
+    assert.equal(await access.getAttribute("aria-pressed"), "false");
+    await access.click();
+    await page.locator("#app-modal-overlay").getByRole("button", { name: "取消" }).click();
+    assert.equal(await page.evaluate(async () => (await api.getGeneralSettings()).settings.fullAccess), false);
+    await access.click();
+    await page.locator("#app-modal-overlay").getByRole("button", { name: "开启完全权限" }).click();
+    await page.waitForSelector('#general-full-access[aria-pressed="true"]:enabled');
+    assert.equal(await page.evaluate(async () => (await api.getGeneralSettings()).settings.fullAccess), true);
+    await page.screenshot({ clip: await page.locator(".general-settings").boundingBox(), timeout: 6000,
+      path: require("node:path").join(process.env.PI_TEST_ARTIFACT_DIR, "full-access.png") });
+    await page.locator("#general-tab-terminal").click();
+    assert.ok(await page.locator('#general-terminal-settings [aria-label="辅助审查模型"].pv-select-trigger').isDisabled());
+    await page.locator("#general-close").click();
+    await page.locator("#full-access-settings").click();
+    await access.click();
+    await page.waitForSelector('#general-full-access[aria-pressed="false"]:enabled');
+    assert.equal(await page.evaluate(async () => (await api.getGeneralSettings()).settings.fullAccess), false);
+    assert.ok(await page.locator("#full-access-settings").isHidden());
+    console.log("完全权限：取消、开启、暂停辅助审查、从聊天返回和关闭均通过");
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
 }

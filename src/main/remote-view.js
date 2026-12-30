@@ -99,7 +99,8 @@ function remoteBundle(bundle, describe) {
     state: state && {
       sessionFile: state.sessionFile, sessionName: state.sessionName, backend: state.backend, model: publicModel(state.model),
       isStreaming: state.isStreaming, thinkingLevel: state.thinkingLevel, selectionError: state.selectionError,
-      permissionMode: state.permissionMode, acpMode: state.acpMode, planMode: !!state.planMode,
+      permissionMode: state.fullAccess && state.backend === "codex" ? "danger-full-access" : state.permissionMode,
+      acpMode: state.fullAccess && state.acpMode && state.acpMode !== "plan" ? "auto" : state.acpMode, planMode: !!state.planMode,
       acpModes: state.acpModes?.map(m => ({ id: m.id, name: m.name })),
       fastMode: state.fastMode === true && !!state.model?.fastTier,
     },
