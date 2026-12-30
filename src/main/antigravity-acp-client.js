@@ -954,6 +954,7 @@ class AntigravityAcpAdapter extends EventEmitter {
     sessionsRoot = null,
     binaryPath = null,
     permissionMode = INHERIT_ACP_MODE,
+    permissionStore = null,
     clientVersion = "1.0.0",
     antigravityDataDir = null,
     transcriptPollMs = BRAIN_TRANSCRIPT_POLL_MS,
@@ -966,6 +967,8 @@ class AntigravityAcpAdapter extends EventEmitter {
     this.sessionsRoot = sessionsRoot;
     this.binaryPath = binaryPath;
     this.preferredMode = VALID_ACP_MODES.includes(permissionMode) ? permissionMode : INHERIT_ACP_MODE;
+    this.permissionStore = permissionStore;
+    this.defaultPermission = this.preferredMode;
     this.initialServerMode = null;
     this.clientVersion = clientVersion;
     this.antigravityDataDir = antigravityDataDir;
@@ -1030,7 +1033,7 @@ class AntigravityAcpAdapter extends EventEmitter {
     this.stderrTail = [];
     this.binaryPath = resolvedBinary;
     if (sessionsRoot) this.sessionsRoot = sessionsRoot;
-    if (VALID_ACP_MODES.includes(permissionMode)) this.preferredMode = permissionMode;
+    if (VALID_ACP_MODES.includes(permissionMode)) this.defaultPermission = this.preferredMode = permissionMode;
 
     const env = { ...process.env, ...(extraEnv || {}) };
     this.proc = require("./agent-budget").agentBudget.spawn("antigravity", () => spawnAgyBinary(this.spawnFn, resolvedBinary, ["acp"], {
@@ -1135,7 +1138,7 @@ class AntigravityAcpAdapter extends EventEmitter {
     }
 
     if (this.preferredMode && this.preferredMode !== INHERIT_ACP_MODE && this.acpState.currentMode !== this.preferredMode) {
-      await this._applyConfigOption("mode", this.preferredMode).catch(() => { /* ignore unsupported mode */ });
+      await this._applyConfigOption("mode", this.preferredMode);
     }
     if (initialModelId && this.acpState.currentModel?.id !== initialModelId) {
       await this._applyConfigOption("model", initialModelId).catch(() => { /* ignore invalid saved model */ });
@@ -1166,6 +1169,8 @@ class AntigravityAcpAdapter extends EventEmitter {
       ...this._buildSessionConfigParams(),
     }, 30000);
     this.sessionId = result.sessionId;
+    this.preferredMode = this.defaultPermission;
+    this.hasSessionPermission = false;
     this.sessionName = null;
     this.messages = [];
     this.messageCountSeed = 0;
@@ -1185,6 +1190,35 @@ class AntigravityAcpAdapter extends EventEmitter {
       fsImpl: this.fs,
     });
     this._initBrainReader({ fastForward: false });
+  }
+
+  _permissionKey() {
+    return crypto.createHash("sha256").update(JSON.stringify([this.cwd, this.sessionFile, this.sessionId])).digest("hex");
+  }
+
+  async _restorePermission() {
+    const saved = this.permissionStore?.load().acpSessionPermissions?.[this._permissionKey()];
+    this.hasSessionPermission = VALID_ACP_MODES.includes(saved) && saved !== INHERIT_ACP_MODE;
+    this.preferredMode = this.hasSessionPermission ? saved : this.defaultPermission;
+    const expected = this.preferredMode;
+    if (expected && expected !== INHERIT_ACP_MODE && this.acpState.currentMode !== expected) {
+      await this._applyConfigOption("mode", expected);
+      if (expected !== this.acpState.currentMode) throw new Error("ACP 会话权限未恢复，已停止发送");
+    }
+  }
+
+  async _savePermission(mode, previous) {
+    try {
+      const key = this._permissionKey();
+      this.permissionStore?.update(config => {
+        if (mode === INHERIT_ACP_MODE) delete config.acpSessionPermissions?.[key];
+        else (config.acpSessionPermissions ??= {})[key] = mode;
+      });
+      this.hasSessionPermission = mode !== INHERIT_ACP_MODE;
+    } catch (error) {
+      if (this.acpState.currentMode !== previous) await this._applyConfigOption("mode", previous);
+      throw error;
+    }
   }
 
   async _loadExistingSessionFile(filePath) {
@@ -1212,6 +1246,7 @@ class AntigravityAcpAdapter extends EventEmitter {
         : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0 };
       this.acpState = parseAcpConfigState(result || {}, this.acpState);
       this.initialServerMode = this.acpState.currentMode || "default";
+      await this._restorePermission();
       this.transcript = null;
       if (parsed.lastModelId && this.acpState.currentModel?.id !== parsed.lastModelId && this.acpState.models.some(m => m.id === parsed.lastModelId))
         await this._applyConfigOption("model", parsed.lastModelId);
@@ -2055,15 +2090,18 @@ class AntigravityAcpAdapter extends EventEmitter {
   }
 
   async _prepareDesktopPrompt(cmd) {
+    const plan = this.desktop?.isPlan();
+    if (!plan && this.prePlanMode) {
+      if (this.acpState.currentMode === "plan") await this._applyConfigOption("mode", this.prePlanMode);
+      this.prePlanMode = null;
+    }
+    if (!plan && this.preferredMode && this.preferredMode !== INHERIT_ACP_MODE && this.acpState.currentMode !== this.preferredMode)
+      throw new Error("ACP 权限与会话设置不一致，请重新选择权限后再发送。");
     if (!this.desktop) return this._startPromptTurn(cmd);
-    const plan = this.desktop.isPlan();
     if (plan && this.acpState.currentMode !== "plan") {
       this.prePlanMode = this.acpState.currentMode;
       await this._applyConfigOption("mode", "plan");
       if (this.acpState.currentMode !== "plan") throw new Error("当前 ACP 服务未启用只读计划模式");
-    } else if (!plan && this.prePlanMode) {
-      if (this.acpState.currentMode === "plan") await this._applyConfigOption("mode", this.prePlanMode);
-      this.prePlanMode = null;
     }
     const desktopContext = await this.desktop.context(cmd.message, this.commands);
     return this._startPromptTurn({ ...cmd, desktopContext });
@@ -2535,12 +2573,15 @@ class AntigravityAcpAdapter extends EventEmitter {
         if (!VALID_ACP_MODES.includes(mode)) {
           return { type: "response", command: "set_acp_mode", success: false, error: `不支持的 ACP 权限模式：${mode}` };
         }
+        const previous = this.acpState.currentMode;
         if (mode === INHERIT_ACP_MODE) {
-          this.preferredMode = INHERIT_ACP_MODE;
           const serverDefaultMode = this.initialServerMode || "default";
           if (this.acpState.currentMode !== serverDefaultMode) {
             await this._applyConfigOption("mode", serverDefaultMode);
           }
+          if (this.acpState.currentMode !== serverDefaultMode) throw new Error("未恢复 ACP 默认权限");
+          if (!cmd.fromDefaults) await this._savePermission(mode, previous);
+          this.preferredMode = INHERIT_ACP_MODE;
           return {
             type: "response",
             command: "set_acp_mode",
@@ -2549,6 +2590,8 @@ class AntigravityAcpAdapter extends EventEmitter {
           };
         }
         await this._applyConfigOption("mode", mode);
+        if (this.acpState.currentMode !== mode) throw new Error("ACP 未应用指定权限");
+        if (!cmd.fromDefaults) await this._savePermission(mode, previous);
         this.preferredMode = this.acpState.currentMode;
         return {
           type: "response",
@@ -2573,7 +2616,7 @@ class AntigravityAcpAdapter extends EventEmitter {
         this.messageCountSeed = 0;
         await this._openNewSession(this.cwd);
         if (this.preferredMode && this.preferredMode !== INHERIT_ACP_MODE && this.acpState.currentMode !== this.preferredMode) {
-          await this._applyConfigOption("mode", this.preferredMode).catch(() => { /* ignore */ });
+          await this._applyConfigOption("mode", this.preferredMode);
         }
         return { type: "response", command: "new_session", success: true, data: { cancelled: false } };
       }

@@ -1435,6 +1435,7 @@ window.SshWorkspace = (() => {
         levelChip + sensitive + statusChip(msg) +
       `</div>` +
       (msg.purpose && !approval ? `<div class="sshw-tool-purpose">${esc(msg.purpose)}</div>` : "") +
+      (msg.review?.label ? '<div class="sshw-tool-purpose">' + esc(msg.review.label) + '</div>' : "") +
       (msg.edited ? '<div class="sshw-tool-purpose">已按你的修改执行</div>' : "") +
       body +
     `</div>`;
@@ -1623,6 +1624,7 @@ window.SshWorkspace = (() => {
         const msg = toolMessage(shell, event.toolCallId) || addToolFromEvent(shell, event);
         msg.status = "running";
         msg.command = event.command;
+        msg.review = event.review;
         msg.edited = event.approvedBy === "edited";
         msg.approval = null;
         msg.editing = false;
@@ -1646,6 +1648,7 @@ window.SshWorkspace = (() => {
           msg.exitCode = Number.isInteger(details.exitCode) ? details.exitCode : null;
           msg.output = msg.toolName === "terminal_read" ? "" : stripFooter(event.text || "");
           if (details.command) msg.command = details.command;
+          msg.review = details.review || msg.review;
           msg.edited = !!details.edited;
         }
         refreshAiMessage(shell, msg);

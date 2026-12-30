@@ -41,5 +41,13 @@
     return { text: raw, action: "continue", label: "继续" };
   }
 
-  return { getAssistantErrorText, explain };
+  function presentation(value) {
+    const raw = getAssistantErrorText({ errorMessage: value });
+    const info = explain(raw);
+    const known = info.text !== raw;
+    return { ...info, text: known ? info.text.split("\n")[0] : raw.length > 100 || raw.includes("\n") ? "模型请求失败，请查看错误详情。" : raw,
+      details: known || raw.length > 100 || raw.includes("\n") ? raw : "" };
+  }
+
+  return { getAssistantErrorText, explain, presentation };
 });

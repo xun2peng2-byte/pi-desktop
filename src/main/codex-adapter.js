@@ -107,6 +107,7 @@ class CodexAdapter extends EventEmitter {
       const server = this.server;
       this.desktop.callTool(params.tool, params.arguments || {}, { toolCallId: params.callId }).then(reply => {
         if (server !== this.server) return;
+        if (reply.review && this.turn?.id === params.turnId) this.turn.toolReviews.set(params.callId, reply.review);
         const contentItems = reply.content.map(part => part.type === "image"
           ? { type: "inputImage", imageUrl: "data:" + part.mimeType + ";base64," + part.data }
           : { type: "inputText", text: part.text });

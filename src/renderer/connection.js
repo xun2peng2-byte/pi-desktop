@@ -431,7 +431,7 @@ async function openGitTabPicker() {
     done();
     const dir = await api.pickFolder();
     if (!dir) return;
-    await api.addProject(dir); // 浏览选中的目录顺手记入项目列表
+    if (!await api.addProject(dir)) return;
     window.WorkspaceTabs.openGitTab(dir);
   });
 }

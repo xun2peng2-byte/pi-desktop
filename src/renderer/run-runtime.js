@@ -595,6 +595,21 @@ function removePendingUserBlock(block) {
   syncTurnNavigation();
 }
 
+function hasPendingQueue() {
+  const qs = queueState();
+  return qs.items.length > 0 && (qs.paused || !state.isStreaming);
+}
+
+function appendPendingQueue(item) {
+  const qs = queueState();
+  qs.items.push(item);
+  renderQueueChips();
+  if (typeof ensureSessionAutoPinned === "function") ensureSessionAutoPinned(state.activeFile);
+  if (qs.paused) toast("已加入暂停队列，点击队列中的「发送」继续", "info", 2600);
+  else if (!qs.sending) void maybeDrainQueue();
+  return true;
+}
+
 async function sendQueueItem(item, { reveal = true } = {}) {
   const qs = queueState();
   // 识图与首条 prompt 回执可能先于 agent_start 等待很久，按会话串行，
@@ -1051,8 +1066,9 @@ function noteSteerEvent(file, event) {
   } else if (event.type === "agent_settled") {
     // pi 不会再自动继续：残留的插话从 pi 队列清掉并退回本地队列，下一条照常排队发出
     api.command({ type: "clear_queue", __sessionFile: file }).catch(() => {});
+    const paused = qs.paused;
     restoreSteeringToQueue(file);
-    qs.paused = false;
+    qs.paused = paused || !!event.aborted || !!event.error;
   } else if (event.type === "__rpc_exit__") {
     restoreSteeringToQueue(file);
   }

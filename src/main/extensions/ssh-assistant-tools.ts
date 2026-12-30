@@ -15,6 +15,7 @@ interface RunResult {
   command?: string;
   edited?: boolean;
   approvedBy?: string;
+  review?: Record<string, unknown>;
   output?: string;
   exitCode?: number | null;
   timedOut?: boolean;
@@ -124,6 +125,7 @@ export default function sshAssistantTools(pi: ExtensionAPI) {
           command: result.command,
           edited: !!result.edited,
           approvedBy: result.approvedBy,
+          review: result.review,
           exitCode: result.exitCode ?? null,
           timedOut: !!result.timedOut,
           cancelled: !!result.cancelled,

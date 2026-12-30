@@ -31,6 +31,7 @@ function createWorkerServices({ app, ipcMain, configStore, resolvePiCli, codexKe
     getRpcEnvironment,
     getDefaultCwd: () => channelManager.getCurrentCwd() || emptyProjectCwd,
     getPiModels: () => channelManager.listPiModels(),
+    getParentModel: file => channelManager.pool.get(file)?.settings?.model,
     worktreeService: {
       create: (opts) => {
         const worktreeServiceRef = getWorktrees();

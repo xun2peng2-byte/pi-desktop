@@ -688,3 +688,12 @@ html:not([data-platform="mac"]) body[data-view]:not([data-view="session"]) #wind
   display: block;
 }
 }
+
+.worker-policies { display: flex; flex-wrap: wrap; gap: 5px; padding: 4px 10px; }
+.worker-providers { max-height: 76px; overflow-y: auto; }
+.worker-policies button { border: 1px solid var(--border); padding: 4px 8px; border-radius: var(--r-sm); color: var(--text-muted); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.worker-policies button[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 12%, transparent); border-color: var(--accent); color: var(--text); }
+.worker-policies button[aria-pressed="true"]::before { content: "✓ "; }
+
+.tool-review-history { max-height: 220px; overflow: auto; padding: 8px 0; font-size: var(--fs-xs); color: var(--text-muted); }
+.tool-review-history summary { cursor: pointer; color: var(--text); }

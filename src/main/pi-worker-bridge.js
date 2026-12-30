@@ -159,13 +159,15 @@ async function executeWorkerTool(manager, name, args = {}, { signal = null, pare
     if (name === "pi_worker_list_models") {
       await manager.refreshNativeModels?.();
       const status = manager.getStatus();
-      const models = manager.listAvailableModels();
+      const models = manager.permittedModels?.(parentSessionFile) ?? manager.listAvailableModels();
       return {
         content: [{
           type: "text",
           text: JSON.stringify({
             enabled: status.enabled,
-            defaultModel: status.resolvedModel,
+            defaultModel: models.find(m => m.provider === status.resolvedModel?.provider && m.id === status.resolvedModel.id) || null,
+            lockModel: status.lockModel,
+            allowParentModel: status.allowParentModel,
             defaultThinkingLevel: status.thinkingLevel,
             worktreeDefault: status.worktreeDefault,
             maxConcurrent: status.maxConcurrent,

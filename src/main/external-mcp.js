@@ -418,6 +418,7 @@ function buildToolDefinitions() {
           type: "object",
           properties: {
             action: { type: "string", enum: BROWSER_ACTIONS },
+            background: { type: "boolean", description: "Use true on the first call for background work to avoid taking keyboard focus." },
             url: { type: "string", description: "URL for open/goto" },
             ref: { type: "string", description: "Element ref from snapshot, e.g. e12" },
             text: { type: "string", description: "Text for fill" },
@@ -1220,9 +1221,9 @@ class ExternalMcpServer {
 
   async invokeService(name, args, context) {
     try {
-      if (name === "database") return await this.callDatabase(args, context.signal);
+      if (name === "database") return await this.callDatabase({ ...args, userGoal: context.userGoal || "" }, context.signal);
       if (name === "ssh_list") return this.callSshList();
-      if (name === "ssh_exec") return await this.callSshExec(args, context.signal);
+      if (name === "ssh_exec") return await this.callSshExec(args, context.signal, context);
       if (name === "ssh_transfer") return await this.callSshTransfer(args, context.signal);
       if (name === "browser") return await this.callBrowser(args, context);
       if (name === "memory") return await this.callMemory(args);
@@ -1244,6 +1245,7 @@ class ExternalMcpServer {
     const result = await db.executeAgentTool(args, signal);
     return {
       content: [{ type: "text", text: formatDatabaseResult(result) }],
+      ...(result.review && { review: result.review }),
     };
   }
 
@@ -1258,10 +1260,11 @@ class ExternalMcpServer {
     };
   }
 
-  async callSshExec(args, signal) {
+  async callSshExec(args, signal, context = {}) {
     const ssh = this.services.ssh;
     if (!args.connection || typeof args.connection !== "string") throw new Error("缺少 SSH 连接标识 connection");
     if (!args.command || typeof args.command !== "string") throw new Error("缺少要执行的命令 command");
+    const review = context.sshAudit || await require("./tool-review").reviewer.authorizeSsh(args.connection, args.command, signal);
     const result = await ssh.executeReference(args.connection, args.command, {
       timeoutSeconds: args.timeoutSeconds,
       signal,
@@ -1281,6 +1284,7 @@ class ExternalMcpServer {
       };
     }
     return {
+      review,
       content: [{ type: "text", text: output || `[SSH 命令成功，无输出；${meta}]` }],
     };
   }

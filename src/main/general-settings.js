@@ -19,6 +19,7 @@ function readGeneralSettings(config, defaultCwd) {
     customFileOpener: typeof value.customFileOpener === "string" ? value.customFileOpener : "",
     terminalSuggest: TERMINAL_SUGGEST_MODES.includes(value.terminalSuggest) ? value.terminalSuggest : "auto",
     // 终端 AI 生成命令：模型留空表示跟随当前聊天会话；思考默认关闭，优先速度。
+    reviewModel: typeof value.reviewModel === "string" ? value.reviewModel : "",
     terminalAiModel: typeof value.terminalAiModel === "string" ? value.terminalAiModel : "",
     terminalTitleModel: typeof value.terminalTitleModel === "string" ? value.terminalTitleModel : "",
     terminalAiThinking: TERMINAL_AI_THINKING.includes(value.terminalAiThinking) ? value.terminalAiThinking : "off",
@@ -58,7 +59,7 @@ function registerGeneralSettingsIpc({ ipcMain, configStore, defaultCwd, activeSe
       listDistributions(),
       openers.listDefaultOpeners(),
     ]);
-    return { ok: true, ...snapshot(), distributions, openers: defaultOpeners };
+    return { ok: true, ...snapshot(), distributions, openers: defaultOpeners, reviews: require("./tool-review").reviewer.history };
   });
   ipcMain.handle("generalSettings:pickDirectory", async (event) => {
     const result = await dialog.showOpenDialog(parent(event), { title: "选择无项目任务文件夹", defaultPath: current().emptyProjectCwd, properties: ["openDirectory", "createDirectory"] });
@@ -84,6 +85,7 @@ function registerGeneralSettingsIpc({ ipcMain, configStore, defaultCwd, activeSe
       if (!TERMINAL_SUGGEST_MODES.includes(next.terminalSuggest)) throw new Error("无效终端补全设置");
       if (!TERMINAL_AI_THINKING.includes(next.terminalAiThinking)) throw new Error("无效终端 AI 思考设置");
       if (!INTELLIGENT_UI_MODES.includes(next.intelligentUi)) throw new Error("无效智能界面设置");
+      if (next.reviewModel.length > 200 || /[\u0000-\u001f]/.test(next.reviewModel)) throw new Error("无效审查模型");
       if (next.terminalAiModel.length > 200 || /[\u0000-\u001f]/.test(next.terminalAiModel)) throw new Error("无效终端 AI 模型");
       if (next.terminalTitleModel.length > 200 || /[\u0000-\u001f]/.test(next.terminalTitleModel)) throw new Error("无效终端标题模型");
       if (next.agentEnvironment === "wsl" && platform !== "win32") throw new Error("WSL 仅适用于 Windows");

@@ -255,7 +255,9 @@ window.GitPanel = (() => {
     const dir = await GitCloneDialog.open(ctx, { hintCwd: hint });
     if (!dir) return null;
     try {
-      ctx.state.projects = await ctx.api.addProject(dir);
+      const projects = await ctx.api.addProject(dir);
+      if (!projects) return null;
+      ctx.state.projects = projects;
       if (typeof renderProjects === "function") renderProjects();
     } catch (error) {
       ctx.toast(`已克隆到 ${dir}，但加入项目列表失败：${error.message || error}`, "error", 6000);

@@ -694,7 +694,9 @@ async function removeProject(p) {
 async function pickAndAddProject(switchTo = switchProject) {
   const folder = await api.pickFolder();
   if (!folder) return;
-  state.projects = await api.addProject(folder);
+  const projects = await api.addProject(folder);
+  if (!projects) return;
+  state.projects = projects;
   if (els.projectList.hidden && !els.btnToggleProjects.hidden) setProjectsCollapsed(false);
   renderProjects();
   await switchTo(folder);
@@ -1111,7 +1113,11 @@ sidebarScrollEl.addEventListener("click", async (event) => {
   const query = row.dataset.searchQuery;
   const opened = await WorkspaceTabs.openSession(file);
   if (opened && query && file === state.activeFile && query === state.sessionFilter.trim()) {
-    ChatFind.open({ query });
+    if (row.dataset.searchKind) {
+      await revealSearchField(file, query, row.dataset.searchKind, row.dataset.toolId);
+      if (file !== state.activeFile || query !== state.sessionFilter.trim()) return;
+    }
+    ChatFind.open({ query, keepPosition: !!row.dataset.searchKind });
   }
 });
 sidebarScrollEl.addEventListener("pointerover", (event) => {
@@ -2260,13 +2266,15 @@ function renderContentMatchGroup(target, excludeFiles) {
     el.className = "session-item session-search-hit";
     el.dataset.file = match.file;
     el.dataset.searchQuery = query;
+    el.dataset.searchKind = match.kind || "";
+    el.dataset.toolId = match.toolCallId || "";
     el.setAttribute("role", "option");
     el.tabIndex = -1;
     const absTime = formatAbsSessionTime(match.mtime);
     el.innerHTML =
       `<div class="session-main">` +
       `<div class="session-title-row"><div class="session-title" data-tip="${escapeHtml(match.title || "")}">${escapeHtml(match.title || "未命名会话")}</div></div>` +
-      `<div class="session-search-snippet">${highlightQueryInSnippet(match.snippet || "", query)}</div>` +
+      `<div class="session-search-snippet">${match.kind === "tool" ? "工具 · " : match.kind === "thinking" ? "思考 · " : ""}${highlightQueryInSnippet(match.snippet || "", query)}</div>` +
       `<div class="session-meta">${match.cwd ? `<span class="session-proj">${escapeHtml(projectName(match.cwd))}</span>` : ""}` +
       `<span${absTime ? ` data-tip="${escapeHtml(absTime)}"` : ""}>${fmtTime(match.mtime)}</span>` +
       `${match.count > 1 ? `<span>${match.count >= 99 ? "99+" : match.count} 处</span>` : ""}</div>` +
@@ -2646,3 +2654,51 @@ setInterval(() => {
     if (mtime) span.textContent = fmtTime(mtime);
   }
 }, SESSION_TIME_REFRESH_MS);
+
+async function revealSearchField(file, query, kind, toolId) {
+  const history = state.history;
+  const current = () => file === state.activeFile && history === state.history && state.sessionFilter.trim() === query;
+  const needle = query.toLowerCase();
+  while (current()) {
+    const tool = kind === "tool" && toolId && state.toolBlocks.get(toolId);
+    const owner = tool ? tool.group || tool : kind === "thinking" && state.blocks.find(block =>
+      block.kind === "assistant" && Array.isArray(block.message?.content) && block.message.content.some(p =>
+        p?.type === "thinking" && !p.redacted && p.thinking?.toLowerCase().includes(needle)));
+    if (owner?.el?.isConnected) {
+      const process = owner.processOwner;
+      if (process) {
+        process.expanded = process.manualChoice = true;
+        process.deferredCollapse = false;
+        refreshTurnProcess(process);
+      }
+      if (tool?.group) {
+        owner.expanded = true;
+        refreshActivityGroup(owner);
+      }
+      let target = owner.el;
+      if (tool?.el) {
+        tool.expanded = true;
+        syncInlineToolDetails(tool.el, tool);
+        target = tool.el;
+      } else if (kind === "thinking") {
+        const rec = owner.partEls?.find(r => r.type === "thinking" && r.rendered?.toLowerCase().includes(needle));
+        if (rec?.el) {
+          rec.expanded = true;
+          owner.el.classList.add("search-revealed");
+          rec.el.classList.add("search-revealed");
+          applyReasoningExpanded(rec.el, rec);
+          target = rec.el;
+        }
+      }
+      target.scrollIntoView({ block: "center" });
+      target.animate?.([{ backgroundColor: "var(--bg-hover)" }, { backgroundColor: "transparent" }], 1600);
+      return;
+    }
+    if (!state.renderStart && (!history?.hasMore || state.isStreaming)) break;
+    const cursor = history?.cursor;
+    const start = state.renderStart;
+    await loadEarlierBlocks();
+    if (cursor === history?.cursor && start === state.renderStart) break;
+  }
+  if (current()) toast("当前分支未找到该记录，可在会话内继续查找", "info");
+}

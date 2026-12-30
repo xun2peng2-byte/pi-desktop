@@ -19,6 +19,7 @@ interface BridgeResult {
   truncated?: boolean;
   status?: string;
   approvedBy?: string;
+  review?: Record<string, unknown>;
   kind?: string;
   level?: string;
   affectedRows?: number;
@@ -61,6 +62,8 @@ function formatResult(result: BridgeResult): string {
 }
 
 export default function databaseToolsExtension(pi: ExtensionAPI) {
+  let userGoal = "";
+  pi.on("before_agent_start", async event => { userGoal = String(event.prompt || "").slice(0, 600); });
   pi.registerTool({
     name: TOOL_NAME,
     ...require("./tool-policy.js").toolPolicy(TOOL_NAME),
@@ -144,7 +147,7 @@ export default function databaseToolsExtension(pi: ExtensionAPI) {
             authorization: `Bearer ${token}`,
             "content-type": "application/json",
           },
-          body: JSON.stringify(params),
+          body: JSON.stringify({ ...params, userGoal }),
           signal,
         });
       } catch (error) {
@@ -171,6 +174,7 @@ export default function databaseToolsExtension(pi: ExtensionAPI) {
           truncated: result.truncated,
           affectedRows: result.affectedRows,
           approvedBy: result.approvedBy,
+          review: result.review,
         },
       };
     },

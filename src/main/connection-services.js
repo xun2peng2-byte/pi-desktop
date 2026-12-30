@@ -6,6 +6,20 @@ const { PiRpcClient } = require("./rpc-client");
 const { SshManager } = require("./ssh-manager");
 
 function createConnectionServices({ app, ipcMain, dialog, safeStorage, dbManager, systemProxy, configStore, defaultEmptyProjectCwd, APP_ROOT, loadConfig, saveConfig, sendToRenderer, getWindow, windows, resolvePiCli }) {
+  require("./tool-review").reviewer.configure({
+    directory: app.getPath("userData"),
+    model: () => configStore.load().generalSettings?.reviewModel,
+    generate: request => require("./pi-oneshot").runPiOneShot(request),
+    confirm: async ({ connection, command, review, signal }) => {
+      if (signal?.aborted) return false;
+      const reply = await dialog.showMessageBox(getWindow() || undefined, {
+        title: "SSH 命令确认", type: "warning", message: review.reason,
+        detail: String(connection) + "\n\n" + command, buttons: ["拒绝", "执行本次命令"],
+        cancelId: 0, defaultId: 0, noLink: true, signal,
+      });
+      return reply.response === 1;
+    },
+  });
   const credentialCodec = {
     encrypt(value) {
       if (!safeStorage.isEncryptionAvailable()) throw new Error("当前系统的凭据加密服务不可用，无法保存凭据");

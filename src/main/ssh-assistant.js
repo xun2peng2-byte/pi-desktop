@@ -269,6 +269,7 @@ class SshAssistant {
     const state = this.state(shell.id, ownerId);
     if (state.busy || state.resetting) throw new Error("AI 正在处理上一条消息，请稍候或先停止");
     state.busy = true;
+    state.userGoal = message;
     state.controller = new AbortController();
     this.emit(state, { type: "busy", busy: true });
     let client;
@@ -472,13 +473,18 @@ class SshAssistant {
     const busy = shell.busy();
     if (busy) return { ok: true, status: "busy", message: `终端暂时不能执行命令：${busy}。可以先用 terminal_read 查看终端在做什么。` };
 
+    const { reviewer, assess } = require("./tool-review");
+    const input = { tool: "SSH", command, classification, intent: state.userGoal };
+    const review = state.mode === "readonly" ? assess(input) : await reviewer.review(input);
+    if (signal?.aborted || state.controller.signal.aborted) return { ok: true, status: "cancelled", message: "已取消" };
     const verdict = decide(state.mode, classification, state.rules);
     if (verdict.action === "deny") {
+      reviewer.record(review, "denied");
       return { ok: true, status: "denied", message: `${verdict.reason}（${classification.reasons.join("；") || classification.level}）。如需执行，请用户切换权限模式或自己在终端里执行。` };
     }
     let finalCommand = command;
     let approvedBy = "auto";
-    if (verdict.action === "ask") {
+    if (verdict.action === "ask" || review.ask) {
       const decision = await this.requestApproval(state, {
         toolCallId,
         command,
@@ -486,20 +492,29 @@ class SshAssistant {
         level: classification.level,
         sensitive: classification.sensitive,
         reasons: classification.reasons,
-        ruleKeys: classification.level === "write" ? classification.keys : [],
-        reason: verdict.reason,
+        ruleKeys: classification.level === "write" && !review.ask ? classification.keys : [],
+        reason: review.reason + " · " + verdict.reason,
         mode: state.mode,
       }, signal);
+      if (decision.cancelled || decision.action === "reject") reviewer.record(review, decision.cancelled ? "cancelled" : "rejected");
       if (decision.cancelled) return { ok: true, status: "cancelled", message: "命令审批已取消（用户停止了 AI 或终端已关闭）" };
       if (decision.action === "reject") {
         return { ok: true, status: "rejected", message: decision.note ? `用户拒绝执行该命令，并说明：${decision.note}` : "用户拒绝执行该命令。不要换个写法绕过，先询问用户想怎么做。" };
       }
-      if (decision.action === "always") for (const key of classification.keys) state.rules.add(key);
+      if (!review.ask && decision.action === "always" && (!decision.command || decision.command === command))
+        for (const key of classification.keys) state.rules.add(key);
       finalCommand = decision.command || command;
       approvedBy = finalCommand === command ? "user" : "edited";
     }
     if (signal?.aborted || state.controller.signal.aborted) return { ok: true, status: "cancelled", message: "已取消" };
-    this.emit(state, { type: "command_start", toolCallId, command: finalCommand, approvedBy });
+    const finalReview = finalCommand === command ? review : assess({ tool: "SSH", command: finalCommand, intent: state.userGoal });
+    const updated = decide(state.mode, classifyCommand(finalCommand), state.rules);
+    if (updated.action === "deny" || (approvedBy === "auto" && updated.action === "ask")) {
+      reviewer.record(finalReview, "denied");
+      return { ok: true, status: "denied", message: "当前权限不允许执行该命令" };
+    }
+    const audit = reviewer.record(finalReview, approvedBy === "user" ? "approved" : approvedBy);
+    this.emit(state, { type: "command_start", toolCallId, command: finalCommand, approvedBy, review: audit });
     const controller = new AbortController();
     const abort = () => controller.abort();
     signal?.addEventListener("abort", abort, { once: true });
@@ -513,11 +528,16 @@ class SshAssistant {
       signal?.removeEventListener("abort", abort);
       state.controller.signal.removeEventListener("abort", abort);
     }
+    if (result.reason === "start-failed" || result.reason === "disconnected") {
+      return { ok: true, status: result.reason, message: result.reason === "disconnected"
+        ? "SSH 连接已断开，远程命令结果未知，请先核实后再操作。" : "命令启动失败：" + result.error };
+    }
     const output = result.output.length > MAX_RESULT_CHARS ? `[前部输出已截断，仅保留最后 ${MAX_RESULT_CHARS} 个字符]\n${result.output.slice(-MAX_RESULT_CHARS)}` : result.output;
     return {
       ok: true,
       status: "done",
       command: finalCommand,
+      review: audit,
       edited: approvedBy === "edited",
       approvedBy,
       output,

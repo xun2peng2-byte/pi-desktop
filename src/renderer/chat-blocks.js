@@ -485,7 +485,8 @@ function buildBlockEl(block) {
       const action = block.action
         ? `<button class="notice-action" type="button">${escapeHtml(block.action.label)}</button>`
         : "";
-      el.innerHTML = `<span class="pill">${escapeHtml(block.text)}</span>${action}`;
+      el.innerHTML = `<span class="pill">${escapeHtml(block.text)}${errorDetailsHtml(block.errorDetails)}</span>${action}`;
+      bindErrorCopy(el, block.errorDetails);
       if (block.action) {
         el.querySelector(".notice-action").addEventListener("click", (event) => {
           if (block.action.kind) runErrorAction(block.action.kind, event.currentTarget);
@@ -602,7 +603,7 @@ function createTextEl() {
 
 // --- 思考行（DSH 的 ReasoningRow） ------------------------------------------
 // 折叠态固定一行：图标 + 「思考」 + 摘要；运行中摘要跟随最新一行，结束后取第一行。
-// 正文只在用户展开时进入 DOM；复制、搜索与最终答复仍然只认可见文本。
+// 正文只在展开时进入 DOM，支持从历史搜索结果跳转。
 const REASONING_TITLE = "思考";
 const REASONING_SCAN_LIMIT = 4000;
 
@@ -752,6 +753,7 @@ function renderAssistantBody(bodyEl, block) {
   );
   const visibleTexts = assistantPartTexts(visible);
   const fileContext = visibleTexts.filter((_, i) => visible[i].type === "text").join("\n");
+  bodyEl.classList.toggle("short-reply", !!fileContext && fileContext.length <= 420);
   const hasMedia = visible.some((p) => p.type === "widget" || p.type === "image");
   bodyEl.parentElement.classList.toggle("assistant-without-prose", !fileContext.trim() && !hasMedia && !["error", "aborted"].includes(block.stopReason));
   bodyEl.parentElement.classList.toggle("is-streaming", !!block.streaming);
@@ -934,13 +936,13 @@ function renderAssistantBody(bodyEl, block) {
         break;
       }
     }
-    const error = PiMessageErrors.explain(PiMessageErrors.getAssistantErrorText(block.message));
+    const error = PiMessageErrors.presentation(block.message?.errorMessage);
     const hasPartialText = !!messageText(block.message).trim();
     const actionLabel = error.action === "continue" && !hasPartialText ? "重试" : error.label;
     meta.push(
       '<span class="assistant-error" role="alert">' +
         '<span class="assistant-error-label">请求失败</span>' +
-        `<span class="assistant-error-message">${escapeHtml(error.text)}</span>` +
+        `<span class="assistant-error-message">${escapeHtml(error.text)}${errorDetailsHtml(error.details)}</span>` +
         (isLatestAssistant ? `<button class="notice-action assistant-error-action" type="button">${escapeHtml(actionLabel)}</button>` : "") +
       "</span>"
     );
@@ -951,6 +953,7 @@ function renderAssistantBody(bodyEl, block) {
   const metaHtml = meta.join(" · ");
   if (block.metaEl.innerHTML !== metaHtml) {
     block.metaEl.innerHTML = metaHtml;
+    bindErrorCopy(block.metaEl, PiMessageErrors.getAssistantErrorText(block.message));
     const action = block.metaEl.querySelector(".assistant-error-action");
     if (action) {
       action.addEventListener("click", () => {
@@ -1003,3 +1006,20 @@ async function runErrorAction(kind, button, block) {
 // 轮次结束时定格为最终值（中断/出错带标签），保持原位不消失——
 // Codex 风格：完成信息作为该轮提问的状态头留在原地，不打断阅读流。
 // steer 插队提问会先定格上一段再另起一段；自动重试（willRetry）不算轮次结束。
+
+function errorDetailsHtml(raw) {
+  if (!raw) return "";
+  return '<details class="request-error-details"><summary>错误详情</summary><pre>' + escapeHtml(raw) +
+    '</pre><button class="copy-request-error" type="button">复制原始错误</button></details>';
+}
+
+function bindErrorCopy(el, raw) {
+  if (!raw) return;
+  const button = el.querySelector(".copy-request-error");
+  button?.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(raw);
+      button.textContent = "已复制";
+    } catch { toast("复制失败，请选中错误详情手动复制", "error"); }
+  });
+}

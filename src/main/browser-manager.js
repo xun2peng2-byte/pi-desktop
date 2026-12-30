@@ -91,11 +91,11 @@ class BrowserManager {
     });
   }
 
-  async ensureSession(sessionId, cwd) {
+  async ensureSession(sessionId, cwd, background = false, sessionFile = "") {
     if (!sessionId) throw new Error("浏览器请求缺少 sessionId");
     let session = this.sessions.get(sessionId);
     if (session) return session;
-    const headless = !!this.headless();
+    const headless = background || !!this.headless(sessionFile);
     const browser = await this.ensureBrowser(headless);
     const context = await browser.newContext({ acceptDownloads: true, viewport: headless ? { width: 1440, height: 900 } : null });
     session = new BrowserSession(context, cwd);
@@ -107,7 +107,7 @@ class BrowserManager {
   async execute(request, signal) {
     const action = String(request.action || "");
     if (action === "close") return this.closeSession(String(request.sessionId || ""));
-    const session = await this.ensureSession(String(request.sessionId || ""), String(request.cwd || process.cwd()));
+    const session = await this.ensureSession(String(request.sessionId || ""), String(request.cwd || process.cwd()), request.background === true, request.sessionFile);
     try {
       return await this.executeSession(session, request, signal);
     } catch (error) {

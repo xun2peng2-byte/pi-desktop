@@ -46,7 +46,8 @@ class FakePage {
 function fakePlaywright(state = { launches: 0, closes: 0 }) {
   return {
     chromium: {
-      async launch() {
+      async launch(options) {
+        state.modes?.push(options.headless);
         state.launches += 1;
         return {
           async newContext() {
@@ -197,4 +198,21 @@ test("browser extension closes its session once the run settles", async () => {
     delete process.env.PI_DESKTOP_BROWSER_TOKEN;
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test("后台浏览器与前台调试窗口各用一个进程，不切换已有会话", async () => {
+  const state = { launches: 0, closes: 0, modes: [] };
+  const manager = new BrowserManager({
+    playwright: fakePlaywright(state), env: { PI_DESKTOP_BROWSER_EXECUTABLE: "/tmp/chrome" },
+    fsImpl: { existsSync: () => true }, headless: file => file === "inactive",
+  });
+  try {
+    const open = (sessionId, sessionFile, background) => manager.execute({ action: "open", sessionId, sessionFile, background, url: "about:blank" });
+    await open("main", "active");
+    await open("back", "inactive");
+    await open("explicit", "active", true);
+    assert.deepEqual(state.modes, [false, true]);
+    assert.notEqual(manager.sessions.get("main").owner, manager.sessions.get("back").owner);
+    assert.equal(manager.sessions.get("explicit").owner, manager.sessions.get("back").owner);
+  } finally { await manager.close(); }
 });

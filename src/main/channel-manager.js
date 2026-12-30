@@ -419,7 +419,7 @@ function createChannelManager(deps) {
         sessionsRoot: typeof getSessionsRoot === "function" ? getSessionsRoot() : null,
         binaryPath: antigravityAcp && typeof antigravityAcp.resolveBinary === "function" ? antigravityAcp.resolveBinary() : null,
         permissionMode: antigravityAcp && typeof antigravityAcp.getPermissionMode === "function" ? antigravityAcp.getPermissionMode() : "inherit",
-        desktop, getSessionConfig: getAcpSessionConfig,
+        desktop, getSessionConfig: getAcpSessionConfig, permissionStore: deps.permissionStore,
       })
       : isCodex ? new CodexAdapter({ sessionsRoot: getSessionsRoot(), codexKernel, artifactBridge, desktop }) : new PiRpcClient();
     const channel = {
@@ -785,8 +785,9 @@ function createChannelManager(deps) {
   async function applyAntigravityMode(mode) {
     for (const channel of pool.values()) {
       if (!channel || channel.dead || channel.backend !== "antigravity-acp" || !channel.client.running) continue;
-      if (!isChannelIdle(channel)) continue;
-      await channel.client.sendCommand({ type: "set_acp_mode", mode }, { timeoutMs: 10000 }).catch(() => { /* ignore */ });
+      channel.client.defaultPermission = mode;
+      if (!isChannelIdle(channel) || channel.client.hasSessionPermission) continue;
+      await channel.client.sendCommand({ type: "set_acp_mode", mode, fromDefaults: true }, { timeoutMs: 10000 }).catch(() => { /* ignore */ });
       channel.bundleCache.invalidate();
     }
   }

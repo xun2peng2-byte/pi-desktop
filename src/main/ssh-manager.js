@@ -13,7 +13,6 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { StringDecoder } = require("node:string_decoder");
 const { LocalBridge } = require("./local-bridge");
 const { SshConnectionStore } = require("./ssh-core");
 const {
@@ -35,8 +34,7 @@ const { errorText } = require("./error-text");
 
 // 本机 agent 代理只开这两条路由：/execute 跑远程命令，/transfer 走 SFTP 搬文件。
 const MAX_REQUEST_BYTES = 256 * 1024;
-const MAX_CAPTURE_BYTES = 4 * 1024 * 1024;
-const DEFAULT_TIMEOUT_SECONDS = 120;
+const { runExec, TailCapture } = require("./ssh-exec");
 const MAX_TERMINAL_INPUT = 1024 * 1024;
 const MAX_SHELLS = 32;
 let cachedSsh2Version = null;
@@ -111,33 +109,6 @@ function resolveSshRuntime(options = {}) {
     pathEntries: platform === "win32" && sshPath ? [path.dirname(sshPath)] : [],
     error: !sshpassPath ? "未找到 sshpass，请安装后重启应用，或设置 PI_DESKTOP_SSHPASS_PATH" : !sshPath ? "未找到 OpenSSH 客户端" : null,
   };
-}
-
-class TailCapture {
-  constructor(limit = MAX_CAPTURE_BYTES) {
-    this.limit = limit;
-    this.parts = [];
-    this.bytes = 0;
-    this.totalBytes = 0;
-  }
-
-  push(chunk) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    this.totalBytes += buffer.length;
-    this.parts.push(buffer);
-    this.bytes += buffer.length;
-    while (this.bytes > this.limit && this.parts.length > 1) {
-      this.bytes -= this.parts.shift().length;
-    }
-    if (this.bytes > this.limit && this.parts.length === 1) {
-      this.parts[0] = this.parts[0].subarray(this.parts[0].length - this.limit);
-      this.bytes = this.parts[0].length;
-    }
-  }
-
-  text() {
-    return Buffer.concat(this.parts).toString("utf8");
-  }
 }
 
 function openSftp(client) {
@@ -330,60 +301,8 @@ class SshExecutor {
     return true;
   }
 
-  runExec(client, command, options = {}) {
-    return new Promise((resolve, reject) => {
-      if (options.signal?.aborted) {
-        resolve({ output: "", exitCode: null, signal: null, timedOut: false, cancelled: true, truncated: false, totalBytes: 0 });
-        return;
-      }
-      // 远端统一交给 sh 执行（与原 `sh -s` 协议一致），不受登录 shell 是 fish / csh 影响；
-      // 命令经 stdin 送达，不受 exec 请求长度限制。
-      client.exec("sh -s", (error, stream) => {
-        if (error) {
-          reject(error);
-          return;
-        }
-        const capture = new TailCapture();
-        const decoder = new StringDecoder("utf8");
-        let exitCode = null;
-        let exitSignal = null;
-        let timedOut = false;
-        let cancelled = false;
-        let settled = false;
-        const stop = () => {
-          try { stream.signal("KILL"); } catch { /* 服务端不支持 signal 请求 */ }
-          try { stream.close(); } catch { /* 已关闭 */ }
-        };
-        const timeoutSeconds = Math.max(1, Math.min(600, Number(options.timeoutSeconds) || DEFAULT_TIMEOUT_SECONDS));
-        const timer = setTimeout(() => { timedOut = true; stop(); }, timeoutSeconds * 1000);
-        const onAbort = () => { cancelled = true; stop(); };
-        options.signal?.addEventListener("abort", onAbort, { once: true });
-        stream.on("data", (chunk) => capture.push(chunk));
-        stream.stderr.on("data", (chunk) => capture.push(chunk));
-        stream.on("exit", (code, signalName) => {
-          exitCode = Number.isInteger(code) ? code : null;
-          exitSignal = signalName || null;
-        });
-        stream.on("error", () => {});
-        stream.once("close", () => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          options.signal?.removeEventListener("abort", onAbort);
-          decoder.end();
-          resolve({
-            output: capture.text(),
-            exitCode,
-            signal: exitSignal,
-            timedOut,
-            cancelled,
-            truncated: capture.totalBytes > capture.bytes,
-            totalBytes: capture.totalBytes,
-          });
-        });
-        stream.end(`${command}\n`);
-      });
-    });
+  runExec(client, command, options) {
+    return runExec(client, command, options);
   }
 
   async executeConnection(connection, command, options = {}) {
@@ -1092,6 +1011,8 @@ class SshManager {
   }
 
   async handleBridgeRequest(route, body, signal) {
+    const review = route === "/execute" ? await require("./tool-review").reviewer.authorizeSsh(
+      body.connection, body.command, signal, String(body.userGoal || "")) : null;
     const result = route === "/transfer"
       ? await this.executor.transferReference(body.connection, {
         direction: body.direction,
@@ -1106,7 +1027,7 @@ class SshManager {
         timeoutSeconds: body.timeoutSeconds,
         signal,
       });
-    return { ok: true, ...result };
+    return { ok: true, ...result, review };
   }
 
   startBridge() {

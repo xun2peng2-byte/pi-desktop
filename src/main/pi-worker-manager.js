@@ -46,6 +46,10 @@ function normalizeSettings(raw = {}, { defaultEnabled = false } = {}) {
     provider: typeof source.provider === "string" ? source.provider.trim() : "",
     modelId: typeof source.modelId === "string" ? source.modelId.trim() : "",
     thinkingLevel: normalizeThinkingLevel(source.thinkingLevel),
+    allowedProviders: Array.isArray(source.allowedProviders)
+      ? [...new Set(source.allowedProviders.filter(p => typeof p === "string" && p.trim()).map(p => p.trim()))] : null,
+    allowParentModel: source.allowParentModel !== false,
+    lockModel: source.lockModel === true,
     worktreeDefault: source.worktreeDefault === true,
     maxConcurrent: clampInt(source.maxConcurrent, 1, MAX_CONCURRENT_LIMIT, DEFAULT_MAX_CONCURRENT),
   };
@@ -185,6 +189,7 @@ class PiWorkerManager extends EventEmitter {
     getRpcEnvironment = () => ({}),
     getDefaultCwd = () => process.cwd(),
     getPiModels = () => [],
+    getParentModel = () => null,
     getNativeModels = () => [],
     refreshNativeModels = null,
     getExternalEnvironment = () => ({}),
@@ -201,6 +206,7 @@ class PiWorkerManager extends EventEmitter {
     this.getRpcEnvironment = getRpcEnvironment;
     this.getDefaultCwd = getDefaultCwd;
     this.getPiModels = getPiModels;
+    this.getParentModel = getParentModel;
     this.getNativeModels = getNativeModels;
     this.refreshNativeModels = refreshNativeModels;
     this.getExternalEnvironment = getExternalEnvironment;
@@ -253,6 +259,10 @@ class PiWorkerManager extends EventEmitter {
     }
     const previous = this.readSettings();
     const next = normalizeSettings({ ...previous, ...patch });
+    if (patch.allowedProviders !== undefined && patch.allowedProviders !== null && !Array.isArray(patch.allowedProviders))
+      throw new Error("供应商范围无效");
+    if (next.lockModel && (!next.provider || !next.modelId || !this.resolveDefaultModel(next)))
+      throw new Error("请先选择允许使用的默认模型再锁定");
     if (this.configStore && typeof this.configStore.update === "function") {
       this.configStore.update((config) => {
         config.acpOrchestration = next;
@@ -260,7 +270,9 @@ class PiWorkerManager extends EventEmitter {
     }
     if (!next.enabled) {
       this._disposeWarmSpare();
-    } else if (previous.provider !== next.provider || previous.modelId !== next.modelId || previous.thinkingLevel !== next.thinkingLevel) {
+    } else if (JSON.stringify(previous.allowedProviders) !== JSON.stringify(next.allowedProviders) ||
+      previous.allowParentModel !== next.allowParentModel || previous.lockModel !== next.lockModel ||
+      previous.provider !== next.provider || previous.modelId !== next.modelId || previous.thinkingLevel !== next.thinkingLevel) {
       this._disposeWarmSpare();
     }
     const status = this.getStatus();
@@ -290,9 +302,9 @@ class PiWorkerManager extends EventEmitter {
   }
 
   resolveDefaultModel(settings = this.readSettings()) {
-    const catalog = this.listAvailableModels();
+    const catalog = this.listAvailableModels().filter(m => !settings.allowedProviders || settings.allowedProviders.includes(m.provider));
     if (settings.provider && settings.modelId) {
-      return resolveModelFromCatalog(catalog, { provider: settings.provider, modelId: settings.modelId });
+      return catalog.find(m => m.provider === settings.provider && m.id === settings.modelId) || null;
     }
     if (settings.modelId) {
       return resolveModelFromCatalog(catalog, { model: settings.modelId });
@@ -441,6 +453,9 @@ class PiWorkerManager extends EventEmitter {
     return {
       ok: true,
       enabled: settings.enabled,
+      allowedProviders: settings.allowedProviders,
+      allowParentModel: settings.allowParentModel,
+      lockModel: settings.lockModel,
       provider: settings.provider,
       modelId: settings.modelId,
       thinkingLevel: settings.thinkingLevel,
@@ -606,11 +621,28 @@ class PiWorkerManager extends EventEmitter {
     }
   }
 
-  _resolveTargetModel({ provider = "", modelId = "", model = "" } = {}) {
+  permittedModels(parentSessionFile = null, settings = this.readSettings()) {
+    const parent = settings.allowParentModel || !parentSessionFile ? null : this.getParentModel(parentSessionFile);
+    if (!settings.allowParentModel && parentSessionFile && (!parent?.id || !parent.provider)) return [];
+    return this.listAvailableModels().filter(m =>
+      (!settings.allowedProviders || settings.allowedProviders.includes(m.provider)) &&
+      (!settings.lockModel || (m.provider === settings.provider && m.id === settings.modelId)) &&
+      !(parent && parent.provider === m.provider && parent.id === m.id));
+  }
+
+  _assertAllowed(model, file) {
+    if (!this.permittedModels(file).some(m => m.provider === model.provider && m.id === (model.id || model.modelId)))
+      throw new Error("协作模型受限或不可用，请检查供应商、父模型权限和默认模型锁定。");
+  }
+
+  _resolveTargetModel({ parentSessionFile = null, provider = "", modelId = "", model = "" } = {}) {
     const settings = this.readSettings();
     const catalog = this.listAvailableModels();
     const requested = resolveModelFromCatalog(catalog, { provider, modelId, model });
-    if (requested) return requested;
+    if (requested) {
+      this._assertAllowed(requested, parentSessionFile);
+      return requested;
+    }
     if (provider || modelId || model) {
       const label = [provider, modelId || model].filter(Boolean).join("/");
       throw new Error(`未找到匹配的执行模型：${label}。请先调用 pi_worker_list_models 查看可用模型。`);
@@ -619,6 +651,7 @@ class PiWorkerManager extends EventEmitter {
     if (!fallback) {
       throw new Error("请先在协作设置中选择可用的执行模型。");
     }
+    this._assertAllowed(fallback, parentSessionFile);
     return fallback;
   }
 
@@ -682,7 +715,7 @@ class PiWorkerManager extends EventEmitter {
       await this.refreshNativeModels(requestedProvider);
       this._checkCapacity(this.readSettings());
     }
-    const targetModel = this._resolveTargetModel({ provider, modelId, model });
+    const targetModel = this._resolveTargetModel({ provider, modelId, model, parentSessionFile });
     const kernel = providerBackend(targetModel.provider);
     const cliPath = kernel === "pi" ? this.resolvePiCli() : null;
     if (kernel === "pi" && !cliPath) throw new Error("内置 Pi 运行时不可用，无法启动 Worker");
@@ -995,6 +1028,7 @@ class PiWorkerManager extends EventEmitter {
   }
 
   _dispatchPrompt(worker, message) {
+    this._assertAllowed({ provider: worker.provider, id: worker.modelId }, worker.parentSessionFile);
     this._clearWorkerIdleTimer(worker);
     worker.status = "running";
     worker.endedAt = null;
@@ -1097,13 +1131,14 @@ class PiWorkerManager extends EventEmitter {
     const worker = this.workers.get(workerId);
     if (!worker) throw new Error("未找到任务");
     if (action === "nudge") {
+      this._assertAllowed({ provider: worker.provider, id: worker.modelId }, worker.parentSessionFile);
       const text = String(message || "请汇报当前进度、卡点和下一步，继续完成原任务。").slice(0, 2000);
       if (worker.status !== "running") return this.sendMessage(workerId, text, { wait: false });
       const response = await worker.client.sendCommand({ type: "steer", message: text }, { timeoutMs: 15000 });
       if (!response?.success) throw new Error(response?.error || "无法补充消息");
       return { worker: this._snapshotWorker(worker) };
     }
-    if (action !== "switch-model" || !this.listAvailableModels().some(m => m.provider + "/" + m.id === model))
+    if (action !== "switch-model" || !this.permittedModels(worker.parentSessionFile).some(m => m.provider + "/" + m.id === model))
       throw new Error("请选择当前可用模型");
     if (worker.status === "starting") throw new Error("请等任务启动后再切换");
     const original = worker.task;
@@ -1130,6 +1165,7 @@ class PiWorkerManager extends EventEmitter {
     }
 
     this._checkCapacity(this.readSettings());
+    this._assertAllowed({ provider: worker.provider, id: worker.modelId }, worker.parentSessionFile);
     worker.task = `${worker.task}\n\n[追问] ${text}`;
     try {
       await this._dispatchPrompt(worker, text);

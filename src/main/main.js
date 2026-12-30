@@ -529,7 +529,9 @@ function initDeferredServices() {
   app.on("will-quit", () => antigravityAcp.dispose());
   const readModelsConfig = () => modelsStore.read();
   const visionBridge = new VisionBridge({ readModelsConfig });
-  const browserManager = new BrowserManager({ headless: () => remoteControl?.screenModeEnabled() });
+  const browserManager = new BrowserManager({
+    headless: file => remoteControl?.screenModeEnabled() || (!!file && file !== channelManager?.activeChannel()?.sessionFile),
+  });
   let piServices = null;
   const imageGenerationBridge = new ImageGenerationBridge({
     readModelsConfig,
@@ -638,6 +640,7 @@ function initDeferredServices() {
     codexKernel,
     artifactBridge,
     AntigravityAcpClient: AntigravityAcpAdapter,
+    permissionStore: configStore,
     antigravityAcp,
     createDesktopTools, planModeStore, broadcastPlanMode,
     workersEnabled: () => piWorkerManager?.readSettings().enabled,

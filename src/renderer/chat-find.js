@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 // 会话内查找（Ctrl+F）：CSS Custom Highlight API 高亮，不改写消息 DOM，
 // 流式增量渲染 / 分页重建都不受干扰；聊天区变更后防抖重扫。
-// 用户消息与助手正文。输入搜索词才挂载本地未显示的历史块，磁盘历史仍按页读取。
+// 消息正文、已展开的思考与工具详情。输入搜索词才挂载本地未显示的历史块，磁盘历史仍按页读取。
 // ---------------------------------------------------------------------------
 
 window.ChatFind = (() => {
@@ -112,7 +112,7 @@ window.ChatFind = (() => {
     }
     input.focus();
     input.select();
-    scan({ scrollToFirst: true });
+    scan({ scrollToFirst: !options.keepPosition });
     startObserver();
   }
 
@@ -120,6 +120,7 @@ window.ChatFind = (() => {
     if (!bar) return;
     bar.hidden = true;
     stopObserver();
+    for (const node of els.chat.querySelectorAll(".search-revealed")) node.classList.remove("search-revealed");
     clearTimeout(rescanTimer);
     ranges = [];
     activeIndex = -1;
@@ -142,10 +143,10 @@ window.ChatFind = (() => {
     rescanTimer = setTimeout(() => scan(opts), ms);
   }
 
-  /** 收集可见的用户消息与助手正文容器（过滤被折叠隐藏的节点） */
+  /** 仅读取已展开的内容，不为页内查找主动加载工具输出。 */
   function* searchRoots() {
-    for (const root of els.chat.querySelectorAll(".msg-user-line .user-text, .msg-assistant .assistant-body")) {
-      if (root.closest("[hidden], .hidden, .assistant-without-prose")) continue;
+    for (const root of els.chat.querySelectorAll(".msg-user-line .user-text, .msg-assistant .assistant-body, .tool-card.expanded > .tool-inline-body")) {
+      if (root.closest("[hidden], .hidden, .assistant-without-prose:not(.search-revealed)")) continue;
       yield root;
     }
   }
@@ -175,7 +176,7 @@ window.ChatFind = (() => {
         let node;
         while ((node = walker.nextNode())) {
           for (const match of node.nodeValue.matchAll(pattern)) {
-            if (node.parentElement.closest("[hidden], .hidden, .reasoning-row, .code-actions")) break;
+            if (node.parentElement.closest("[hidden], .hidden, .reasoning-header, .code-actions")) break;
             const range = document.createRange();
             range.setStart(node, match.index);
             range.setEnd(node, match.index + match[0].length);

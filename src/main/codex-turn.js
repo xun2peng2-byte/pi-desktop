@@ -100,6 +100,7 @@ class CodexTurn {
     this.tier = tier;
     this.messages = [];
     this.tools = new Map();
+    this.toolReviews = new Map();
     this.steers = new Map();
     this.completed = new Set();
     this.clientId = clientId;
@@ -170,6 +171,8 @@ class CodexTurn {
     }
     if (done) {
       this.tools.delete(id);
+      if (this.toolReviews.has(id)) tool.details = { ...tool.details, review: this.toolReviews.get(id) };
+      this.toolReviews.delete(id);
       const content = [{ type: "text", text: String(tool.output || "").slice(0, 100000) }];
       const result = { content, ...(tool.details && { details: tool.details }) };
       this.append({ role: "toolResult", toolCallId: id, toolName: tool.name, ...result, isError: !!tool.failed, timestamp: this.replayTime || Date.now() });

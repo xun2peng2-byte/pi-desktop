@@ -187,8 +187,8 @@ function handleAgentEndEvent(eventFile, event) {
       last.message = { ...last.message, errorMessage: last.message?.errorMessage || lastAgentError };
       flushScheduledRender(last);
     } else {
-      const hint = PiMessageErrors.explain(lastAgentError);
-      appendBlock({ kind: "notice", level: "error", text: hint.text, action: { label: hint.label, kind: hint.action } });
+      const hint = PiMessageErrors.presentation(lastAgentError || event.error);
+      appendBlock({ kind: "notice", level: "error", text: hint.text, errorDetails: hint.details, action: { label: hint.label, kind: hint.action } });
     }
   }
 }
@@ -209,7 +209,6 @@ function handleAgentSettledEvent(__sf, eventFile, event, runStartedAt) {
   const hadActivity = runHadActivity;
   finalizeSettledTurnPresentation();
   runHadActivity = false;
-  const wasAborted = abortRequested;
   abortRequested = false;
   if (hadActivity && typeof announceChatStatus === "function") {
     announceChatStatus(failed ? "请求失败，可查看详情或重试" : aborted ? "回答已停止" : "回答已完成");
@@ -232,7 +231,7 @@ function handleAgentSettledEvent(__sf, eventFile, event, runStartedAt) {
   refreshGitButton();
   agentErrors.delete(eventFile);
   refreshSessionsDebounced();
-  handleQueueOnSettle(wasAborted, __sf);
+  handleQueueOnSettle(aborted || failed, __sf);
   // 当前会话完成但其标签未激活（正在看 Git/数据库页）→ 标签打未读点
   if (__sf && window.WorkspaceTabs) WorkspaceTabs.markDone(__sf);
   if (SMOKE) {

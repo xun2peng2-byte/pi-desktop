@@ -11,6 +11,7 @@ interface BridgeResult {
   ok: boolean;
   error?: string;
   output?: string;
+  review?: Record<string, unknown>;
   exitCode?: number | null;
   signal?: string | null;
   timedOut?: boolean;
@@ -102,6 +103,7 @@ async function callBridge<T>(path: string, body: unknown, signal: AbortSignal, c
 }
 
 export default function sshToolsExtension(pi: ExtensionAPI) {
+  let userGoal = "";
   pi.registerTool({
     name: EXEC_TOOL_NAME,
     ...require("./tool-policy.js").toolPolicy(EXEC_TOOL_NAME),
@@ -128,6 +130,7 @@ export default function sshToolsExtension(pi: ExtensionAPI) {
       const result = await callBridge<BridgeResult>("/execute", {
         connection: params.connection,
         command: params.command,
+        userGoal,
         timeoutSeconds: params.timeoutSeconds,
       }, signal, "SSH 命令已取消");
 
@@ -142,6 +145,7 @@ export default function sshToolsExtension(pi: ExtensionAPI) {
         content: [{ type: "text", text: output || `[SSH 命令成功，无输出；${meta}]` }],
         structuredContent: result,
         details: {
+          review: result.review,
           connection: result.connection?.name || params.connection,
           exitCode: result.exitCode,
           durationMs: result.durationMs,
@@ -233,6 +237,7 @@ export default function sshToolsExtension(pi: ExtensionAPI) {
   });
 
   pi.on("before_agent_start", async (event) => {
+    userGoal = String(event.prompt || "").slice(0, 600);
     const references = findSshReferences(event.prompt);
     if (!references.length) return;
     const quoted = references.map((name) => `"${name}"`).join(", ");

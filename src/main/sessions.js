@@ -406,12 +406,13 @@ function dropSearchText(file) {
   const previous = searchTextCache.get(file);
   if (!previous) return;
   searchTextCache.delete(file);
-  searchTextCacheChars -= previous.text.length + previous.hay.length;
+  searchTextCacheChars -= previous.cacheSize;
 }
 
 function cacheSearchText(file, entry) {
   dropSearchText(file);
-  const chars = entry.text.length + entry.hay.length;
+  const chars = entry.cacheSize ??= entry.text.length + entry.hay.length +
+    entry.targets.reduce((sum, target) => sum + 48 + (target.toolCallId?.length || 0), 0);
   if (chars > SEARCH_TEXT_CACHE_CHARS) return entry;
   searchTextCache.set(file, entry);
   searchTextCacheChars += chars;
@@ -470,13 +471,16 @@ function mayBeSearchableMessageLine(line) {
   return false;
 }
 
+const { clean: cleanSearchText, searchFields } = require("./search-fields");
+
 function parseSearchableLine(line, parts) {
   let entry;
   try { entry = JSON.parse(line.toString("utf8")); } catch { return; }
   const role = entry?.message?.role;
   if (entry?.type !== "message" || (role !== "user" && role !== "assistant")) return;
-  const text = messageText(entry.message);
-  if (text) parts.push(text);
+  const text = cleanSearchText(messageText(entry.message));
+  if (text) parts.push({ text, kind: "message" });
+  parts.push(...searchFields(entry.message));
 }
 
 /** 单遍 Buffer 扫描：按 `"role"` 定位候选行，避免对海量 toolResult 行逐行切片与重复扫盘。 */
@@ -533,8 +537,14 @@ async function sessionSearchText({ file, mtime, size }, signal) {
     if (!signal?.aborted && error.code !== "ENOENT") console.warn(`[pi-desktop] session search failed: ${error.message}`);
     return null;
   }
-  const text = parts.join("\n");
-  return cacheSearchText(file, { mtimeMs: mtime, size, text, hay: text.toLowerCase() });
+  const targets = [];
+  let offset = 0;
+  const text = parts.map(({ text, kind, toolCallId }) => {
+    if (kind !== "message") targets.push({ start: offset, end: offset + text.length, kind, toolCallId });
+    offset += text.length + 1;
+    return text;
+  }).join("\n");
+  return cacheSearchText(file, { mtimeMs: mtime, size, text, targets, hay: text.toLowerCase() });
 }
 
 function searchSnippet(text, at, needleLen) {
@@ -558,7 +568,9 @@ function matchSessionEntry(session, entry, needle) {
     count++;
     from += needle.length;
   }
+  const target = entry.targets?.find(t => at >= t.start && at < t.end);
   return {
+    ...(target ? { kind: target.kind, toolCallId: target.toolCallId } : {}),
     file: session.file,
     title: session.title,
     cwd: session.cwd,
@@ -580,7 +592,7 @@ async function listSessionsForSearch() {
   return listSessions();
 }
 
-/** 在全部会话的 user/assistant 正文中搜索 query，按 mtime 倒序返回至多 limit 条。 */
+/** 在会话正文、可见思考与工具调用中搜索 query，按 mtime 倒序返回至多 limit 条。 */
 async function searchSessionContents(query, { limit = 30, signal } = {}) {
   const needle = String(query || "").trim().toLowerCase();
   if (!needle || signal?.aborted) return [];

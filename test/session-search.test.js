@@ -55,3 +55,21 @@ test("Markdown 导出含元信息与角色小节，排除工具结果", async ()
   assert.ok(md.includes("## pi\n\n好的，login 按钮改为圆角。"));
   assert.ok(!md.includes("tool noise"));
 });
+
+test("跨会话搜索定位命令、SQL 和可见思考，过滤密码、字面量及工具结果", async t => {
+  const dir = makeSessionsRoot();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  writeSession(dir, "tools.jsonl", [...SESSION_LINES, JSON.stringify({ type: "message", message: { role: "assistant", content: [
+    { type: "toolCall", id: "t1", name: "ssh_exec", arguments: { command: "du -sh /opt/example", password: "secret-one" } },
+    { type: "toolCall", id: "t2", name: "database", arguments: { sql: "SELECT * FROM sys_report WHERE name='secret-two'" } },
+    { type: "toolCall", id: "t3", name: "bash", arguments: { command: "mysql --password=secret-three" } },
+    { type: "thinking", thinking: "先检查日志文件" },
+    { type: "thinking", redacted: true, thinking: "secret-four" },
+  ] } })]);
+  const { searchSessionContents } = require("../src/main/sessions");
+  assert.equal((await searchSessionContents("/opt/example"))[0].toolCallId, "t1");
+  assert.equal((await searchSessionContents("SYS_REPORT"))[0].toolCallId, "t2");
+  assert.equal((await searchSessionContents("检查日志"))[0].kind, "thinking");
+  assert.deepEqual(await searchSessionContents("secret-"), []);
+  assert.deepEqual(await searchSessionContents("tool noise"), []);
+});

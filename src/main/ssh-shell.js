@@ -366,35 +366,49 @@ class ShellSession extends EventEmitter {
         onAbort: null,
         touch: () => {
           this.timers.clearTimeout(state.quietTimer);
-          state.quietTimer = this.timers.setTimeout(() => this.completeCommand({ exitCode: null, endOffset: this.totalChars }), this.timing.quietMs);
+          state.quietTimer = this.timers.setTimeout(finishPending, this.timing.quietMs);
         },
       };
-      const interrupt = () => {
+      // Abort, timeout and a prompt can arrive in the same event-loop tick.
+      // Never let an old callback finish the next command on this terminal.
+      const finishPending = () => {
+        if (this.command === state) this.completeCommand({ exitCode: null, endOffset: this.totalChars });
+      };
+      const interrupt = reason => {
+        if (this.command !== state || state.reason) return;
+        state.reason = reason;
+        state.timedOut = reason === "timeout";
+        state.cancelled = reason === "cancelled";
+        this.timers.clearTimeout(state.timer);
+        signal?.removeEventListener("abort", state.onAbort);
+        state.graceTimer = this.timers.setTimeout(finishPending, this.timing.interruptGraceMs);
         this.writeRaw("\x03");
-        // Ctrl-C 后再等一会儿提示符；仍不回来就按当前输出结束。
-        state.graceTimer = this.timers.setTimeout(() => this.completeCommand({ exitCode: null, endOffset: this.totalChars }), this.timing.interruptGraceMs);
       };
-      state.timer = this.timers.setTimeout(() => {
-        state.timedOut = true;
-        interrupt();
-      }, Math.max(1000, Math.min(30 * 60 * 1000, Number(timeoutMs) || DEFAULT_COMMAND_TIMEOUT_MS)));
-      state.onAbort = () => {
-        state.cancelled = true;
-        interrupt();
-      };
+      state.timer = this.timers.setTimeout(() => interrupt("timeout"), Math.max(1000, Math.min(30 * 60 * 1000, Number(timeoutMs) || DEFAULT_COMMAND_TIMEOUT_MS)));
+      state.onAbort = () => interrupt("cancelled");
       if (signal?.aborted) {
         state.cancelled = true;
         this.timers.clearTimeout(state.timer);
-        resolve({ output: "", exitCode: null, timedOut: false, cancelled: true, tracked: state.integration, durationMs: 0, cwd: this.cwd });
+        resolve({ output: "", exitCode: null, timedOut: false, cancelled: true, reason: "cancelled", tracked: state.integration, durationMs: 0, cwd: this.cwd });
         return;
       }
       signal?.addEventListener("abort", state.onAbort, { once: true });
       this.command = state;
       this.atPrompt = false;
       // 用户敲了一半的输入先用 Ctrl-E Ctrl-U 清掉，命令从干净的提示符开始（空行时不发，免得响铃）。
-      this.writeRaw(`${this.typedSincePrompt ? "\x05\x15" : ""}${line}\r`);
+      try {
+        this.stream.write(`${this.typedSincePrompt ? "\x05\x15" : ""}${line}\r`);
+      } catch (error) {
+        if (this.command === state) {
+          state.reason = "start-failed";
+          this.atPrompt = true;
+          state.error = error.message;
+          finishPending();
+        }
+        return;
+      }
       this.typedSincePrompt = false;
-      if (!state.integration) state.touch();
+      if (this.command === state && !state.integration) state.touch();
     });
   }
 
@@ -416,6 +430,8 @@ class ShellSession extends EventEmitter {
     state.resolve({
       output,
       exitCode: state.integration ? exitCode : null,
+      reason: state.reason || (this.exited ? "disconnected" : "completed"),
+      ...(state.error ? { error: state.error } : {}),
       timedOut: state.timedOut,
       cancelled: state.cancelled,
       tracked: state.integration,

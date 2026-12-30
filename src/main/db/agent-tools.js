@@ -460,23 +460,28 @@ function createDatabaseAgentService(options) {
         return { action, source: safeSource, ...described };
       }
 
+      const { reviewer, assess } = require("../tool-review");
       if (action === "query") {
         const sql = validateReadOnlySql(request.sql, source.type);
         const maxRows = clampRows(request.maxRows);
         const rawResult = await options.query(source, { sql, scope, maxRows: maxRows + 1 });
-        return { action, source: safeSource, ...capQueryResult(rawResult, maxRows) };
+        const review = reviewer.record(assess({ tool: "数据库", classification: { level: "read" } }), "auto");
+        return { action, source: safeSource, review, ...capQueryResult(rawResult, maxRows) };
       }
 
       if (action === "execute") {
         if (typeof options.write !== "function") throw new Error("当前版本不支持数据库写操作");
         const effective = effectiveMode(permissions, source);
         if (effective.mode === "readonly") {
+          reviewer.record(assess({ tool: "数据库", classification: { level: "write" } }), "denied");
           throw new Error(`${decide(effective, "write").reason}，这条 SQL 未执行。需要修改时请用户在数据库面板把该数据源的 AI 权限切换为「修改需确认」或「允许修改」；不要改用其他工具或命令绕过。`);
         }
         const classified = classifyWriteSql(request.sql, source.type);
+        const review = await reviewer.review({ tool: "数据库", classification: classified, intent: String(request.userGoal || "") });
+        signal?.throwIfAborted();
         const verdict = decide(effective, classified.level);
         let approvedBy = "policy";
-        if (verdict.action === "ask") {
+        if (verdict.action === "ask" || review.ask) {
           if (typeof options.requestApproval !== "function") throw new Error("无法向用户请求确认，这条 SQL 未执行");
           const decision = await options.requestApproval({
             source: { id: safeSource.id, name: safeSource.name, type: safeSource.type },
@@ -484,13 +489,14 @@ function createDatabaseAgentService(options) {
             sql: classified.statement,
             kind: classified.kind,
             level: classified.level,
-            reasons: classified.reasons,
+            reasons: [...classified.reasons, review.reason],
             mode: effective.mode,
             origin: effective.origin,
             reason: verdict.reason,
             purpose: text(request.purpose, 300),
           }, signal);
           if (!decision || decision.approved !== true) {
+            reviewer.record(review, decision?.reason === "cancelled" ? "cancelled" : "rejected");
             const why = decision && decision.reason === "timeout"
               ? "确认超时"
               : decision && decision.reason === "cancelled" ? "确认已取消" : "用户拒绝执行";
@@ -499,12 +505,22 @@ function createDatabaseAgentService(options) {
           approvedBy = "user";
         }
         const maxRows = clampRows(request.maxRows);
+        signal?.throwIfAborted();
+        const current = Object.values(options.loadSources() || {}).find(s => s?.id === source.id);
+        const changed = !current || ["type", "host", "port", "database", "user", "username", "file", "sshConnectionId"].some(k => current[k] !== source[k]);
+        const refreshed = decide(effectiveMode(loadPermissions(), current), classified.level);
+        if (changed || refreshed.action === "deny" || (refreshed.action === "ask" && approvedBy !== "user")) {
+          reviewer.record(review, "denied");
+          throw new Error("数据源权限已更改，SQL 未执行");
+        }
+        const audit = reviewer.record(review, approvedBy === "user" ? "approved" : "auto");
         const rawResult = await options.write(source, { sql: classified.statement, scope, maxRows: maxRows + 1 });
         return {
           action,
           source: safeSource,
           status: "done",
           approvedBy,
+          review: audit,
           kind: classified.kind,
           level: classified.level,
           affectedRows: Number(rawResult && rawResult.affectedRows) || 0,

@@ -49,6 +49,7 @@ class DesktopTools extends ExternalMcpServer {
     this.token = randomBytes(32).toString("hex");
     this.controller = new AbortController();
     this.questions = new Map();
+    this.approvalEpoch = 0;
   }
 
   async commands(native = []) {
@@ -105,6 +106,7 @@ class DesktopTools extends ExternalMcpServer {
   }
 
   cancelQuestions() {
+    this.approvalEpoch++;
     for (const id of this.questions.keys()) this.respond({ id, cancelled: true, internal: true });
   }
 
@@ -128,6 +130,7 @@ class DesktopTools extends ExternalMcpServer {
   }
 
   async context(message, native) {
+    this.userGoal = String(message || "").slice(0, 600);
     const { cwd, sessionFile } = this.session();
     this.planTurn = this.isPlan();
     let memory;
@@ -154,16 +157,27 @@ class DesktopTools extends ExternalMcpServer {
       const signal = context.signal ? AbortSignal.any([context.signal, this.controller.signal]) : this.controller.signal;
       if (name === "exit_plan_mode") return await this.review(args, sessionFile, signal);
       const policy = desktopPolicy({ ...current, plan: this.planTurn || this.isPlan() });
-      if (policy.check(name, args)) {
-        const detail = [cwd, args.connection, args.command, args.action, args.url, args.path, args.task, args.message,
+      const needsApproval = policy.check(name, args);
+      const { reviewer } = require("./tool-review");
+      const epoch = this.approvalEpoch;
+      const pendingReview = name === "ssh_exec" ? reviewer.review({ tool: "SSH", command: args.command, intent: this.userGoal }) : null;
+      const sshReview = pendingReview?.then ? await pendingReview : pendingReview;
+      if (epoch !== this.approvalEpoch) throw new Error("操作已取消");
+      signal.throwIfAborted();
+      if (needsApproval || sshReview?.ask) {
+        const detail = sshReview ? [sshReview.reason, cwd, args.connection, args.command].join("\n") :
+          [cwd, args.connection, args.command, args.action, args.url, args.path, args.task, args.message,
           args.localPath, args.remotePath, args.sql, args.prompt, args.pid].filter(Boolean).join("\n").slice(0, 2500);
         const reply = await this.ask({ method: "confirm", title: current.backend + " 请求使用 " + name, message: detail }, signal);
-        if (reply.confirmed !== true || reply.cancelled) throw new Error("用户未授权本次桌面操作");
+        if (reply.confirmed !== true || reply.cancelled) {
+          if (sshReview) reviewer.record(sshReview, reply.cancelled ? "cancelled" : "rejected");
+          throw new Error("用户未授权本次桌面操作");
+        }
       }
       if (!this.workerOnly) await this.beforeTool?.(name, current);
       signal.throwIfAborted();
       const latest = this.session();
-      if (latest.sessionFile !== sessionFile || latest.mode !== current.mode || !latest.busy || !latest.running) throw new Error("会话已切换");
+      if (epoch !== this.approvalEpoch || latest.sessionFile !== sessionFile || latest.mode !== current.mode || !latest.busy || !latest.running) throw new Error("会话已切换");
       desktopPolicy({ ...latest, plan: this.planTurn || this.isPlan() }).check(name, args);
       const options = { cwd, sessionFile, toolCallId: context.toolCallId || "" };
       if (name === "draw_diagram" || name === "artifact") {
@@ -191,12 +205,15 @@ class DesktopTools extends ExternalMcpServer {
         this.browserId ||= "desktop-" + randomUUID();
         const browserId = this.browserId;
         try {
-          return await this.invokeService(name, { ...args, cwd }, { sessionId: browserId, signal });
+          return await this.invokeService(name, { ...args, cwd, sessionFile }, { sessionId: browserId, signal });
         } finally {
           if (this.browserId !== browserId) await this.closeBrowser(browserId);
         }
       }
-      return await this.invokeService(name, { ...args, cwd }, { sessionId: sessionFile, signal });
+      return await this.invokeService(name, { ...args, cwd }, {
+        sessionId: sessionFile, signal, userGoal: this.userGoal,
+        sshAudit: sshReview ? reviewer.record(sshReview, needsApproval || sshReview.ask ? "approved" : "auto") : null,
+      });
     } catch (error) {
       return { isError: true, content: [{ type: "text", text: error.message }] };
     }
@@ -232,6 +249,7 @@ class DesktopTools extends ExternalMcpServer {
     }
     this.cancelQuestions();
     this.planTurn = false;
+    this.userGoal = "";
     this.approved = null;
     const browserId = this.browserId;
     this.browserId = null;

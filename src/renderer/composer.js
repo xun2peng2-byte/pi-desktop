@@ -2166,6 +2166,7 @@ async function submitComposer(owner, complementary, unlock) {
     if (window.SshManager) window.SshManager.hideReferencePicker();
     unlock();
     // 运行中：按「繁忙时的发送行为」插话（steer，不中断当前回复）或进入本地队列等待
+    if (hasPendingQueue()) return appendPendingQueue(item);
     if (state.isStreaming) {
       if (busyMode === "steer") return await steerQueueItem(item);
       const qs = queueState();
@@ -2196,6 +2197,7 @@ async function sendTextPrompt(text) {
   if (!(await ensureConversationReady())) return false;
   if (resolvedComposerOwner(owner) !== composerOwner) return false;
   const item = { id: ++queueSeq, rawText: message, rawHtml: "", atts: [], message, images: [] };
+  if (hasPendingQueue()) return appendPendingQueue(item);
   if (state.isStreaming) {
     const qs = queueState();
     qs.items.push(item);

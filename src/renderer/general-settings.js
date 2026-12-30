@@ -16,7 +16,7 @@ const GeneralSettings = (() => {
   const SAVE_GROUPS = {
     directory: { emptyProjectCwd: "directory" },
     opener: { defaultFileOpener: "opener", customFileOpener: "custom" },
-    terminal: { terminalSuggest: "terminal-suggest", terminalAiModel: "terminal-ai-model", terminalAiThinking: "terminal-ai-thinking", terminalTitleModel: "terminal-title-model" },
+    terminal: { reviewModel: "review-model", terminalSuggest: "terminal-suggest", terminalAiModel: "terminal-ai-model", terminalAiThinking: "terminal-ai-thinking", terminalTitleModel: "terminal-title-model" },
     genui: { intelligentUi: "intelligent-ui" },
     environment: { agentEnvironment: "environment", wslDistribution: "distribution" },
   };
@@ -254,7 +254,14 @@ const GeneralSettings = (() => {
   }
 
   function terminalMarkup(settings, aiModels, titleModels) {
+    const models = [{ value: "", label: "本地规则审查" }, ...aiModels.slice(1).filter(m => !/^(codex-app-server|antigravity-acp)\//.test(m.value))];
+    if (settings.reviewModel && !models.some(m => m.value === settings.reviewModel))
+      models.push({ value: settings.reviewModel, label: settings.reviewModel + "（不可用）" });
     return '<div class="general-settings-rows">' +
+        `<div class="general-settings-row"><div><span>SSH 与数据库辅助审查</span><p>默认在本机分析。选用 Pi 模型会发送经筛选的用户目标和操作类别，额外消耗 Token。高危操作始终需要确认。</p></div>` +
+          `<div class="general-settings-control">${select("review-model", settings.reviewModel, models, "辅助审查模型")}</div></div>` +
+        `<details class="tool-review-history"><summary>最近审查记录（${info.reviews?.length || 0}）</summary>${(info.reviews || []).map(row =>
+          "<p>" + escapeHtml(new Date(row.at).toLocaleString() + " · " + row.label) + "</p>").join("")}</details>` +
         `<div class="general-settings-row"><div><span>终端命令补全</span><p>${escapeHtml(PiPlatform.shortcutText("在内置终端输入命令时列出子命令、选项、分支、文件和历史命令。Tab 采纳，Esc 关闭，→ 采纳灰色的历史预测，Ctrl+Shift+Space 手动呼出。"))}</p></div>` +
           `<div class="general-settings-control">${select("terminal-suggest", settings.terminalSuggest, [{ value: "auto", label: "输入时自动弹出" }, { value: "manual", label: "仅手动呼出" }, { value: "off", label: "关闭" }], "终端命令补全")}</div></div>` +
         '<div class="general-settings-row"><div><span>终端 AI 生成命令</span><p>在终端以 # 开头写下想做的事，回车由 AI 生成一条命令填回输入行，确认后再执行。选速度快的模型体验更好。</p></div>' +
@@ -306,6 +313,7 @@ const GeneralSettings = (() => {
     field("opener").onchange = () => { updateVisibility(); commit("opener"); };
     field("intelligent-ui").onchange = () => commit("genui");
     field("terminal-suggest").onchange = () => commit("terminal");
+    field("review-model").onchange = () => commit("terminal");
     field("terminal-ai-model").onchange = () => commit("terminal");
     field("terminal-ai-thinking").onchange = () => commit("terminal");
     field("terminal-title-model").onchange = () => commit("terminal");

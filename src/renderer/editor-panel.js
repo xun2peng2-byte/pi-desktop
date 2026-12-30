@@ -877,6 +877,7 @@ window.EditorPanel = (() => {
         dir = await ctx.api.pickFolder();
         if (dir && ctx.api.addProject) {
           const list = await ctx.api.addProject(dir);
+          if (!list) return;
           if (Array.isArray(list) && ctx.state) ctx.state.projects = list;
         }
       }

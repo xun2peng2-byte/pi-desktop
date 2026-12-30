@@ -12,7 +12,7 @@ const ACTIONS = [
 const SKILL_PATH = join(__dirname, "browser-use", "SKILL.md");
 
 function requestBody(params: Record<string, unknown>, ctx: any) {
-  return { ...params, sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd };
+  return { ...params, sessionId: ctx.sessionManager.getSessionId(), sessionFile: ctx.sessionManager.getSessionFile?.(), cwd: ctx.cwd };
 }
 
 function browserPrompt(prompt: string): boolean {
@@ -83,7 +83,7 @@ export default function browserToolsExtension(pi: ExtensionAPI) {
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
     outputSchema: Type.Object({}, { additionalProperties: true }),
     description:
-      "Control a Chromium browser with Playwright. New browser sessions are headless in screen-off mode. Use snapshot for structured page elements, " +
+      "Control a Chromium browser with Playwright. Use background=true on the first call for background tasks so typing is never interrupted. Screen-off mode always runs headless. Use snapshot for structured page elements, " +
       "screenshot for visual or canvas inspection, console/network for debugging, and mouse/keyboard " +
       "actions for games or pages without accessible elements. Network lists all requests; use requestId for headers, " +
       "includeBody for a consent-gated response body. diagnostics saves JSON evidence; trace_start/trace_stop records " +
@@ -100,6 +100,7 @@ export default function browserToolsExtension(pi: ExtensionAPI) {
     ],
     parameters: Type.Object({
       action: StringEnum(ACTIONS),
+      background: Type.Optional(Type.Boolean({ description: "Isolate background work in a headless browser. Set on the first call." })),
       url: Type.Optional(Type.String({ description: "URL for open/goto" })),
       ref: Type.Optional(Type.String({ description: "Element ref from snapshot, such as e12" })),
       text: Type.Optional(Type.String({ description: "Text for fill" })),

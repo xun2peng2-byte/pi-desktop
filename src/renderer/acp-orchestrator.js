@@ -147,6 +147,12 @@ window.AcpOrchestrator = (() => {
 
     let listHtml = "";
     const groups = groupedPiModels();
+    const allow = status?.allowedProviders;
+    const policyButton = (key, name, active) => `<button type="button" data-worker-policy="${escapeHtml(key)}" aria-pressed="${active}"${busy ? " disabled" : ""}>${escapeHtml(name)}</button>`;
+    const policies = policyButton("lock", "锁定默认模型", !!status?.lockModel) +
+      policyButton("parent", "允许使用父模型", status?.allowParentModel !== false);
+    const providers = policyButton("all", "所有供应商", !Array.isArray(allow)) + groups.map(([provider]) =>
+      policyButton("provider:" + provider, provider, !!allow?.includes(provider))).join("");
     for (const [provider, models] of groups) {
       const providerLabel = typeof providerSwitchLabel === "function" ? (providerSwitchLabel(provider) || provider) : provider;
       listHtml +=
@@ -158,7 +164,7 @@ window.AcpOrchestrator = (() => {
           const ctx = model.contextWindow && typeof fmtTokens === "function" ? fmtTokens(model.contextWindow) : "";
           const searchName = `${model.name || ""} ${model.id} ${providerLabel} ${model.provider}`.trim().toLowerCase();
           return (
-            `<button type="button" class="picker-row${active ? " active" : ""}" role="option" aria-selected="${active}" data-worker-provider="${escapeHtml(model.provider)}" data-worker-id="${escapeHtml(model.id)}" data-name="${escapeHtml(searchName)}">` +
+            `<button type="button" class="picker-row${active ? " active" : ""}" role="option" aria-selected="${active}" ${allow && !allow.includes(model.provider) ? "disabled " : ""}data-worker-provider="${escapeHtml(model.provider)}" data-worker-id="${escapeHtml(model.id)}" data-name="${escapeHtml(searchName)}">` +
             `<span class="row-main"><span class="row-title">${escapeHtml(model.name || model.id)}</span></span>` +
             (ctx ? `<span class="row-meta">${ctx}</span>` : "") +
             '<span class="check" aria-hidden="true">✓</span></button>'
@@ -182,7 +188,7 @@ window.AcpOrchestrator = (() => {
             `<div class="acp-orch-worker-row" data-open-worker="${escapeHtml(w.id)}">` +
             `<button type="button" class="acp-orch-worker-main" data-open-worker="${escapeHtml(w.id)}">` +
             `${stateDot}` +
-            `<span class="acp-orch-worker-copy"><strong>${escapeHtml(w.title || w.modelName || w.id)}</strong><span>${escapeHtml(w.modelName || w.modelId)} · ${escapeHtml(w.currentActivity || w.status)}</span></span>` +
+            `<span class="acp-orch-worker-copy"><strong>${escapeHtml(w.title || w.modelName || w.id)}</strong><span>${escapeHtml(w.modelName || w.modelId)} · ${escapeHtml(w.currentActivity || w.status)}</span><span>${["input","output","cacheRead","cacheWrite"].reduce((n,k) => n + (Number(w.usage?.[k]) || 0), 0).toLocaleString()} tokens · ${w.usage?.cost > 0 ? "$" + Number(w.usage.cost).toFixed(5) : "暂无计费数据"}</span></span>` +
             `</button>` +
             (isRunning ? `<button type="button" class="acp-orch-worker-stop" data-abort-worker="${escapeHtml(w.id)}" title="停止任务">停止</button>` : "") +
             `</div>`
@@ -204,6 +210,7 @@ window.AcpOrchestrator = (() => {
       `</button>` +
       `</div>` +
       `<div class="acp-orch-subdesc">允许 Pi、Codex 和 Antigravity 互相委派任务，已打开的会话可能需要重新加载</div>` +
+      `<div class="worker-policies">${policies}</div><div aria-label="允许的供应商" class="worker-policies worker-providers">${providers}</div>` +
       `<input class="picker-search" type="text" aria-label="搜索 Pi 执行模型" placeholder="搜索执行模型（如 GPT-6.2-Sol）…" spellcheck="false" autocomplete="off">` +
       `<div class="model-list" role="listbox" aria-label="Pi 执行模型">${listHtml}` +
       `<div class="model-popover-empty" data-picker-search-empty${groups.length ? " hidden" : ""}>${groups.length ? "没有匹配的 执行模型" : "暂未检测到 执行模型，请先在「模型与供应商」中配置"}</div></div>` +
@@ -363,6 +370,21 @@ window.AcpOrchestrator = (() => {
       return true;
     }
 
+    const policy = event.target.closest("[data-worker-policy]")?.dataset.workerPolicy;
+    if (policy) {
+      if (policy === "parent") void applyPatch({ allowParentModel: status?.allowParentModel === false });
+      else if (policy === "lock") void applyPatch({ lockModel: !status?.lockModel, ...(!status?.modelId && status?.resolvedModel
+        ? { provider: status.resolvedModel.provider, modelId: status.resolvedModel.id } : {}) });
+      else if (policy === "all") void applyPatch({ allowedProviders: null });
+      else {
+        const set = new Set(status?.allowedProviders || []);
+        const provider = policy.slice("provider:".length);
+        if (set.has(provider)) set.delete(provider);
+        else set.add(provider);
+        void applyPatch({ allowedProviders: [...set] });
+      }
+      return true;
+    }
     const modelRow = event.target.closest("[data-worker-provider][data-worker-id]");
     if (modelRow) {
       const provider = modelRow.dataset.workerProvider;

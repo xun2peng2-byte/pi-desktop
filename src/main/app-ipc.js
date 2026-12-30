@@ -196,10 +196,32 @@ function registerWindowIpc({ ipcMain, BrowserWindow, getWindow, applyUiZoom }) {
   });
 }
 
-function registerProjectIpc({ ipcMain, configStore, getProjects, getProjectState }) {
+function isInstallationProject(project, exe, realpath = require("node:fs").realpathSync.native) {
+  const path = require("node:path");
+  if (typeof project !== "string" || !path.isAbsolute(project)) return false;
+  const inside = (root, candidate) => {
+    const rel = path.relative(root, candidate);
+    return rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel);
+  };
+  const root = path.dirname(exe);
+  if (inside(root, project)) return true;
+  try { return inside(realpath(root), realpath(project)); } catch { return false; }
+}
+
+function registerProjectIpc({ ipcMain, configStore, getProjects, getProjectState, app, BrowserWindow, dialog, getWindow }) {
   ipcMain.handle("projects:list", () => getProjects());
   ipcMain.handle("projects:state", () => getProjectState());
-  ipcMain.handle("projects:add", (_event, project) => configStore.addProject(project));
+  ipcMain.handle("projects:add", async (event, project) => {
+    if (app?.isPackaged && process.platform === "win32" && isInstallationProject(project, app.getPath("exe"))) {
+      const reply = await dialog.showMessageBox(BrowserWindow.fromWebContents(event.sender) || getWindow(), {
+        type: "warning", title: "确认项目位置", message: "该文件夹位于 PI Desktop 安装目录内",
+        detail: project + "\n项目文件可能在软件升级时被覆盖，编辑应用文件也可能导致程序无法启动。",
+        buttons: ["取消", "仍然添加"], defaultId: 0, cancelId: 0, noLink: true,
+      });
+      if (reply.response !== 1) return null;
+    }
+    return configStore.addProject(project);
+  });
   ipcMain.handle("projects:remove", (_event, project) => configStore.removeProject(project));
   ipcMain.handle("projects:setPinned", (_event, project, pinned) => configStore.setProjectPinned(project, !!pinned));
   ipcMain.handle("projects:reorder", (_event, projects) => configStore.reorderProjects(projects));
@@ -276,4 +298,4 @@ function registerAppIpc(deps) {
   registerNotificationIpc(deps);
 }
 
-module.exports = { registerAppIpc, resolveInitialCapabilities };
+module.exports = { registerAppIpc, resolveInitialCapabilities, isInstallationProject };

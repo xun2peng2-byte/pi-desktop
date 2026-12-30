@@ -1552,6 +1552,7 @@ function renderToolCard(el, block) {
     "</span>" +
     nameHtml +
     toolTargetHtml(block.name, preview) +
+    toolReviewBadge(block) +
     badgeHtml +
     metaHtml +
     '</button>' +
@@ -1688,3 +1689,11 @@ async function hydrateToolBlock(block) {
 }
 
 // --- 块列表操作 -------------------------------------------------------------
+
+function toolReviewBadge(block) {
+  const review = block.details?.review;
+  if (!review?.label) return "";
+  const level = { low: "低风险", medium: "中风险", high: "高风险" }[review.risk];
+  if (!level) return "";
+  return `<span class="tool-review-badge" data-risk="${escapeHtml(review.risk)}" data-tip="${escapeHtml(review.label)}" aria-label="${escapeHtml(review.label)}">${level} · ${review.decision === "auto" ? "规则允许" : "已确认"}</span>`;
+}
