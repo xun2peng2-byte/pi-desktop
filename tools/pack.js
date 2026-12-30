@@ -468,8 +468,8 @@ async function main() {
   fs.mkdirSync(outDir, { recursive: true });
 
   const bundle = process.platform === "darwin" ? createMacBundle(outDir) : buildWindowsBundle(outDir);
-  // 普通 Windows 包默认接收 GitHub 更新。站点发布仍由 --update-url 指定原渠道。
-  const defaultUrl = PLATFORM_KEY === "win32-x64" ? GITHUB_LATEST : "";
+  // 普通桌面包接收 GitHub 更新，显式指定的自建渠道优先。
+  const defaultUrl = ["win32-x64", "darwin-arm64", "darwin-x64"].includes(PLATFORM_KEY) ? GITHUB_LATEST : "";
   const nodeExe = await populateApp(bundle.appDir, manifestUrl || defaultUrl, mirrors);
   const pruneReport = prunePackagedBundle({
     appDir: bundle.appDir,

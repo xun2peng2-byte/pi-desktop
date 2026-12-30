@@ -5,6 +5,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const os = require("node:os");
 const { randomUUID } = require("node:crypto");
 const { AppConfigStore } = require("../src/main/app-config-store");
 const { createClient, loginTarget, serverUrl, deviceList } = require("../src/main/sync/connection");
@@ -29,12 +30,16 @@ function append(file, content) {
 
 /** 为场景创建带独立目录的真实设备和本地索引，测试后释放文件句柄。 */
 function device(t, server, token) {
-  const base = fs.mkdtempSync(path.join(server.dir, "client-"));
+  // 客户端和服务端分别拥有临时目录，避免 Windows 先删除仍被 SQLite 占用的文件。
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "pi-sync-client-"));
   const root = path.join(base, "sessions");
   fs.mkdirSync(root);
   const config = new AppConfigStore(path.join(base, "config.json"), base);
   const ledger = openLedger(path.join(base, "ledger.db"));
-  t.after(() => ledger.close());
+  t.after(() => {
+    ledger.close();
+    fs.rmSync(base, { recursive: true });
+  });
   const client = createClient({ server: server.server, token }, fetch);
   const openFiles = new Set();
   const invalidated = new Set();
@@ -155,7 +160,7 @@ test("导入前不读取本机空间，导入仅复制聊天和白名单偏好�
 });
 
 test("账号/服务器分区，禁止篡改配置和使用远程 HTTP 明文连接", t => {
-  const base = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "pi-profile-"));
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "pi-profile-"));
   t.after(() => fs.rmSync(base, { recursive: true }));
   const profile = selectProfile(base);
   const account = { id: randomUUID().replaceAll("-", ""), server: "https://example.org" };

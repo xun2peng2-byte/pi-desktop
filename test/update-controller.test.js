@@ -77,3 +77,19 @@ test("未更新期间 behind 增长不会每十分钟重复打扰", async () => 
   await controller.check();
   assert.equal(events.filter(([name]) => name === "git:updateToast").length, 2);
 });
+
+test("Mac 按版本推送通知，手动检查和短暂离线不会吞掉或重复提醒", async () => {
+  const mac = { mode: "http", packageType: "mac-dmg", currentVersion: "1.5.28", latestVersion: "1.5.37", behind: 1 };
+  const { controller, events, desktop } = createController([
+    mac, mac, { mode: "http", error: "离线", behind: 0 }, mac, { ...mac, latestVersion: "1.5.38" },
+  ]);
+  await controller.check({ manual: true });
+  assert.equal(desktop.length, 0);
+  await controller.check();
+  await controller.check();
+  await controller.check();
+  await controller.check();
+  assert.deepEqual(events.filter(([name]) => name === "git:updateToast").map(([, s]) => s.latestVersion), ["1.5.37", "1.5.38"]);
+  assert.equal(desktop.length, 2);
+  assert.match(desktop[1].body, /下载安装包/);
+});

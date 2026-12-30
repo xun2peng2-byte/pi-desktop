@@ -3,8 +3,8 @@
 //    git fetch + 比较 HEAD 与 upstream，一键 fetch + merge（工作区脏时先自动 stash，
 //    成功后尽量 pop 恢复），完成后由 main.js 调 app.relaunch() 重启。
 //  - http 模式（打包后，resources/app 不是 git 仓库）：下载并校验平台更新包；
-//    Windows 由独立更新进程覆盖应用文件，macOS 由辅助 shell 原子替换
-//    经过代码签名校验的完整 .app，随后重新启动。
+//    Windows 由独立更新进程覆盖应用文件。Mac 的 GitHub 渠道打开验签后的 DMG，
+//    站点渠道由辅助脚本原子替换通过发布者和公证检查的 .app 并重新启动。
 "use strict";
 
 const fs = require("fs");
@@ -23,6 +23,7 @@ const { Readable, Transform } = require("stream");
 const { pipeline } = require("stream/promises");
 const { UPDATE_PUBLIC_KEY, verifyManifest } = require("./update-signature");
 const { GITHUB_LATEST, githubCandidate, downloadGithubAsset } = require("./github-updates");
+const { downloadMacInstaller } = require("./mac-installer");
 const { assembleDelta } = require("./update-delta");
 const { shellQuoteArgs } = require("./shell-quote");
 const { dependenciesOutOfDate, installDependencies } = require("../../tools/app-deps");
@@ -725,6 +726,9 @@ async function applyHttpUpdate(appPath, status, opts = {}) {
   }
   if (!status.manifestVerified || compareVersions(status.latestVersion, opts.currentVersion || readPkgVersion(appPath)) <= 0) {
     return { ok: false, error: "没有经过验证的更高版本", detail: null, steps, stashed: false };
+  }
+  if (status.packageType === "mac-dmg") {
+    return downloadMacInstaller(status, opts, { download: downloadFile, verify: verifyDownloadedPackage, report });
   }
   const stagingRoot = opts.stagingRoot || await fs.promises.mkdtemp(path.join(os.tmpdir(), "pi-desktop-update-"));
   const extractDir = path.join(stagingRoot, "app");

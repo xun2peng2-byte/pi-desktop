@@ -1,18 +1,20 @@
+// 串行管理桌面更新检查、通知和用户确认后的下载与重启。
 "use strict";
 
 const { errorResult } = require("./ipc-result");
 
 class UpdateController {
-  constructor({ app, ipcMain, updater, sendToRenderer, killAllChannels, saveRestartRecovery = () => {}, notifyDesktop = () => {} }) {
+  constructor({ app, ipcMain, updater, sendToRenderer, openInstaller, killAllChannels, saveRestartRecovery = () => {}, notifyDesktop = () => {} }) {
     this.app = app;
     this.ipcMain = ipcMain;
     this.updater = updater;
+    this.openInstaller = openInstaller;
     this.sendToRenderer = sendToRenderer;
     this.killAllChannels = killAllChannels;
     this.saveRestartRecovery = saveRestartRecovery;
     this.notifyDesktop = notifyDesktop;
     this.status = { isRepo: false, behind: 0, ahead: 0, commits: [] };
-    this.updateAnnounced = false;
+    this.announcedVersion = null;
     this.checkPromise = null;
     this.applyPromise = null;
     this.httpRestartPending = false;
@@ -38,16 +40,18 @@ class UpdateController {
     return { ok: true, alreadyScheduled: false };
   }
 
+  /** 合并并发检查。同一 HTTP 版本只自动提醒一次，暂时的网络错误不重置提醒。 */
   async check({ manual = false } = {}) {
     if (this.checkPromise) return this.checkPromise;
     this.checkPromise = (async () => {
-      const status = await this.updater.checkForUpdates(this.app.getAppPath(), {
+      const checked = await this.updater.checkForUpdates(this.app.getAppPath(), {
         currentVersion: this.app.getVersion(),
       });
-      status.checkedAt = Date.now();
-      if (status.behind === 0) this.updateAnnounced = false;
-      const isNew = status.behind > 0 && !this.updateAnnounced;
-      if (isNew) this.updateAnnounced = true;
+      const status = { ...checked, checkedAt: Date.now() };
+      if (status.behind === 0 && !status.error) this.announcedVersion = null;
+      const version = status.mode === "http" ? status.latestVersion : "git";
+      const isNew = status.behind > 0 && this.announcedVersion !== version;
+      if (isNew && !manual) this.announcedVersion = version;
       this.status = status;
       this.sendToRenderer("git:updateStatus", status);
       if (!manual && isNew) this.announceUpdate(status);
@@ -63,12 +67,11 @@ class UpdateController {
   /** 首次发现新版本：应用内 toast + 系统通知（窗口在前台时由主进程跳过系统通知，避免重复打扰） */
   announceUpdate(status) {
     this.sendToRenderer("git:updateToast", status);
-    this.notifyDesktop({
-      title: "PI Desktop 有新版本",
-      body: status.mode === "http"
-        ? `v${status.latestVersion || "?"} 可更新（当前 v${status.currentVersion || "?"}），点击应用内更新按钮即可升级。`
-        : `main 分支新增 ${status.behind} 个提交，点击应用内更新按钮即可升级并重启。`,
-    });
+    const action = status.packageType === "mac-dmg" ? "点击应用内更新按钮下载安装包。" : "点击应用内更新按钮即可升级。";
+    const body = status.mode === "http"
+      ? `v${status.latestVersion || "?"} 可更新（当前 v${status.currentVersion || "?"}），${action}`
+      : `main 分支新增 ${status.behind} 个提交，点击应用内更新按钮即可升级并重启。`;
+    this.notifyDesktop({ title: "PI Desktop 有新版本", body });
   }
 
   async apply() {
@@ -81,11 +84,15 @@ class UpdateController {
     }
   }
 
+  /** 按用户点击时选定的渠道下载。手动安装不会进入自动退出和替换流程。 */
   async runUpdate() {
     try {
       const result = await this.updater.applyUpdate(this.app.getAppPath(), this.status, {
         currentVersion: this.app.getVersion(),
         onProgress: (progress) => this.sendToRenderer("git:updateProgress", progress),
+        ...(this.status.packageType === "mac-dmg" && {
+          downloadDir: this.app.getPath("downloads"), openInstaller: this.openInstaller,
+        }),
       });
       if (result && result.ok && result.http) this.httpRestartPending = true;
       return result;

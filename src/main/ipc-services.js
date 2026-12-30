@@ -1,3 +1,4 @@
+// 装配主进程各平台服务与 IPC，只有主进程可选择已验证安装包的打开方式。
 "use strict";
 
 const { registerAppearanceIpc } = require("./appearance-ipc");
@@ -56,6 +57,7 @@ function registerUpdater(deps) {
     app: deps.app,
     ipcMain: deps.ipcMain,
     updater: deps.updater,
+    openInstaller: file => deps.shell.openPath(file),
     sendToRenderer: deps.sendToRenderer,
     killAllChannels: deps.channelManager.killAllChannels,
     saveRestartRecovery: () => deps.restartRecoveryStore.save(deps.channelManager.runningSessions()),

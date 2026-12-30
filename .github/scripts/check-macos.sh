@@ -1,4 +1,5 @@
 #!/bin/bash
+# 验证两种 Mac 架构的实际安装内容、更新渠道和首次启动。
 set -euo pipefail
 
 case "$MAC_ARCH" in
@@ -25,6 +26,8 @@ app="$contents/Resources/app"
 executable="$contents/MacOS/PI Desktop"
 test "$(plutil -extract CFBundleShortVersionString raw "$contents/Info.plist")" = "$RELEASE_VERSION"
 test "$(node -p 'require(process.argv[1]).version' "$app/package.json")" = "$RELEASE_VERSION"
+test "$(node -p 'require(process.argv[1]).manifestUrl' "$app/update.json")" = "$(node -p 'require("./src/main/github-updates").GITHUB_LATEST')"
+test "$(node -p 'require(process.argv[1]).platform' "$app/update.json")" = "darwin-$MAC_ARCH"
 test "$(plutil -extract CFBundleIdentifier raw "$contents/Info.plist")" = com.cortexkit.pi-desktop
 codesign --verify --deep --strict "$installed"
 lipo "$executable" -verify_arch "$cpu"

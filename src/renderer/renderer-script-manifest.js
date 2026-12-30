@@ -1,3 +1,4 @@
+// 按依赖顺序加载共享作用域的渲染脚本，打包工具使用同一清单。
 "use strict";
 
 globalThis.PiRendererScriptManifest = Object.freeze([
@@ -46,7 +47,10 @@ globalThis.PiRendererScriptManifest = Object.freeze([
   "project-switcher.js",
   "extension-ui.js",
   "appearance.js",
+  "app-update-view.js",
   "app-updates.js",
+  "app-release-notes.js",
+  "app-about.js",
   "sidebar-layout.js",
   "chat-actions.js",
   "connection.js",

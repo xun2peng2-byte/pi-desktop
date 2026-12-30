@@ -17,7 +17,7 @@ const { UpdateController } = require("../../src/main/update-controller");
 
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
 const manifest = signManifest({
-  version: "1.5.27", platform: process.platform, arch: process.arch, packageType: "app-files",
+  version: "1.5.27", platform: "win32", arch: "x64", packageType: "app-files",
   size: 420, url: "app-1.5.27.zip", sha256: "12".repeat(32),
 }, privateKey);
 
@@ -32,7 +32,7 @@ function fixture({ data = manifest, tag = "v1.5.27", size = 420, location, code 
     ],
   };
   const options = {
-    publicKey, credential: () => "fake-auth",
+    publicKey, platform: "win32", arch: "x64", credential: () => "fake-auth",
     fetchFn: async (url, opts) => {
       headers.push(opts.headers);
       if (url === GITHUB_LATEST.replace("/latest", "?per_page=30")) return Response.json([release], { status: code });
@@ -238,4 +238,37 @@ test("invalid reuse index never traverses outside staging or accepts a wrong bas
     fs.writeFileSync(path.join(root, INDEX), JSON.stringify([[file, "a".repeat(64)]]));
     await assert.rejects(assembleDelta(root, root, async () => root), /路径无效|基准包/);
   }
+});
+
+test("两种 Mac 均按签名选择本机 DMG，公开发布不带凭据也不使用 Windows 增量", async () => {
+  const macos = {
+    arm64: { url: "pi-desktop-mac-arm64.dmg", size: 730, sha256: "af".repeat(32) },
+    x64: { url: "pi-desktop-mac-x64.dmg", size: 715, sha256: "7a".repeat(32) },
+  };
+  const data = signManifest({ ...manifest, macos, delta: { url: "patch-1.5.27.zip" } }, privateKey);
+  for (const [arch, item] of Object.entries(macos)) {
+    const extraAssets = [{ id: 50, name: item.url, size: item.size, state: "uploaded" }];
+    const { options, headers } = fixture({ data, extraAssets });
+    const status = await githubCandidate({ ...options, platform: "darwin", arch, credential: () => null });
+    assert.equal(status.manifest.packageType, "mac-dmg");
+    assert.equal(status.manifest.arch, arch);
+    assert.equal(status.manifest.sha256, item.sha256);
+    assert.equal(status.manifest.size, item.size);
+    assert.equal(status.manifest.url, item.url);
+    assert.equal(status.base, undefined);
+    assert.equal(status.packageUrl, GITHUB_LATEST.replace(/latest$/, "assets/50"));
+    assert.ok(headers.every(h => !("Authorization" in h)));
+  }
+});
+
+test("Mac 拒绝缺少、被篡改、架构错误或大小不符的安装包", async () => {
+  const item = { url: "pi-desktop-mac-arm64.dmg", size: 700, sha256: "cd".repeat(32) };
+  const signed = change => signManifest({ ...manifest, macos: { arm64: { ...item, ...change } } }, privateKey);
+  const extraAssets = [{ id: 91, name: item.url, size: item.size, state: "uploaded" }];
+  const select = data => githubCandidate({ ...fixture({ data, extraAssets }).options, platform: "darwin", arch: "arm64" });
+  await assert.rejects(select(manifest), /缺少/);
+  await assert.rejects(select({ ...signed({}), macos: {} }), /签名无效/);
+  await assert.rejects(select(signed({ size: 699 })), /大小/);
+  await assert.rejects(select(signed({ sha256: "" })), /摘要/);
+  await assert.rejects(select(signed({ url: "pi-desktop-mac-x64.dmg" })), /缺少/);
 });

@@ -12,7 +12,7 @@
 | Mac，Apple 芯片（M 系列） | [Mac ARM64 版](https://github.com/xun2peng2-byte/pi-desktop/releases/latest/download/pi-desktop-mac-arm64.dmg) | 打开 DMG，将 PI Desktop 拖到「应用程序」。 |
 | Mac，Intel 处理器 | [Mac Intel 版](https://github.com/xun2peng2-byte/pi-desktop/releases/latest/download/pi-desktop-mac-x64.dmg) | 打开 DMG，将 PI Desktop 拖到「应用程序」。 |
 
-在 Mac 的「关于本机」里查看芯片或处理器。当前 GitHub 的 Mac 版使用临时签名，未经 Apple 公证，首次打开时系统可能拦截。请先确认下载来源，参阅 [Apple 安全说明](https://support.apple.com/zh-cn/102445)。升级时请下载新版 DMG，退出应用后替换旧版。
+在 Mac 的「关于本机」里查看芯片或处理器。当前 GitHub 的 Mac 版使用临时签名，未经 Apple 公证，首次打开时系统可能拦截。请先确认下载来源，参阅 [Apple 安全说明](https://support.apple.com/zh-cn/102445)。旧版若提示「未配置更新服务器地址」，请先从上方链接下载对应芯片的新版 DMG，退出旧版后拖入「应用程序」并替换。
 
 以上安装包都内置 Node.js 和 Pi。[所有版本](https://github.com/xun2peng2-byte/pi-desktop/releases)中的 `Source code (zip)` 是源码，`app-*.zip` 和 `patch-*.zip` 供 Windows 客户端更新使用。
 
@@ -384,7 +384,7 @@ APPLE_NOTARY_PROFILE="pi-desktop-notary" pnpm pack:dmg
 
 **发布应用更新：**
 
-Windows x64 普通打包默认接收 GitHub 更新，发布方式见下文。使用 `--update --update-url=...` 时仍由指定站点下发更新。
+Windows x64 和两种 Mac 普通打包默认检查 GitHub 正式版，发布方式见下文。使用 `--update --update-url=...` 时仍由指定站点下发更新。
 
 静态站点更新清单使用 Ed25519 签名。站点私钥默认位于
 `~/.pi-desktop/update-signing-private.pem`，也可用 `PI_UPDATE_SIGNING_KEY` 指向发布机上的同一私钥文件。
@@ -410,7 +410,7 @@ node tools/pack.js --update --update-url=https://你的服务器/update/<平台-
 说明：
 - Windows 更新包包含 `resources/app` 的完整快照，Pi、Node、SSH/Bash 与全部应用依赖均随包分发；Pi/Node 移至 `runtime/`，兼容旧更新器的 `/XD vendor`，不再只换代码而保留损坏的内核。macOS 为保证签名完整性始终更新整个 `.app`
 - 打包程序在开启任何频道前通过独立 worker 检查实际 RPC，缺失依赖或内核版本不符时优先从包内种子恢复，不修改凭据、配置与会话。旧更新器还会跳过依赖内部名为 `vendor` 的目录，首次升级用带 SHA-256 校验的兼容归档补齐，并恢复完整 Node/npm；新版更新器仅精确保留顶层旧目录，覆盖前备份、失败时回滚
-- macOS 对外更新必须使用 Developer ID 签名并完成 Apple 公证；客户端会拒绝 ad-hoc、发布团队不一致或未通过 Gatekeeper 的更新包
+- macOS 自动替换应用的站点渠道要求 Developer ID 签名并完成 Apple 公证。临时签名、发布团队不一致或未通过 Gatekeeper 的应用无法自动替换
 - 更新后 `update.json` 随新包保留，更新渠道配置不丢；也可用环境变量 `PI_DESKTOP_UPDATE_URL` 覆盖
 - 日常应用、Pi 与 Node 更新无需重装。当前 Electron 外壳固定为 43.2.0；跨 Electron 外壳版本升级仍需发布完整程序包，与本次依赖恢复无关
 
@@ -420,7 +420,13 @@ node tools/pack.js --update --update-url=https://你的服务器/update/<平台-
 
 工作流以 `package.json` 版本为下限，若已有同版或更高的 GitHub Release，则递增补丁号。版本只写入本次构建目录。GitHub 更新使用独立的 Ed25519 密钥，私钥由 Actions Secret `PI_GITHUB_UPDATE_SIGNING_KEY_PEM` 提供，公钥固定在 `src/main/github-updates.js`，不与静态站点混用。
 
-每次正式发布都会更新 GitHub 的 Latest 标记，三个安装包文件名固定，README 的下载链接会自动指向最新版本。Windows 更新清单 `latest.json` 中的 `installer`、`macos.arm64` 和 `macos.x64` 分别记录三个安装包的大小和 SHA-256。GitHub 版 DMG 仅用于手动安装，不参与 macOS 自动更新。
+每次正式发布都会更新 GitHub 的 Latest 标记，三个安装包文件名固定，README 的下载链接会自动指向最新版本。跨平台签名清单 `latest.json` 中的 `installer`、`macos.arm64` 和 `macos.x64` 分别记录三个安装包的大小和 SHA-256。
+
+### Mac 客户端更新
+
+Mac 版默认从公开的 GitHub Releases 检查更新，无需 Git 或 GitHub 登录。应用启动约 8 秒后检查，之后每 10 分钟检查一次。发现新版本时会显示应用内提醒，窗口在后台时也会请求系统通知。可以在「关于」中手动检查。
+
+客户端先验证发布清单签名和版本标签，再按当前架构选择 Apple 芯片或 Intel 安装包。点击下载后，客户端会核对文件大小和 SHA-256，通过校验后打开「下载」中的 DMG。下载期间会话继续运行。请在任务结束后退出旧版，将磁盘映像中的 PI Desktop 拖入「应用程序」替换，再重新打开。GitHub 的发布清单签名和 Apple 的应用签名、公证是两套独立校验。
 
 ### Windows 客户端更新
 
