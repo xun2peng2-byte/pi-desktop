@@ -68,8 +68,18 @@ final class UsageReport {
         return (long) n;
     }
 
-    /** Use grouping separators for exact totals, including values above the 32-bit range. */
-    static String number(long n) { return String.format(Locale.US, "%,d", n); }
+    /** Abbreviate counts to one decimal, moving up a unit before rounding could show 1000K. */
+    static String number(long n) {
+        final double unitLimit = 999.95;
+        final String[] units = {"", "K", "M", "B", "T"};
+        double scaled = n;
+        int unit = 0;
+        while (scaled >= unitLimit && unit < units.length - 1) {
+            scaled /= 1000;
+            unit++;
+        }
+        return String.format(Locale.US, "%.1f", scaled).replace(".0", "") + units[unit];
+    }
 
     /** Rates are already expressed as percentages by the desktop. */
     private static String percent(JSONObject item, String key) throws JSONException {

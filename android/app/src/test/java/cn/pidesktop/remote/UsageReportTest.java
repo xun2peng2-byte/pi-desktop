@@ -27,10 +27,10 @@ public class UsageReportTest {
                 "trend", new JSONArray().put(obj("label", "12/31", "total", LARGE_TOTAL)));
     }
 
-    /** Keep exact token totals, desktop calendar labels and both speed definitions. */
+    /** Keep token totals, desktop calendar labels and both speed definitions. */
     @Test public void readsGroupedTotalsAndTiming() throws Exception {
         UsageReport usage = new UsageReport(report(), WEEK);
-        assertEquals("4,000,000,032", UsageReport.number(usage.total));
+        assertEquals(LARGE_TOTAL, usage.total);
         assertEquals("50.0%", usage.successRate);
         assertEquals("250 ms", usage.first);
         assertEquals("1.25 秒", usage.duration);
@@ -38,6 +38,18 @@ public class UsageReportTest {
         assertEquals("—", usage.generationSpeed);
         assertEquals(new UsageReport.Bucket("12/31", LARGE_TOTAL), usage.trend.get(0));
         assertEquals("OpenCode", usage.incomplete);
+    }
+
+    /** Small counts stay whole, and rounding at a boundary moves to the next unit. */
+    @Test public void abbreviatesCounts() {
+        assertEquals("0", UsageReport.number(0));
+        assertEquals("999", UsageReport.number(999));
+        assertEquals("1K", UsageReport.number(1_000));
+        assertEquals("12.3K", UsageReport.number(12_345));
+        assertEquals("999.9K", UsageReport.number(999_949));
+        assertEquals("1M", UsageReport.number(999_950));
+        assertEquals("100M", UsageReport.number(100_000_000));
+        assertEquals("4B", UsageReport.number(LARGE_TOTAL));
     }
 
     /** A partial bill and a wholly unpriced model must never look like zero spend. */

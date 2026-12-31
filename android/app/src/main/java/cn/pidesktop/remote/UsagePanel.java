@@ -134,7 +134,7 @@ final class UsagePanel {
         view.setTypeface(Typeface.create(active ? "sans-serif-medium" : "sans-serif", Typeface.NORMAL));
     }
 
-    /** Lead with the exact token total, then the request and billing context. */
+    /** Lead with the token total, then the request and billing context. */
     private void overview(UsageReport report) {
         LinearLayout box = u.add(content, u.col(), M, W);
         box.setBackground(u.shape(u.tint, 18, 0));
@@ -177,7 +177,7 @@ final class UsagePanel {
         u.add(col, u.text(value, 15, u.ink, true), M, W);
     }
 
-    /** Show the latest period first in view. Tapping any bar reads its exact total. */
+    /** Show the latest period first in view. Tapping any bar reads its total. */
     private void chart(List<UsageReport.Bucket> buckets) {
         title("Token 趋势");
         TextView selected = u.add(content, u.text("", 13, u.accent, true), M, W);
