@@ -35,7 +35,7 @@ import static cn.pidesktop.remote.Ui.*;
 import static cn.pidesktop.remote.Wire.obj;
 
 final class Chat {
-    private static final int HEADER_FADE = 16;
+    private static final int HEADER_FADE = 16, LOAD_TIMEOUT_MS = 20000;
     final LinearLayout layout;
     final Conversation data;
     final RemoteFiles files;
@@ -112,6 +112,7 @@ final class Chat {
         u.pad(placeholder, 24, 0);
         placeholder.setOnClickListener(v -> {
             if (!a.online) a.connect();
+            else if (data.isPending()) a.createSession(data);
             else if (!data.ready) a.refresh();
             else inputFocus();
         });
@@ -180,7 +181,13 @@ final class Chat {
             @Override public void afterTextChanged(Editable s) { draftState.text = s.toString(); controls(); }
         });
         resize(a.getResources().getConfiguration());
-        a.main.postDelayed(loadTimeout, 20000);
+        watchLoad();
+    }
+
+    // Creation has its own command timeout, so only time the snapshot of a real session.
+    void watchLoad() {
+        a.main.removeCallbacks(loadTimeout);
+        if (!data.isPending()) a.main.postDelayed(loadTimeout, LOAD_TIMEOUT_MS);
     }
 
     private void pill(View v) {
@@ -352,7 +359,8 @@ final class Chat {
         boolean blank = data.rows.isEmpty() && !data.hasMore;
         placeholder.setVisibility(blank ? View.VISIBLE : View.GONE);
         placeholder.setText(!a.online ? a.connection + "\n轻触重新连接"
-                : !data.issue.isEmpty() ? data.issue : !data.ready ? "正在同步会话…"
+                : !data.issue.isEmpty() ? data.issue : data.isPending() ? "正在新建会话…\n可以先输入内容"
+                : !data.ready ? "正在同步会话…"
                 : data.running ? "正在处理…" : "想让电脑做些什么？");
         transcript.panel.setVisibility(blank ? View.GONE : View.VISIBLE);
         transcript.update(latest);

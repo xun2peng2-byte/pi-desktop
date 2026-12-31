@@ -83,6 +83,21 @@ public class RemoteComposerTest {
         assertFalse(drafts.pending());
     }
 
+    @Test public void draftFollowsThePendingSession() throws Exception {
+        Wire.Host a = host("a");
+        Drafts drafts = new Drafts();
+        String failed = Conversation.pending("/p").file, retry = Conversation.pending("/p").file;
+        Drafts.Draft input = drafts.forSession(a, failed);
+        input.text = "text";
+        drafts.resume(a, retry);
+        assertSame(input, drafts.forSession(a, retry));
+        drafts.move(a, retry, "created");
+        assertSame(input, drafts.forSession(a, "created"));
+        assertFalse(drafts.forSession(a, retry).pending());
+        drafts.move(a, "missing", "created");
+        assertSame(input, drafts.forSession(a, "created"));
+    }
+
     @Test public void planEventsAndLegacyCapabilityDetection() {
         Conversation c = new Conversation(Wire.obj("file", "sample"));
         c.snapshot(Wire.obj("bundle", Wire.obj("state", Wire.obj("planMode", false)), "composerTools", true));

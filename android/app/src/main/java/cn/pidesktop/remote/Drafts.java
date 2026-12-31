@@ -29,6 +29,18 @@ final class Drafts {
         if (sessions != null && !sessions.get(file).pending()) sessions.remove(file);
     }
 
+    void move(Wire.Host host, String from, String to) {
+        Map<String, Draft> sessions = byHost.get(host);
+        Draft draft = sessions == null ? null : sessions.remove(from);
+        if (draft != null) sessions.put(to, draft);
+    }
+
+    void resume(Wire.Host host, String to) {
+        Map<String, Draft> sessions = byHost.get(host);
+        if (sessions != null) sessions.keySet().stream().filter(Conversation::isPending).findFirst()
+                .ifPresent(from -> move(host, from, to));
+    }
+
     void discard(Wire.Host host) {
         Map<String, Draft> sessions = byHost.remove(host);
         if (sessions != null) sessions.values().forEach(d -> d.attachments.forEach(Attachment::discard));

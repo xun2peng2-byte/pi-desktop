@@ -45,4 +45,19 @@ public class SessionSettingsTest {
         assertFalse(conversation.planMode);
         assertEquals("m", conversation.modelLabel());
     }
+
+    @Test public void pendingPageBecomesTheCreatedSession() throws Exception {
+        Conversation conversation = Conversation.pending("/work/demo");
+        assertTrue(conversation.isPending());
+        assertEquals("/work/demo", conversation.cwd);
+        assertNotEquals(conversation.file, Conversation.pending("/work/demo").file);
+        conversation.issue = "retry";
+        conversation.created(new JSONObject().put("file", "/s/new.jsonl").put("backend", "codex"));
+        assertFalse(conversation.isPending());
+        assertEquals("/s/new.jsonl", conversation.file);
+        assertEquals("/work/demo", conversation.cwd);
+        assertEquals("codex", conversation.backend);
+        assertEquals("", conversation.issue);
+        assertFalse(conversation.ready);
+    }
 }

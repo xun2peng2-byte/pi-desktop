@@ -236,7 +236,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     }
 
     private boolean canLeave() {
-        if (pickerSession == null && !creating && (chat == null || !chat.busy())) return true;
+        if (pickerSession == null && (chat == null || !chat.busy())) return true;
         ui.toast("请先等待操作完成，正在上传的附件可点击取消");
         return false;
     }
@@ -595,7 +595,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     @Override public void refresh() {
         if (relay == null || !online) return;
         relay.send(obj("type", "request_index"));
-        if (chat != null) relay.send(obj("type", "subscribe", "file", chat.data.file));
+        if (chat != null && !chat.data.isPending()) relay.send(obj("type", "subscribe", "file", chat.data.file));
     }
 
     @Override public void receive(JSONObject payload) {
@@ -706,7 +706,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         });
         String file = chat.data.file;
         drafts.prune(selected, file);
-        if (relay != null) relay.send(obj("type", "unsubscribe", "file", file));
+        if (relay != null && !chat.data.isPending()) relay.send(obj("type", "unsubscribe", "file", file));
         chat.dispose();
         chat = null;
     }
@@ -724,14 +724,18 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     void open(JSONObject summary) {
         if (!canLeave()) return;
         if (summary == null || summary.optString("file").isEmpty()) { ui.toast("未找到会话"); return; }
+        Conversation data = new Conversation(summary);
+        show(data);
+        if (relay != null) relay.send(obj("type", "subscribe", "file", data.file));
+    }
+
+    private void show(Conversation data) {
         if (inbox != null) inboxPosition = inbox.position();
         leaveChat();
         inbox = null;
-        Conversation data = new Conversation(summary);
         chat = new Chat(this, data, drafts.forSession(selected, data.file));
         replace(chat.layout);
         chat.render(true);
-        if (relay != null) relay.send(obj("type", "subscribe", "file", data.file));
     }
 
     boolean current(Chat page) { return chat == page; }
@@ -750,23 +754,48 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         for (String path : entries) {
             String name = path.isEmpty() ? (create ? "电脑当前项目" : "全部项目") : basename(path) + "\n" + path;
             sheet.item(name, path.equals(project), () -> {
-                if (create) newSession(path);
+                if (create) {
+                    if (creating || !canLeave()) return;
+                    Conversation data = Conversation.pending(path);
+                    leaveChat();
+                    // Reuse input left behind on a page whose creation failed.
+                    drafts.resume(selected, data.file);
+                    show(data);
+                    createSession(data);
+                }
                 else { project = path; if (inbox != null) inbox.render(); }
             });
         }
         sheet.show();
     }
 
-    private void newSession(String cwd) {
+    void createSession(Conversation data) {
         if (creating) return;
-        Chat origin = chat;
         creating = true;
-        status("正在新建会话", true);
-        command("", obj("type", "new_session", "cwd", cwd), result -> {
+        data.issue = "";
+        if (showing(data)) chat.render(false);
+        command("", obj("type", "new_session", "cwd", data.cwd), result -> {
             creating = false;
-            if (online) status("已连接", true);
-            if (result != null && chat == origin) open(result.optJSONObject("data"));
+            JSONObject summary = result == null ? null : result.optJSONObject("data");
+            if (summary == null || summary.optString("file").isEmpty()) {
+                data.issue = "新建未完成，轻触重试\n如果会话列表中已出现新会话，请直接打开";
+                if (showing(data)) chat.render(false);
+            } else sessionCreated(data, summary);
         });
+    }
+
+    private boolean showing(Conversation data) { return chat != null && chat.data == data; }
+
+    // Input entered while waiting follows the session, even if the user already left the page.
+    private void sessionCreated(Conversation data, JSONObject summary) {
+        String pending = data.file;
+        data.created(summary);
+        drafts.move(selected, pending, data.file);
+        if (!showing(data)) return;
+        chat.watchLoad();
+        chat.render(false);
+        // If offline, the reconnect refresh subscribes instead.
+        if (relay != null) relay.send(obj("type", "subscribe", "file", data.file));
     }
 
     void pickAttachments(String kind) {

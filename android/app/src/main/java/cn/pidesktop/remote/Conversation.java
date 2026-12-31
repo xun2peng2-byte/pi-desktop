@@ -83,7 +83,8 @@ final class Conversation {
         return names;
     }
 
-    final String file;
+    private static final String PENDING = "pending:";
+    String file;
     final ArrayList<Row> rows = new ArrayList<>();
     final LinkedHashMap<String, JSONObject> approvals = new LinkedHashMap<>();
     final TreeMap<Integer, StringBuilder> partial = new TreeMap<>();
@@ -105,6 +106,21 @@ final class Conversation {
         title = summary.optString("title");
         backend = summary.optString("backend");
         running = summary.optBoolean("running");
+    }
+
+    /** A page shown while the desktop is still creating the session. */
+    static Conversation pending(String cwd) {
+        return new Conversation(Wire.obj("file", PENDING + java.util.UUID.randomUUID(), "cwd", cwd));
+    }
+
+    boolean isPending() { return isPending(file); }
+    static boolean isPending(String file) { return file.startsWith(PENDING); }
+
+    void created(JSONObject summary) {
+        file = summary.optString("file");
+        cwd = summary.optString("cwd", cwd);
+        backend = summary.optString("backend", backend);
+        issue = "";
     }
 
     static JSONArray array(JSONObject o, String key) {
