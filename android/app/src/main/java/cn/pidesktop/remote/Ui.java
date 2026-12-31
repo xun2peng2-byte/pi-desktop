@@ -108,8 +108,8 @@ final class Ui {
         v.setGravity(Gravity.CENTER_VERTICAL);
         return v;
     }
-    EditText input(String hint) {
-        EditText box = new EditText(a);
+    EditText input(String hint) { return input(new EditText(a), hint); }
+    EditText input(EditText box, String hint) {
         box.setBackgroundColor(Color.TRANSPARENT);
         box.setTextColor(ink);
         box.setHintTextColor(muted);
@@ -183,6 +183,7 @@ final class Ui {
             case "folder" -> "M3,7 Q3,5 5,5 H9 L11.5,7.5 H19 Q21,7.5 21,9.5 V17 Q21,19 19,19 H5 Q3,19 3,17 Z";
             case "computer" -> "M5,4 H19 Q21,4 21,6 V15 Q21,17 19,17 H5 Q3,17 3,15 V6 Q3,4 5,4 Z M12,17 V20 M8,20 H16";
             case "scan" -> "M3,8 V5 Q3,3 5,3 H8 M16,3 H19 Q21,3 21,5 V8 M21,16 V19 Q21,21 19,21 H16 M8,21 H5 Q3,21 3,19 V16 M3,12 H21";
+            case "shield" -> "M12,3 L19.5,5.8 V11.5 C19.5,16 16.3,19.4 12,21 C7.7,19.4 4.5,16 4.5,11.5 V5.8 Z";
             case "lock" -> "M8,10 V8 A4,4 0,1 1,16,8 V10 M7,10 H17 Q19,10 19,12 V18 Q19,20 17,20 H7 Q5,20 5,18 V12 Q5,10 7,10 Z M12,14 V16";
             case "down" -> "M6,9 L12,15 18,9";
             case "right" -> "M9,6 L15,12 9,18";

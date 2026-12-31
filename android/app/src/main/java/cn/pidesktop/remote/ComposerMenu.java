@@ -1,12 +1,16 @@
 package cn.pidesktop.remote;
 
 import android.graphics.Rect;
+import android.os.Build;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.PopupWindow;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -14,8 +18,14 @@ import org.json.JSONObject;
 import static cn.pidesktop.remote.Ui.M;
 import static cn.pidesktop.remote.Ui.W;
 
-/** A bounded, scrollable menu above the composer, including when the IME is visible. */
+/**
+ * A small menu above the composer, leaving the text visible. It never takes window focus, so the keyboard, the cursor and
+ * any text being composed stay as they are. Plugins and skills load on their own page.
+ */
 final class ComposerMenu {
+    private static final int WIDTH = 232, PERMISSION_WIDTH = 272, MAX_HEIGHT = 300, MIN_HEIGHT = 108, REOPEN_GUARD_MS = 300;
+    /** From Android 16 on, back arrives as a callback. Older versions send it as a key. */
+    static final boolean BACK_CALLBACK = Build.VERSION.SDK_INT >= 36;
     private final MainActivity a;
     private final Chat chat;
     private final Ui ui;
@@ -23,26 +33,35 @@ final class ComposerMenu {
     private final PopupWindow popup;
     private final LinearLayout body;
     private final ScrollView scroll;
+    final boolean permission;
+    /** The page that back returns to, or null on the first page. */
+    private Runnable previous;
+    private long closedAt;
+    private OnBackInvokedCallback backCallback;
     private final Runnable resize = this::position;
     private final View.OnLayoutChangeListener layout = (v,l,t,r,b,ol,ot,or,ob) -> position();
 
-    ComposerMenu(MainActivity activity, Chat owner, View anchor) {
+    ComposerMenu(MainActivity activity, Chat owner, View anchor, boolean permission) {
+        this.permission = permission;
         a = activity;
         chat = owner;
         ui = a.ui;
         this.anchor = anchor;
         scroll = new ScrollView(a);
-        scroll.setBackground(ui.shape(ui.bg, 24, ui.line));
+        scroll.setBackground(ui.shape(ui.bg, 20, ui.line));
         scroll.setClipToOutline(true);
         body = ui.col();
-        ui.pad(body, 10, 10);
+        ui.pad(body, 6, 6);
         scroll.addView(body, new ScrollView.LayoutParams(M, W));
-        popup = new PopupWindow(scroll, W, W, true);
+        popup = new PopupWindow(scroll, W, W, false);
         popup.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0));
         popup.setOutsideTouchable(true);
         popup.setElevation(ui.dp(14));
-        popup.setInputMethodMode(PopupWindow.INPUT_METHOD_NEEDED);
         popup.setOnDismissListener(() -> {
+            closedAt = SystemClock.uptimeMillis();
+            if (BACK_CALLBACK && backCallback != null)
+                a.getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
+            backCallback = null;
             chat.layout.removeOnLayoutChangeListener(layout);
             a.main.removeCallbacks(resize);
         });
@@ -55,12 +74,9 @@ final class ComposerMenu {
         int[] xy = new int[2];
         anchor.getLocationOnScreen(xy);
         int gap = ui.dp(8);
-        int width = Math.min(ui.dp(342), frame.width() - 2 * gap);
-        int available = xy[1] - frame.top - 2 * gap;
-        if (available < ui.dp(108) || width <= 0) {
-            a.dismissKeyboard();
-            available = Math.max(ui.dp(108), frame.height() - 2 * gap);
-        }
+        int width = Math.min(ui.dp(permission ? PERMISSION_WIDTH : WIDTH), frame.width() - 2 * gap);
+        // In landscape the menu may cover the composer, but it never closes the keyboard.
+        int available = Math.max(ui.dp(MIN_HEIGHT), Math.min(ui.dp(MAX_HEIGHT), xy[1] - frame.top - 2 * gap));
         scroll.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(available, View.MeasureSpec.AT_MOST));
         int height = scroll.getMeasuredHeight();
@@ -76,62 +92,163 @@ final class ComposerMenu {
 
     void close() { popup.dismiss(); }
 
-    private void row(String icon, String name, String subtitle, boolean active, boolean enabled, Runnable tap) {
-        LinearLayout row = ui.add(body, ui.row(), M, W);
-        ui.pad(row, 12, 11);
-        row.setMinimumHeight(ui.dp(50));
-        row.setBackground(ui.ripple(active ? ui.tint : 0, 15, 0));
-        ui.add(row, ui.icon(icon, active ? ui.accent : ui.ink, 22), 24, 26);
-        ui.gap(row, 15);
-        LinearLayout labels = ui.add(row, ui.col(), 0, W, 1);
-        ui.add(labels, ui.text(name, 16, active ? ui.accent : ui.ink, active), M, W);
-        if (!subtitle.isEmpty()) ui.add(labels, ui.text(subtitle, 13, ui.muted, false), M, W).setMaxLines(2);
-        if (active) ui.add(row, ui.icon("check", ui.accent, 18), 22, 24);
+    private LinearLayout row(String icon, String name, boolean active, boolean enabled, Runnable tap) {
+        LinearLayout row = ui.add(body, ui.row(), M, 46);
+        ui.pad(row, 12, 0);
+        row.setBackground(ui.ripple(active ? ui.tint : 0, 14, 0));
+        ui.add(row, ui.icon(icon, active ? ui.accent : ui.ink, 20), 24, 24);
+        ui.gap(row, 12);
+        ui.add(row, ui.label(name, 15, active ? ui.accent : ui.ink, active), 0, W, 1);
+        if (active) ui.add(row, ui.icon("check", ui.accent, 16), 20, 24);
         row.setSelected(active);
-        row.setOnClickListener(v -> {
+        row.setOnClickListener(v -> tap.run());
+        ui.enable(row, enabled);
+        return row;
+    }
+
+    /** A row that finishes the menu. */
+    private void item(String icon, String name, boolean active, boolean enabled, Runnable tap) {
+        row(icon, name, active, enabled, () -> {
             close();
             if (a.current(chat) && chat.available()) tap.run();
             else ui.toast("会话状态已变化，请稍后重试");
         });
-        ui.enable(row, enabled);
     }
 
     void open() {
+        chat.layout.addOnLayoutChangeListener(layout);
+        if (permission) permissions();
+        else home();
+        // With gesture back, the keyboard would otherwise take the event before the menu.
+        if (BACK_CALLBACK && popup.isShowing()) {
+            backCallback = this::back;
+            a.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_OVERLAY, backCallback);
+        }
+    }
+
+    boolean showing() { return popup.isShowing(); }
+
+    /** The outside touch that closed the menu also clicks the button, which must not reopen it. */
+    boolean justClosed() { return SystemClock.uptimeMillis() - closedAt < REOPEN_GUARD_MS; }
+
+    /** Returns to the first page, or closes the menu from there. */
+    void back() {
+        if (previous != null) previous.run();
+        else close();
+    }
+
+    private void page(Runnable back) {
+        previous = back;
+        body.removeAllViews();
+        scroll.scrollTo(0, 0);
+    }
+
+    private void permissions() {
+        page(null);
+        Conversation data = chat.data;
+        if (data.fullAccess) {
+            hint("完全权限已开启，对这台电脑的所有项目生效。");
+            if (data.fullAccessSupported)
+                choice("关闭完全权限", "恢复各会话原来的权限", false, ui.ink, () -> finish(() -> chat.fullAccess(false)));
+            else hint("请在电脑的「设置 → 工作环境」中关闭。");
+            position();
+            return;
+        }
+        if (chat.isCodex()) {
+            for (String mode : new String[]{"read-only", "workspace-write", "danger-full-access"}) mode(mode, mode);
+        } else if (chat.isAcp()) {
+            for (int i = 0; i < data.acpModes.length(); i++) {
+                JSONObject row = data.acpModes.optJSONObject(i);
+                if (row != null) mode(row.optString("id"), row.optString("name", row.optString("id")));
+            }
+        }
+        if (data.fullAccessSupported)
+            choice("完全权限", "所有项目生效，高危操作也不再确认", false, ui.danger, () -> confirm("开启完全权限？",
+                    "「" + a.selected.name + "」上所有项目的 AI 都可直接执行命令、联网、读写项目外文件、调用工具和修改数据库，高危操作也不再询问。"
+                            + "计划模式和数据源只读保护仍然有效，可随时关闭。",
+                    "开启完全权限", () -> chat.fullAccess(true)));
+        else hint("更新电脑端 PI Desktop 后，可在这里开启完全权限。");
+        position();
+    }
+
+    private void mode(String mode, String name) {
+        String label = Conversation.permissionLabel(mode, name);
+        boolean active = chat.data.permission.equals(mode);
+        choice(label, Conversation.permissionHint(mode), active, active ? ui.accent : ui.ink, () -> {
+            if (active) close();
+            else if (Conversation.elevated(mode)) confirm("切换为「" + label + "」？", "这个模式可能允许直接修改文件、执行命令和联网。",
+                    "确认切换", () -> chat.permission(mode));
+            else finish(() -> chat.permission(mode));
+        });
+    }
+
+    private void confirm(String title, String detail, String action, Runnable apply) {
+        page(this::permissions);
+        row("back", title, false, true, this::permissions);
+        hint(detail);
+        choice(action, "", false, ui.danger, () -> finish(apply));
+        position();
+    }
+
+    private void finish(Runnable apply) {
+        close();
+        if (a.current(chat)) apply.run();
+    }
+
+    private void choice(String name, String detail, boolean active, int color, Runnable tap) {
+        LinearLayout row = ui.add(body, ui.row(), M, W);
+        ui.pad(row, 12, 8);
+        row.setMinimumHeight(ui.dp(46));
+        row.setBackground(ui.ripple(active ? ui.tint : 0, 14, 0));
+        LinearLayout labels = ui.add(row, ui.col(), 0, W, 1);
+        ui.add(labels, ui.text(name, 15, color, active), M, W);
+        if (!detail.isEmpty()) {
+            ui.gap(labels, 2);
+            ui.add(labels, ui.text(detail, 12, ui.muted, false), M, W);
+        }
+        if (active) ui.add(row, ui.icon("check", ui.accent, 16), 20, 24);
+        row.setSelected(active);
+        row.setOnClickListener(v -> tap.run());
+    }
+
+    private void home() {
+        page(null);
         Conversation data = chat.data;
         boolean idle = chat.available();
-        boolean canAdd = idle && chat.draftState.attachments.size() < Attachment.MAX_COUNT;
-        row("camera", "拍照", "", false, canAdd, () -> a.pickAttachments("camera"));
-        row("photo", "上传照片", "", false, canAdd, () -> a.pickAttachments("photos"));
-        row("document", "上传文件", data.fileUploads ? "" : "请更新电脑端 PI Desktop",
-                false, canAdd && data.fileUploads, () -> a.pickAttachments("files"));
+        boolean full = chat.draftState.attachments.size() >= Attachment.MAX_COUNT;
         String reason = !a.usable() || !data.ready ? "请等待电脑连接并同步会话" :
                 !data.approvals.isEmpty() ? "请先处理审批请求" : !idle ? "请等待本轮操作完成" :
-                        !data.planSupported ? "请更新电脑端 PI Desktop" : "";
-        row("plan", "计划模式", reason, data.planMode, reason.isEmpty(), chat::togglePlan);
-        if (idle && !canAdd) hint("已添加 8 个附件，移除后可继续添加");
-        ui.gap(body, 6);
-        ui.add(body, new View(a), M, 1).setBackgroundColor(ui.line);
-        hint("插件与技能");
-        TextView state = hint(!idle ? "会话空闲后可选择" : data.composerTools ? "正在读取…" : "请更新电脑端以加载插件与技能");
-        chat.layout.addOnLayoutChangeListener(layout);
+                        full ? "附件已满 " + Attachment.MAX_COUNT + " 个" :
+                                !data.fileUploads || !data.planSupported || !data.composerTools ? "部分功能需更新电脑端" : "";
+        if (!reason.isEmpty()) hint(reason);
+        item("camera", "拍照", false, idle && !full, () -> a.pickAttachments("camera"));
+        item("photo", "照片", false, idle && !full, () -> a.pickAttachments("photos"));
+        item("document", "文件", false, idle && !full && data.fileUploads, () -> a.pickAttachments("files"));
+        item("plan", "计划模式", data.planMode, idle && data.planSupported, chat::togglePlan);
+        LinearLayout more = row("plugin", "插件与技能", false, idle && data.composerTools, this::tools);
+        ui.add(more, ui.icon("right", ui.muted, 16), 20, 24);
         position();
-        if (!idle || !data.composerTools || !popup.isShowing()) return;
-        a.composerTools(data.file, result -> {
-            if (!popup.isShowing() || !a.current(chat)) return;
+    }
+
+    private void tools() {
+        page(this::home);
+        row("back", "插件与技能", false, true, this::home);
+        TextView state = hint("正在读取…");
+        position();
+        a.composerTools(chat.data.file, result -> {
+            if (!popup.isShowing() || !state.isAttachedToWindow() || !a.current(chat)) return;
             JSONArray choices = Conversation.array(result == null ? null : result.optJSONObject("data"), "tools");
-            if (result == null || !result.optBoolean("success")) state.setText("加载失败，请重新打开菜单");
+            if (result == null || !result.optBoolean("success")) state.setText("加载失败，请返回后重试");
             else if (choices.length() == 0) state.setText("当前会话没有可用插件或技能");
             else {
-                state.setVisibility(View.GONE);
+                body.removeView(state);
                 for (int i = 0; i < choices.length(); i++) {
                     JSONObject choice = choices.optJSONObject(i);
                     if (choice == null) continue;
                     Drafts.Tool tool = new Drafts.Tool(choice.optString("id"), choice.optString("name"));
                     boolean selected = tool.equals(chat.draftState.tool);
-                    String kind = "plugin".equals(choice.optString("kind")) ? "插件" : "技能";
-                    String desc = choice.optString("description");
-                    row("plugin", tool.name(), desc.isEmpty() ? kind : kind + " · " + desc,
-                            selected, true, () -> chat.setTool(selected ? null : tool));
+                    item("plugin", tool.name(), selected, true, () -> chat.setTool(selected ? null : tool));
                 }
             }
             a.main.post(resize);
@@ -139,8 +256,8 @@ final class ComposerMenu {
     }
 
     private TextView hint(String value) {
-        TextView text = ui.add(body, ui.text(value, 14, ui.muted, false), M, W);
-        ui.pad(text, 12, 9);
+        TextView text = ui.add(body, ui.text(value, 13, ui.muted, false), M, W);
+        ui.pad(text, 12, 8);
         return text;
     }
 }

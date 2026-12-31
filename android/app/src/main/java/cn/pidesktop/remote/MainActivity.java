@@ -71,7 +71,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     final ActivityResultLauncher<Intent> installAccess = registerForActivityResult(
             new ActivityResultContracts.StartActivityForResult(), result -> updates.permissionReturned());
     private static final int TIMEOUT_RECHECK_MS = 5000;
-    private boolean stopped, foreground, creating;
+    private boolean stopped, foreground, creating, resumeTyping;
     private final Link link = new Link();
     private final Runnable recoveryTimeout = this::recoveryTimeout;
     private final Runnable suspend = this::suspendIfNeeded;
@@ -137,7 +137,8 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         theme();
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() {
-                if (chat != null) showInbox();
+                if (chat != null && chat.menuBack()) { /* handled */ }
+                else if (chat != null) showInbox();
                 else if (inbox != null && inbox.closeSearch()) { /* handled */ }
                 else moveTaskToBack(true);
             }
@@ -886,6 +887,8 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
                 case "photos" -> choosePhoto.launch("image/*");
                 default -> chooseFiles.launch(new String[]{"*/*"});
             }
+            WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(root);
+            resumeTyping = insets != null && insets.isVisible(WindowInsetsCompat.Type.ime());
         } catch (ActivityNotFoundException error) {
             pickerSession = null;
             ui.toast("系统没有可用的文件选择器");
@@ -908,6 +911,14 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
             pickerSession = null;
             ui.toast("无法打开相机，请从照片中选择");
         }
+    }
+
+    // Coming back from the camera or a picker continues the input where it was left.
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (!focused || !resumeTyping || pickerSession != null) return;
+        resumeTyping = false;
+        if (chat != null) chat.inputFocus();
     }
 
     void saveAs(String name, String mediaType, Consumer<Uri> result) {

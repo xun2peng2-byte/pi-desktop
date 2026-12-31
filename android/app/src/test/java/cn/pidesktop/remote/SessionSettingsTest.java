@@ -65,11 +65,15 @@ public class SessionSettingsTest {
         Conversation conversation = new Conversation(new JSONObject().put("file", "sample"));
         conversation.snapshot(snapshot(new JSONObject().put("backend", "codex").put("permissionMode", "workspace-write")));
         assertEquals("默认权限", conversation.permissionLabel());
+        assertFalse(conversation.elevated());
         assertFalse(conversation.fullAccessSupported);
         conversation.snapshot(snapshot(new JSONObject().put("backend", "codex").put("permissionMode", "danger-full-access")
                 .put("fullAccess", true)).put("fullAccessSupported", true));
         assertTrue(conversation.fullAccessSupported);
         assertEquals("完全权限", conversation.permissionLabel());
+        assertTrue(conversation.elevated());
+        assertTrue(Conversation.elevated("auto"));
+        assertFalse(Conversation.elevated("accept-edits"));
         assertEquals("完全访问", Conversation.permissionLabel("danger-full-access", ""));
         assertEquals("Custom", Conversation.permissionLabel("custom", "Custom"));
         conversation.snapshot(snapshot(new JSONObject().put("backend", "pi")));

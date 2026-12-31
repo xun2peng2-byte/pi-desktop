@@ -170,6 +170,12 @@ final class Conversation {
         };
     }
 
+    /** Modes that need an explicit confirmation. */
+    static boolean elevated(String mode) { return "danger-full-access".equals(mode) || "auto".equals(mode); }
+
+    /** Whether the session currently runs without the usual confirmations. */
+    boolean elevated() { return fullAccess || elevated(permission); }
+
     String permissionLabel() { return fullAccess ? "完全权限" : permissionLabel(permission, permission); }
 
     void snapshot(JSONObject payload) {

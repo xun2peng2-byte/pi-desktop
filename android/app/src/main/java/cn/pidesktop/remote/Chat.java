@@ -53,7 +53,7 @@ final class Chat {
     private AttachmentUpload upload;
     private final View connection;
     private final EditText input;
-    private final ImageView send, stop, attach, fast;
+    private final ImageView send, stop, attach, shield, fast;
     private final Runnable repaint = this::paintEvents;
     private final Runnable loadTimeout = this::loadTimeout;
     private boolean sending, processing, changing, scheduled, fetching, wasReady, statusChanged;
@@ -149,7 +149,15 @@ final class Chat {
         refreshCards();
         composeLine = u.add(composer, u.col(), M, W);
         composeLine.setGravity(Gravity.CENTER_VERTICAL);
-        input = u.add(composeLine, u.input("发送消息"), M, W);
+        input = u.add(composeLine, u.input(new EditText(a) {
+            // Without this, the back key closes the keyboard and leaves the menu open.
+            @Override public boolean onKeyPreIme(int key, KeyEvent event) {
+                if (ComposerMenu.BACK_CALLBACK || key != KeyEvent.KEYCODE_BACK || composerMenu == null || !composerMenu.showing())
+                    return super.onKeyPreIme(key, event);
+                if (event.getAction() == KeyEvent.ACTION_UP) menuBack();
+                return true;
+            }
+        }, "发送消息"), M, W);
         input.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         input.setMinHeight(u.dp(45));
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
@@ -166,7 +174,8 @@ final class Chat {
             return true;
         });
         tools = u.add(composeLine, u.row(), M, 44);
-        attach = u.add(tools, u.action("add", "添加附件、计划模式与插件", this::attachmentMenu), 48, 44);
+        attach = u.add(tools, u.action("add", "添加附件、计划模式与插件", () -> toggleMenu(false)), 48, 44);
+        shield = u.add(tools, u.action("shield", "权限", () -> toggleMenu(true)), 40, 40);
         model = chip(tools, "切换模型", this::models, true);
         effort = chip(tools, "思考强度", this::levels, false);
         fast = u.add(tools, u.action("fast", "Fast 模式", () -> setFast(!data.fastMode)), 40, 40);
@@ -209,7 +218,7 @@ final class Chat {
         tools.setLayoutParams(new LinearLayout.LayoutParams(wide ? u.dp(338) : M, u.dp(44)));
     }
 
-    private void inputFocus() {
+    void inputFocus() {
         input.requestFocus();
         a.getSystemService(android.view.inputmethod.InputMethodManager.class)
                 .showSoftInput(input, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
@@ -256,6 +265,13 @@ final class Chat {
             data.issue = "加载超时，轻触重试";
             render(false);
         }
+    }
+
+    /** Handles the back key while the menu is open. */
+    boolean menuBack() {
+        if (composerMenu == null || !composerMenu.showing()) return false;
+        composerMenu.back();
+        return true;
     }
 
     String draft() { return input.getText().toString(); }
@@ -324,6 +340,10 @@ final class Chat {
         u.enable(send, canSend());
         boolean idle = allow && !sending && !processing && !data.running;
         u.enable(attach, !sending && !processing);
+        shield.setVisibility(isCodex() || isAcp() || data.fullAccess || data.fullAccessSupported ? View.VISIBLE : View.GONE);
+        shield.setImageDrawable(u.glyph("shield", data.elevated() ? u.danger : u.muted, 20));
+        shield.setContentDescription("权限 " + data.permissionLabel());
+        u.enable(shield, permissionAvailable());
         planChip.setVisibility(data.planMode ? View.VISIBLE : View.GONE);
         u.enable(planChip, available() && data.planSupported);
         Drafts.Tool tool = draftState.tool;
@@ -345,8 +365,8 @@ final class Chat {
     }
 
     void render(boolean latest) {
-        if (composerMenu != null && (!a.usable() || !data.ready || data.running || !data.approvals.isEmpty()))
-            composerMenu.close();
+        if (composerMenu != null && (composerMenu.permission ? !permissionAvailable()
+                : !a.usable() || !data.ready || data.running || !data.approvals.isEmpty())) composerMenu.close();
         scheduled = false;
         statusChanged = false;
         a.main.removeCallbacks(repaint);
@@ -454,8 +474,8 @@ final class Chat {
         });
     }
 
-    private boolean isAcp() { return "antigravity-acp".equals(data.backend); }
-    private boolean isCodex() { return "codex-app-server".equals(data.model.optString("provider")) || "codex".equals(data.backend); }
+    boolean isAcp() { return "antigravity-acp".equals(data.backend); }
+    boolean isCodex() { return "codex-app-server".equals(data.model.optString("provider")) || "codex".equals(data.backend); }
 
     private String speedLabel() {
         if (!data.model.has("fastAvailable")) return "请更新 PI Desktop 后切换速度";
@@ -491,7 +511,7 @@ final class Chat {
             // Full access can be revoked at any time, even while a task is running.
             if (data.fullAccess || !data.running) {
                 String label = data.permissionLabel();
-                sheet.item(label.isEmpty() ? "权限" : "权限   ·   " + label, false, this::permissions);
+                sheet.item(label.isEmpty() ? "权限" : "权限   ·   " + label, false, () -> toggleMenu(true));
             }
             if (!data.running) {
                 if (data.planSupported) sheet.item(data.planMode ? "关闭计划模式" : "开启计划模式", false, this::togglePlan);
@@ -503,55 +523,12 @@ final class Chat {
         sheet.show();
     }
 
-    private void permissions() {
-        Ui.Sheet sheet = u.new Sheet("权限");
-        if (data.fullAccess) {
-            sheet.detail("完全权限已开启，对这台电脑的所有项目生效。关闭后恢复各会话原来的权限。");
-            if (data.fullAccessSupported) sheet.item("关闭完全权限", false, () -> fullAccess(false));
-            else sheet.detail("请在电脑的「设置 → 工作环境」中关闭。");
-            sheet.show();
-            return;
-        }
-        if (isCodex()) {
-            for (String mode : new String[]{"read-only", "workspace-write", "danger-full-access"}) permissionItem(sheet, mode, mode);
-        } else if (isAcp()) {
-            for (int i = 0; i < data.acpModes.length(); i++) {
-                JSONObject row = data.acpModes.optJSONObject(i);
-                if (row != null) permissionItem(sheet, row.optString("id"), row.optString("name", row.optString("id")));
-            }
-        }
-        if (data.fullAccessSupported)
-            sheet.item("完全权限\n所有项目生效，不再逐次确认，包括高危操作", false, this::confirmFullAccess).setTextColor(u.danger);
-        else sheet.detail("更新电脑端 PI Desktop 后，可在这里开启完全权限。");
-        sheet.show();
+    void permission(String mode) {
+        change(obj("type", isCodex() ? "set_codex_permission" : "set_acp_mode",
+                "mode", mode, "confirmed", Conversation.elevated(mode)));
     }
 
-    private void permissionItem(Ui.Sheet sheet, String mode, String name) {
-        String label = Conversation.permissionLabel(mode, name), hint = Conversation.permissionHint(mode);
-        sheet.item(hint.isEmpty() ? label : label + "\n" + hint, data.permission.equals(mode), () -> permission(mode, label));
-    }
-
-    private void permission(String mode, String label) {
-        boolean elevated = "danger-full-access".equals(mode) || "auto".equals(mode);
-        Runnable apply = () -> change(obj("type", isCodex() ? "set_codex_permission" : "set_acp_mode",
-            "mode", mode, "confirmed", elevated));
-        if (!elevated) { apply.run(); return; }
-        Ui.Sheet sheet = u.new Sheet("切换为「" + label + "」？");
-        sheet.detail("这个模式可能允许直接修改文件、执行命令和联网。");
-        sheet.item("确认切换", false, apply);
-        sheet.show();
-    }
-
-    private void confirmFullAccess() {
-        Ui.Sheet sheet = u.new Sheet("开启完全权限？");
-        sheet.detail("「" + a.selected.name + "」上所有项目的 AI 都可直接执行命令、联网、读写项目外文件、调用工具和修改数据库，高危操作也不再询问。");
-        sheet.detail("计划模式和数据源只读保护仍然有效。可随时在这里或电脑设置中关闭，关闭后恢复原设置。");
-        sheet.item("开启完全权限", false, () -> fullAccess(true)).setTextColor(u.danger);
-        sheet.item("取消", false, () -> {});
-        sheet.show();
-    }
-
-    private void fullAccess(boolean enabled) {
+    void fullAccess(boolean enabled) {
         a.command(data.file, obj("type", "set_full_access", "enabled", enabled, "confirmed", enabled), result -> {
             if (result == null || !a.current(this)) return;
             data.fullAccess = enabled;
@@ -728,9 +705,18 @@ final class Chat {
         u.add(sheet.body, u.button(label, primary, tap), M, W);
     }
 
-    private void attachmentMenu() {
-        if (composerMenu != null) composerMenu.close();
-        composerMenu = new ComposerMenu(a, this, attach);
+    // Full access can be revoked at any time, even while a task is running.
+    private boolean permissionAvailable() {
+        return a.usable() && data.ready && (data.fullAccess || !data.running && !busy());
+    }
+
+    private void toggleMenu(boolean permission) {
+        if (composerMenu != null) {
+            boolean same = composerMenu.permission == permission && (composerMenu.showing() || composerMenu.justClosed());
+            composerMenu.close();
+            if (same) return;
+        }
+        composerMenu = new ComposerMenu(a, this, (View) composeLine.getParent(), permission);
         composerMenu.open();
     }
 
