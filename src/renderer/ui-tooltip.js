@@ -166,6 +166,8 @@ const PiTooltip = (() => {
     el.textContent = "";
     el.append(text);
     el.classList.toggle("kbd-only", !text);
+    const reference = node.matches(".file-chip, .external-link, .code-link, .file-ref-candidate");
+    el.classList.toggle("reference-tip", reference);
     if (kbd) {
       const tag = document.createElement("kbd");
       tag.className = "pi-tooltip-kbd";
@@ -179,7 +181,7 @@ const PiTooltip = (() => {
     const th = el.offsetHeight;
     let x = r.left + r.width / 2 - tw / 2;
     let y = r.bottom + 6;
-    if (y + th > window.innerHeight - EDGE) y = r.top - th - 6;
+    if ((reference && r.top - th - 6 >= EDGE) || y + th > window.innerHeight - EDGE) y = r.top - th - 6;
     if (y < EDGE) y = EDGE;
     if (node.closest('[data-tip-side="right"]')) {
       // 竖排导航：放右侧，不盖住下一项

@@ -161,3 +161,37 @@ test("workspace checkpoints restore only the selected turn", async (t) => {
   assert.equal(await fs.promises.readFile(path.join(root, "other.txt"), "utf8"), "second turn\n");
   assert.equal((await checkpoints.restoreTurn({ sessionFile, message: firstMessage })).alreadyRestored, true);
 });
+test("超大变更跳过整个快照，未跟踪和修改过的文件均不写入 Git 对象库", async t => {
+  const root = await repository();
+  const dataDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "checkpoint-size-"));
+  t.after(() => fs.promises.rm(root, { recursive:true, force:true }));
+  t.after(() => fs.promises.rm(dataDir, { recursive:true, force:true }));
+  const checkpoints = new WorkspaceCheckpoints({ dataDir, fs, path, git });
+  const before = await command(root, ["count-objects", "-v"]);
+  for (const file of ["large.bin", "app.txt"]) {
+    const target = path.join(root, file);
+    fs.writeFileSync(target, "");
+    fs.truncateSync(target, 300 * 1024 * 1024);
+    assert.equal(await checkpoints.beginTurn({ cwd:root, sessionFile:"one", message:"one" }), null);
+    assert.equal(await command(root, ["count-objects", "-v"]), before);
+    fs.unlinkSync(target);
+  }
+});
+
+test("删除会话释放独占引用，共享的分支检查点仍然可用", async t => {
+  const root = await repository();
+  const dataDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "checkpoint-refs-"));
+  t.after(() => fs.promises.rm(root, { recursive:true, force:true }));
+  t.after(() => fs.promises.rm(dataDir, { recursive:true, force:true }));
+  const checkpoints = new WorkspaceCheckpoints({ dataDir, fs, path, git });
+  const start = () => checkpoints.beginTurn({ cwd:root, sessionFile:"one", message:"one" });
+  const refs = async () => (await command(root, ["for-each-ref", "--format=%(refname)", "refs/pi-desktop/checkpoints"])).split("\n").filter(Boolean);
+  await checkpoints.finishTurn(await start());
+  await checkpoints.forkSession({ sourceFile:"one", targetFile:"two" });
+  await checkpoints.finishTurn(await start());
+  assert.equal((await refs()).length, 4);
+  await checkpoints.deleteSession("one");
+  assert.equal((await refs()).length, 2);
+  await checkpoints.deleteSession("two");
+  assert.equal((await refs()).length, 0);
+});

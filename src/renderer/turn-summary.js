@@ -283,7 +283,7 @@
     return [...files.values()];
   }
 
-  function collectChangedFiles(blocks) {
+  function collectChangedFiles(blocks, cwd = "") {
     const changes = [];
     const add = (change) => changes.push(change);
 
@@ -355,7 +355,52 @@
         });
       }
     }
-    return mergeChangedFiles(changes);
+    return mergeChangedFiles(changes, cwd);
+  }
+
+  function outputKey(raw, cwd) {
+    let value = normalizePath(raw).replace(/(?:#L\d+(?:-L\d+)?|:\d+(?::\d+)?)$/i, "");
+    if (!value || /^[\\/]{2}|[\x00-\x1f]/.test(value)) return "";
+    if (/^file:\/\/(?:localhost)?\/(?!\/)/i.test(value)) value = value.replace(/^file:\/\/(?:localhost)?/i, "");
+    if (/^[a-z][\w+.-]*:/i.test(value) && !/^[a-z]:[\\/]/i.test(value)) return "";
+    try { value = decodeURIComponent(value); } catch { /* 文件名可能包含字面的百分号 */ }
+    value = value.replace(/^\/([a-z]:[\\/])/i, "$1");
+    return canonicalPath(cwd && !/^(?:[a-z]:[\\/]|[\\/])/i.test(value) ? `${cwd}/${value}` : value);
+  }
+
+  const OUTPUT_FILE = /\.(?:md|txt|pdf|csv|tsv|json|xlsx?|pptx?|docx?|html?|png|jpe?g|gif|svg|webp|mp4|webm|wav|mp3|zip|7z)$/i;
+  // 只汇总有明确来源的产物，不从命令输出、目录列表或读取记录猜测文件。
+  function collectTurnOutputs({ blocks, files, progress, delivered, cwd }) {
+    const excluded = new Set(delivered.map((path) => outputKey(path, cwd)));
+    const outputs = new Map();
+    const add = (path, label) => {
+      const key = outputKey(path, cwd);
+      if (!key || excluded.has(key)) return;
+      const name = path.split(/[\\/]/).pop();
+      if (!name || outputs.has(key)) return;
+      outputs.set(key, { path, label: label && label !== path ? label : name });
+    };
+    for (const file of files) {
+      if (file.status === "deleted") excluded.add(outputKey(file.path, cwd));
+      if (file.fromPath) excluded.add(outputKey(file.fromPath, cwd));
+    }
+    for (const link of progress) {
+      if (link.image || OUTPUT_FILE.test(link.path)) {
+        add(link.path, link.label);
+      }
+    }
+    for (const tool of collectToolBlocks(blocks)) {
+      if (tool.status !== "done" || tool.cancelled || !["browser", "window_debug"].includes(tool.name)) continue;
+      const details = tool.details || {};
+      if (details.action !== "trace_start") add(details.artifactPath);
+      if (Array.isArray(details.result?.artifacts)) {
+        for (const item of details.result.artifacts) add(item?.path);
+      }
+    }
+    for (const file of files) {
+      if (OUTPUT_FILE.test(file.path) && /(?:^|[\\/])(?:outputs?|artifacts|screenshots|reports|backups)[\\/]/i.test(file.path)) add(file.path);
+    }
+    return [...outputs.values()];
   }
 
   const toolFileChangeCache = typeof WeakMap === "function" ? new WeakMap() : null;
@@ -441,5 +486,5 @@
   }
 
   return { parseApplyPatchChanges, parseApplyPatchFileChanges, collectChangedFiles, collectLatestTurnFiles, collectChangedProjects, changedLineRange,
-    mergeChangedFiles, collectFileChangeRecords, createFileChangeCollector };
+    mergeChangedFiles, collectFileChangeRecords, createFileChangeCollector, collectTurnOutputs };
 });

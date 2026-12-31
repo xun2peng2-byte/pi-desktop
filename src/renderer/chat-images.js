@@ -65,12 +65,14 @@
       const data = /^data:image\/(?:png|jpeg|gif|webp|avif|bmp);base64,/i.test(src);
       try {
         let url = src;
+        let localFile;
         if (!remote && !data) {
           const result = await api.previewChatImage(src, this.cwd);
           if (!result.ok) throw new Error(result.error);
           if (!current()) { api.previewRelease(result.token); return; }
           this.token = result.token;
           url = result.url;
+          localFile = result.resolved;
         }
         const img = new Image();
         img.alt = alt;
@@ -86,6 +88,15 @@
         button.setAttribute("aria-label", "放大查看 " + alt);
         button.appendChild(img);
         this.replaceChildren(button);
+        if (localFile && this.closest("#chat .assistant-body")) {
+          button.dataset.resolved = localFile;
+          const attach = document.createElement("button");
+          attach.type = "button";
+          attach.dataset.outputAction = "attach";
+          attach.dataset.tip = "引用到下一条消息";
+          attach.textContent = "引用图片";
+          this.append(attach);
+        }
         if (els.chat.contains(this)) scrollToBottom();
       } catch (error) {
         // 节点重新挂载后，旧请求的解码错误不能释放新请求的预览或覆盖新图。

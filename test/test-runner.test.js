@@ -18,6 +18,9 @@ function writeFixture() {
     "const path = require('node:path');",
     "const userData = process.argv.find((value) => value.startsWith('--user-data-dir=')).slice(16);",
     "fs.mkdirSync(userData, { recursive: true });",
+    "const config = JSON.parse(fs.readFileSync(path.join(userData, 'pi-desktop-config.json')));",
+    "if (config.chatKernelMode !== 'pi') throw new Error('test run must not auto-discover subscription kernels');",
+    "if (fs.existsSync(path.join(process.env.PI_CODING_AGENT_DIR, 'models.json')) && config.lastSelectedModel?.provider !== 'fixture') throw new Error('fixture was not selected');",
     "const server = net.createServer((socket) => { socket.on('error', () => {}); socket.end(); });",
     "server.listen(0, '127.0.0.1', () => {",
     "  fs.writeFileSync(path.join(userData, 'DevToolsActivePort'), `${server.address().port}\\nfake\\n`);",
@@ -37,7 +40,7 @@ function writeFixture() {
     "  socket.once('error', (error) => { console.error(error.message); process.exit(1); });",
     `}, Number(waitMs));`,
   ].join("\n"));
-  fs.writeFileSync(path.join(dir, "models.json"), '{"models":[]}');
+  fs.writeFileSync(path.join(dir, "models.json"), '{"providers":{"fixture":{"models":[{"id":"local"}]}}}');
   return dir;
 }
 

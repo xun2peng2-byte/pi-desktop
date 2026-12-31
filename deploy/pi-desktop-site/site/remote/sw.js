@@ -3,7 +3,7 @@
 // 手机远程控制离线壳。
 // 每次发布静态资源时递增版本。安装完成才切换整套文件，避免手机每次启动
 // 都重下同一个脚本，也避免旧页面与新版样式、事件绑定混用。
-const VERSION = "pi-remote-v16";
+const VERSION = "pi-remote-v17";
 const CACHE = `pi-remote-shell-${VERSION}`;
 const SHELL = [
   "index.html",

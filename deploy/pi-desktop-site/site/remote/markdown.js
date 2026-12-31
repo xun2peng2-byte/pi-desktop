@@ -85,7 +85,7 @@
   function looksLikeFilePath(s) {
     if (!s || s.length > 300) return false;
     const value = String(s).trim();
-    if (!value || /:\/\//.test(value)) return false;
+    if (!localTarget(value) || /:\/\//.test(value)) return false;
     if (/[`'"{}=;|<>\r\n]/.test(value)) return false;
     const pathValue = value.replace(/(?:#L\d+(?:-L\d+)?|:\d+(?::\d+)?)$/i, "");
     const match = pathValue.match(/\.([A-Za-z0-9]{1,16})$/);
@@ -101,6 +101,30 @@
     );
   }
 
+  const INLINE_LINK_RE = /(!?)\[([^\[\]\n]*)\]\(((?:[^()\n]|\((?:[^()\n]|\([^()\n]*\))*\))*)\)/g;
+
+  function linkDestination(dest) {
+    return dest.trim().replace(/\s+(?:&quot;.*?&quot;|"[^"]*"|'[^']*')$/, "").replace(/^&lt;(.*)&gt;$|^<(.*)>$/, "$1$2");
+  }
+
+  function localTarget(url) {
+    const path = url.replace(/(\.[\w]+):\d+(?::\d+)?$/, "$1");
+    return !!url && !/[\x00-\x1f]|^[\\/]{2}/.test(url)
+      && (!/^[a-z][\w+.-]*:/i.test(path) || /^(?:[a-z]:[\\/]|file:\/\/(?:localhost)?\/(?!\/))/i.test(path));
+  }
+
+  // 只提取助手正文中明确给出的本地链接。示例代码、远程地址和工具日志不算交付文件。
+  function localLinks(text) {
+    if (!text || !text.includes("](")) return [];
+    const prose = extractCode(text, []).replace(/`([^`\n]+)`/g, (_, code) => code.includes("](") ? "" : code);
+    const links = [];
+    for (const [, image, label, dest] of prose.matchAll(INLINE_LINK_RE)) {
+      const path = linkDestination(dest);
+      if (localTarget(path) && !path.startsWith("#")) links.push({ path, label, image: !!image });
+    }
+    return links;
+  }
+
   // 模型常把产物路径单独放进一个无语言围栏；只有这种「整块就是一个路径」的纯文本块才当文件引用，
   // 带语言的块（bash 等）里的路径属于命令的一部分，保持原样。
   const PATH_FENCE_LANGUAGES = new Set(["", "text", "txt", "plaintext", "plain", "path"]);
@@ -112,11 +136,11 @@
   }
 
   // 中文行文里网址后面常紧跟全角标点和正文，网址在这些字符处截断。
-  const URL_CHAR = "[^\\s<)\"，。！？；：、（）【】「」《》“”‘’]";
+  const URL_CHAR = "(?:(?!&(?:lt|gt|quot);)[^\\s\\x00<()\"，。！？；：、（）【】「」《》“”‘’]|\\([^()\\s\\x00]*\\))";
   // 本机开发服务常被写成不带协议的 localhost:3000，补上 http:// 后同样可以点开。
   const LOCAL_ADDRESS = `(?:localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0|\\[::1\\]):\\d{2,5}(?!\\d)(?:/${URL_CHAR}*)?`;
   const LOCAL_ADDRESS_RE = new RegExp(`^${LOCAL_ADDRESS}$`, "i");
-  const BARE_URL_RE = new RegExp(`(^|[\\s(（:：])(https?://${URL_CHAR}+)`, "g");
+  const BARE_URL_RE = new RegExp(`(^|[\\s(（:：]|&lt;)(https?://${URL_CHAR}+)`, "gi");
   const BARE_LOCAL_ADDRESS_RE = new RegExp(`(^|[\\s(（：])(${LOCAL_ADDRESS})`, "gi");
   const FENCE_CLOSE_CACHE = new Map();
   function fenceCloseRegExp(fenceChar, fenceLen) {
@@ -180,6 +204,9 @@
   }
 
   function externalLinkHtml(url, label, compact) {
+    try {
+      if (!/^https?:$/.test(new URL(url).protocol)) return label;
+    } catch { return label; }
     return (
       `<a class="external-link" href="${url}" target="_blank" rel="noreferrer" title="${url}">` +
       `${LINK_ICON}<span class="external-link-label">${compact ? compactUrlLabel(url) : label}</span></a>`
@@ -231,8 +258,8 @@
     const restoreStash = (html) => (stash.length ? html.replace(/\x00FC(\d+)\x00/g, (_m, i) => stash[Number(i)]) : html);
     if (s.includes("[") && s.includes("](")) {
       // 在强调语法前保护路径中的下划线和星号，允许带空格的 <路径>、成对括号和可选标题。
-      s = s.replace(/(!?)\[([^\[\]\n]*)\]\(((?:[^()\n]|\((?:[^()\n]|\([^()\n]*\))*\))*)\)/g, (raw, image, text, dest) => {
-        const url = dest.trim().replace(/\s+(?:&quot;.*?&quot;|'[^']*')$/, "").replace(/^&lt;(.*)&gt;$/, "$1");
+      s = s.replace(INLINE_LINK_RE, (raw, image, text, dest) => {
+        const url = linkDestination(dest);
         if (image) {
           if (editable) return stashHtml(raw);
           const alt = restoreStash(text).replace(/<[^>]*>/g, "");
@@ -240,17 +267,17 @@
         }
         if (!url || url.includes("\x00") || /^(?:mailto:|#)/i.test(url)) return stashHtml(raw);
         const label = emphasize(restoreStash(text).replace(/<[^>]*>/g, ""));
-        if (/^https?:\/\//i.test(url)) return stashHtml(link(url, label, text === url));
+        if (/^https?:\/\//i.test(url)) return stashHtml(link(url, label || url, !label || text === url));
+        if (LOCAL_ADDRESS_RE.test(url)) return stashHtml(link(`http://${url}`, label || url, false));
         if (editable) return stashHtml(raw);
         if (/^pi:\/\//i.test(url)) return stashHtml(moduleLinkHtml(url, label));
-        return stashHtml(fileCandidateHtml(url, label));
+        return stashHtml(localTarget(url) ? fileCandidateHtml(url, label || basenameOf(url)) : label);
       });
-      // 最后一个分片可能停在图片路径中间，先显示说明，避免展示半截路径或大段 Base64。
-      if (streaming && chatImagesEnabled && s.includes("![")) {
-        s = s.replace(/!\[([^\[\]\n]*)\]\([^)\n]*$/, (_raw, alt) => alt || "图片");
+      // 流式分片可能停在路径或查询参数中间，只显示说明，避免闪过长地址或 Base64。
+      if (streaming && !editable) {
+        s = s.replace(/(!?)\[([^\[\]\n]*)\]\((?:[^()\n]|\([^()\n]*\))*$/, (_raw, image, alt) => alt || (image ? "图片" : "链接"));
       }
     }
-    s = emphasize(s);
     if (!editable) {
       // bare urls（跳过尚未闭合的 Markdown 链接 `[文字](https://...` 中的 URL，防止流式闪烁）
       if (s.includes("://")) {
@@ -259,7 +286,7 @@
           if (pre === "(" && offset > 0 && full[offset - 1] === "]") return m;
           const match = raw.match(/^(.*?)([.,!?;:，。！？；：、]*)$/);
           const url = match[1];
-          return pre + externalLinkHtml(url, url, true) + match[2];
+          return pre + stashHtml(externalLinkHtml(url, url, true)) + match[2];
         });
       }
       // bare local dev addresses (localhost:5173, 127.0.0.1:8000/docs)
@@ -267,27 +294,22 @@
         BARE_LOCAL_ADDRESS_RE.lastIndex = 0;
         s = s.replace(BARE_LOCAL_ADDRESS_RE, (_m, pre, raw) => {
           const match = raw.match(/^(.*?)([.,!?;:，。！？；：、]*)$/);
-          return pre + externalLinkHtml(`http://${match[1]}`, match[1], true) + match[2];
+          return pre + stashHtml(externalLinkHtml(`http://${match[1]}`, match[1], true)) + match[2];
         });
       }
       // 裸 Windows 绝对路径（前缀不能是引号/等号，避免命中已生成 <a> 标签的属性值）
       if (s.includes("\\") || s.includes(":/")) {
         s = s.replace(
-          /(^|[\s(（>：:“‘【《「])(([A-Za-z]:[\\/]|\\\\)[^\s<>"'|?*]+)/g,
+          /(^|[\s(（>：:“‘【《「])([A-Za-z]:[\\/][^\s\x00<>"'|?*，。！？；、]+)/g,
           (m, pre, p) => {
-            let path = p;
-            let tail = "";
-            // 剥离路径后的标点（，。；、）等），直到以「.扩展名」结尾
-            while (path && !/\.[A-Za-z0-9]{1,12}$/.test(path)) {
-              tail = path.slice(-1) + tail;
-              path = path.slice(0, -1);
-            }
+            const path = p.replace(/[.,;:!)\]）】」》”’]+$/, "");
             if (!looksLikeFilePath(path)) return m;
-            return pre + fileCandidateHtml(path, basenameOf(path)) + tail;
+            return pre + stashHtml(fileCandidateHtml(path, basenameOf(path))) + p.slice(path.length);
           }
         );
       }
     }
+    s = emphasize(s);
     // 还原 code span / chip 占位符
     if (stash.length) {
       s = s.replace(/\x00FC(\d+)\x00/g, (_m, i) => stash[Number(i)]);
@@ -532,5 +554,6 @@
     return html;
   }
 
-  window.Markdown = { render, renderCached, escapeHtml, configure, commandText };
+  window.Markdown = { render, renderCached, escapeHtml, configure, commandText, localLinks,
+    fileReference: (path, label) => fileCandidateHtml(escapeHtml(path), escapeHtml(label)) };
 })();

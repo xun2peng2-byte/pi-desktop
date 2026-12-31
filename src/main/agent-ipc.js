@@ -492,7 +492,7 @@ async function sessionUnchanged(target, size, mtime) {
   return current && current.size === size && current.mtimeMs === mtime;
 }
 
-async function trashSession({ channelManager, shell }, target, exists = true) {
+async function trashSession({ channelManager, shell, workspaceCheckpoints }, target, exists = true) {
   const { key, channel } = channelEntry(channelManager.pool, target);
   if (channel) {
     channelManager.pool.delete(key);
@@ -500,6 +500,7 @@ async function trashSession({ channelManager, shell }, target, exists = true) {
   }
   if (exists) await shell.trashItem(target);
   channelManager.historyStore.invalidate(target);
+  await workspaceCheckpoints?.deleteSession?.(target).catch(error => console.warn("会话检查点清理失败", error));
 }
 
 function canCleanChannel(manager, target, allowActive) {

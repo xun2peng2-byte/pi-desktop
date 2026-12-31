@@ -214,23 +214,38 @@ async function findByPathSuffix(remainder, cwd) {
 
 async function resolveChatFile(input, cwd, contextText) {
   const value = typeof input === "string" ? input.trim() : "";
-  const literal = resolveChatPath(value, cwd);
+  // fileURLToPath 会丢掉片段。带 #L 的文件 URL 先分离行号，普通文件仍优先精确匹配原名。
+  const literal = /^file:\/\//i.test(value) ? null : resolveChatPath(value, cwd);
   const literalStat = statPath(literal);
   const location = literalStat ? { path: value, line: null, column: null } : splitPathLocation(value);
-  const pathValue = location.path;
-  const direct = literalStat ? literal : resolveChatPath(pathValue, cwd);
-  const directStat = literalStat || statPath(direct);
+  let pathValue = location.path;
+  let direct = literalStat ? literal : resolveChatPath(pathValue, cwd);
+  let directStat = literalStat || statPath(direct);
   const locationInfo = { line: location.line, column: location.column };
-  if (!pathValue || isAbsolutePath(pathValue) || /^file:\/\//i.test(pathValue)) {
-    if (!directStat && direct && /%[0-9A-Fa-f]{2}/.test(direct)) {
-      try {
-        const decoded = normalizeAbsolutePath(decodeURIComponent(direct));
-        const decodedStat = statPath(decoded);
-        if (decodedStat) return resultFor(decoded, decodedStat, locationInfo);
-      } catch {
-        // 忽略非法百分号序列，按原路径返回不存在
+  // 部分终端会对已编码的 file URL 再编码。仅在原路径不存在时尝试一次，
+  // 并拒绝解码出目录分隔符，避免改变路径结构。
+  if (!directStat && direct && /^file:\/\//i.test(pathValue) && /%[0-9a-f]{2}/i.test(direct) && !/%(?:2f|5c|00)/i.test(direct)) {
+    try {
+      const decoded = decodeURIComponent(direct);
+      if (!decoded.split(/[\\/]/).includes("..") && statPath(decoded)) {
+        direct = decoded;
+        directStat = statPath(direct);
       }
+    } catch { /* 保留原始路径 */ }
+  }
+  if (!directStat && !/^file:\/\//i.test(pathValue) && /%[0-9a-f]{2}/i.test(pathValue)) {
+    try {
+      const decoded = decodeURIComponent(pathValue);
+      if (!/^[\\/]{2}/.test(decoded) && isAbsolutePath(decoded) === isAbsolutePath(pathValue)) {
+        pathValue = decoded;
+        direct = resolveChatPath(decoded, cwd);
+        directStat = statPath(direct);
+      }
+    } catch {
+      // 非法百分号序列按原路径处理。
     }
+  }
+  if (!pathValue || isAbsolutePath(pathValue) || /^file:\/\//i.test(pathValue)) {
     return resultFor(direct, directStat, locationInfo);
   }
 

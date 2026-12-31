@@ -74,6 +74,7 @@ function seedModelsFile(cwd, modelsFile, agentDir) {
     throw new Error("modelsFile 必须是 JSON 对象");
   }
   fs.copyFileSync(realSource, path.join(agentDir, "models.json"));
+  return parsed;
 }
 function shellSpec(command) {
   if (process.platform === "win32") {
@@ -245,8 +246,18 @@ async function executeTask(options) {
   let outcome = null;
   let cdpPort = null;
   try {
-    seedModelsFile(cwd, modelsFile, layout.agentDir);
+    const fixture = seedModelsFile(cwd, modelsFile, layout.agentDir);
     if (ui) {
+      // 空白配置的自动模式会探测宿主机已登录的 CLI。隔离测试默认只用 Pi，
+      // 传入模型文件时将首个测试模型固定到本次临时配置。
+      const config = { chatKernelMode: "pi" };
+      for (const [provider, settings] of Object.entries(fixture?.providers || {})) {
+        const modelId = settings?.models?.[0]?.id;
+        if (!modelId) continue;
+        config.lastSelectedModel = { provider, modelId };
+        break;
+      }
+      fs.writeFileSync(path.join(layout.userData, "pi-desktop-config.json"), JSON.stringify(config));
       const startScript = path.join(cwd, "tools", "start.js");
       if (!fs.existsSync(startScript)) throw new Error("ui 测试需要项目内的 tools/start.js");
       const modeArgs = development ? ["--dev"] : workbench ? ["--workbench"] : [];

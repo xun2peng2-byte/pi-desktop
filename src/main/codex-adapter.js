@@ -8,6 +8,7 @@ const { CodexTurn, promptInput, restoreTurn } = require("./codex-turn");
 const { CodexRequests } = require("./codex-requests");
 const { codexError } = require("./codex-server");
 const { diagramTool, diagramGuidance } = require("./extensions/diagram-spec");
+const { ANSWER_GUIDANCE } = require("./agent-guidance");
 
 // Thread creation takes a sandbox name, while turns and live settings take
 // the structured policy. Send both explicitly so a reused thread cannot keep
@@ -195,7 +196,7 @@ class CodexAdapter extends EventEmitter {
           ({ type: "function", name, description, inputSchema, deferLoading: false })) } : {}),
         cwd: this.cwd, model: session.modelId, modelProvider: "openai",
         approvalPolicy, approvalsReviewer, sandbox,
-        developerInstructions: "你在 PI Desktop 中工作。请使用用户的语言回复，保留实际文件路径，使用 Markdown 展示结果。" +
+        developerInstructions: "你在 PI Desktop 中工作。请使用用户的语言回复，使用 Markdown 展示结果。\n" + ANSWER_GUIDANCE + "\n" +
           (endpoint ? "恢复旧会话时，桌面工具可通过 tool_search 检索 pi_desktop_session 下的工具名。" : "") +
           (this.desktop ? this.desktop.guidance() : this.artifactBridge ? "若工具列表包含 draw_diagram，" + diagramGuidance : "") +
           (process.platform === "win32" ? "网页调试优先用无头 Playwright。用户要求调试项目内 Windows 程序时，可在项目目录运行 node \"" +

@@ -5,6 +5,8 @@ const local = require("./checkpoint-files");
 
 const MANIFEST_VERSION = 1;
 const MAX_RECORDS_PER_SESSION = 80;
+const MAX_GIT_FILE = 16 * 1024 * 1024;
+const MAX_GIT_CHANGES = 64 * 1024 * 1024;
 
 function messageText(message) {
   if (!message) return "";
@@ -96,8 +98,31 @@ class WorkspaceCheckpoints {
 
   async gitCommand(args, cwd, options = {}) {
     const result = await this.git.runGit(args, cwd, options);
+    if (result.truncated) throw new Error("Git 输出过大，无法安全创建或恢复检查点");
     if (result.code !== 0) throw new Error(this.git.shortErr(result));
     return result.stdout;
+  }
+
+  // 只检查将写入临时索引的文件。不能先 git add 再检查，否则大对象已经进入仓库。
+  async fitsGitBudget(root, pathspec, env) {
+    const output = await this.gitCommand(
+      ["ls-files", "-z", "--modified", "--others", "--exclude-standard", "--", pathspec],
+      root, { env, timeoutMs: 1500 });
+    const files = output.split("\0").filter(Boolean);
+    if (files.length > 3000) return false;
+    let total = 0;
+    for (let start = 0; start < files.length; start += 32) {
+      const entries = await Promise.all(files.slice(start, start + 32).map(async file => {
+        try { return await this.fs.promises.lstat(this.path.join(root, file)); }
+        catch (error) { if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error; }
+      }));
+      for (const entry of entries) {
+        if (!entry?.isFile()) continue;
+        total += entry.size;
+        if (entry.size > MAX_GIT_FILE || total > MAX_GIT_CHANGES) return false;
+      }
+    }
+    return true;
   }
 
   async snapshot(cwd, label) {
@@ -124,7 +149,11 @@ class WorkspaceCheckpoints {
         const head = await this.git.runGit(["rev-parse", "--verify", "HEAD"], root);
         await this.gitCommand(head.code === 0 ? ["read-tree", "HEAD"] : ["read-tree", "--empty"], root, { env });
       }
-      await this.gitCommand(["add", "-A", "--", pathspec], root, { env, timeoutMs: 120000 });
+      if (!await this.fitsGitBudget(root, pathspec, env)) {
+        this.logger("工作区变更过大，跳过本次检查点");
+        return null;
+      }
+      await this.gitCommand(["add", "-A", "--", pathspec], root, { env, timeoutMs: 2000 });
       const tree = (await this.gitCommand(["write-tree"], root, { env })).trim();
       const identity = {
         ...env,
@@ -147,7 +176,25 @@ class WorkspaceCheckpoints {
       await this.fs.promises.rm(local.archivePath(this.dataDir, snapshot), { force: true });
       return;
     }
-    await this.git.runGit(["update-ref", "-d", snapshot.ref], snapshot.root).catch(() => {});
+    if (!/^refs\/pi-desktop\/checkpoints\/[a-f0-9]{32}$/.test(snapshot.ref)) return;
+    await this.git.runGit(["update-ref", "-d", snapshot.ref, snapshot.commit], snapshot.root).catch(() => {});
+  }
+
+  async deleteSession(file) {
+    await this.flush();
+    const key = Object.keys(this.state.sessions).find(name => name === file ||
+      (process.platform === "win32" && name.toLowerCase() === file.toLowerCase()));
+    if (!key) return;
+    const session = this.state.sessions[key];
+    if (!session) return;
+    const snapshots = [session.head, session.undo?.from, session.undo?.to,
+      ...session.records.flatMap(record => [record.before, record.after])].filter(Boolean);
+    delete this.state.sessions[key];
+    try { await this.save(); }
+    catch (error) { this.state.sessions[key] = session; throw error; }
+    for (const snap of new Map(snapshots.map(item => [item.ref, item])).values()) {
+      if (!this.snapshotInUse(snap)) await this.removeSnapshot(snap);
+    }
   }
 
   snapshotInUse(snapshot) {
@@ -188,7 +235,9 @@ class WorkspaceCheckpoints {
       if (!turn) return null;
       // A new tab or switch can reuse the channel before snapshot I/O ends.
       const file = typeof getSessionFile === "function" ? getSessionFile() : turn.sessionFile;
-      const after = await this.snapshot(turn.cwd, "PI Desktop: after agent turn");
+      let after;
+      try { after = await this.snapshot(turn.cwd, "PI Desktop: after agent turn"); }
+      catch (error) { await this.removeSnapshot(turn.before); throw error; }
       if (!after) {
         await this.removeSnapshot(turn.before);
         return null;
@@ -196,8 +245,14 @@ class WorkspaceCheckpoints {
       await this.load();
       const session = this.session(file, true, turn.cwd);
       session.cwd = turn.cwd;
-      const files = await this.changedPaths(turn.before, after);
-      const gapFiles = session.head ? await this.changedPaths(session.head, turn.before) : [];
+      let files, gapFiles;
+      try {
+        files = await this.changedPaths(turn.before, after);
+        gapFiles = session.head ? await this.changedPaths(session.head, turn.before) : [];
+      } catch (error) {
+        await Promise.all([turn.before, after].map(snap => this.removeSnapshot(snap)));
+        throw error;
+      }
       session.records.push({
         id: crypto.randomUUID(),
         entryId: turn.entryId || "",

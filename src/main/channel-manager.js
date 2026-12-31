@@ -103,6 +103,16 @@ function createChannelManager(deps) {
     Number.isFinite,
   );
   let idleReaperTimer = null;
+  let proxyReapTimer = null;
+  function recheckProxyChannels() {
+    if (proxyReapTimer) return;
+    proxyReapTimer = setTimeout(() => {
+      proxyReapTimer = null;
+      reapPool();
+      if ([...pool.values()].some(channel => channel.proxyStale && !isChannelBusy(channel))) recheckProxyChannels();
+    }, 250);
+    proxyReapTimer.unref?.();
+  }
   function ensureIdleReaper() {
     if (idleReaperTimer) return;
     idleReaperTimer = setIntervalFn(() => reapPool(), Math.min(60 * 1000, IDLE_CHANNEL_TTL_MS));
@@ -330,6 +340,7 @@ function createChannelManager(deps) {
     const wasActive = state.activeKey === previousFile;
     if (previousFile && pool.get(previousFile) === channel) pool.delete(previousFile);
     channel.sessionFile = sessionFile;
+    if (previousFile !== sessionFile) delete channel.beforeAutoThinking;
     // The same RPC process can switch to a different conversation. Its
     // checkpoints belong to the original session, not to the process.
     if (workspaceCheckpoints && reportedId && reportedId === channel.sessionId &&
@@ -474,6 +485,10 @@ function createChannelManager(deps) {
       startingChannels.delete(channel);
       channel.dead = true;
       channel.pendingUi.clear();
+      if (channel.workspaceTurn && workspaceCheckpoints) {
+        workspaceCheckpoints.cancelTurn(channel.workspaceTurn).catch(error => smokeLog(error.message));
+        channel.workspaceTurn = null;
+      }
       channel.streaming = false;
       runtime.clearPromptPending(channel);
       channel.runPhase = "idle";
@@ -487,8 +502,8 @@ function createChannelManager(deps) {
         pool.delete(channel.sessionFile);
       }
       spares.releaseSpareIfRedundant(channel.cwd);
-      if (!info.intentional) {
-        sendToRenderer("pi:event", { type: "__rpc_exit__", __sf: channel.sessionFile, ...info });
+      if (!info.intentional && channel.sessionFile) {
+        sendToRenderer("pi:event", { type: "__rpc_exit__", __sf: channel.sessionFile, unsaved: !fs.existsSync(channel.sessionFile), ...info });
       }
       runtime.pushPoolStatus();
     });
@@ -592,7 +607,7 @@ function createChannelManager(deps) {
       staleRemoved = true;
       if (channel.sessionFile === state.activeKey) {
         state.activeKey = null;
-        sendToRenderer("pi:event", { type: "__rpc_exit__", __sf: channel.sessionFile, signal: "proxy-changed" });
+        sendToRenderer("pi:event", { type: "__rpc_exit__", __sf: channel.sessionFile, unsaved: !fs.existsSync(channel.sessionFile), signal: channel.restartSignal || "proxy-changed" });
       }
       channel.client.stop();
     }
@@ -631,6 +646,8 @@ function createChannelManager(deps) {
   }
 
   function killAllChannels() {
+    clearTimeout(proxyReapTimer);
+    proxyReapTimer = null;
     if (idleReaperTimer) {
       clearIntervalFn(idleReaperTimer);
       idleReaperTimer = null;
@@ -644,13 +661,18 @@ function createChannelManager(deps) {
   function restartForProxy(signal = "proxy-changed") {
     const active = activeChannel();
     const event = active && isChannelIdle(active)
-      ? { type: "__rpc_exit__", __sf: active.sessionFile, signal }
+      ? { type: "__rpc_exit__", __sf: active.sessionFile, unsaved: !fs.existsSync(active.sessionFile), signal }
       : null;
     for (const channel of [...pool.values()]) {
       if (isChannelIdle(channel)) {
         pool.delete(channel.sessionFile);
         channel.client.stop();
-      } else channel.proxyStale = true;
+      } else {
+        channel.proxyStale = true;
+        channel.restartSignal = signal;
+        // 刷新统计等只读 RPC 在最后一个 settled 之后仍会短暂占用频道。
+        recheckProxyChannels();
+      }
     }
     stopStartingChannels();
     if (!active || !pool.has(active.sessionFile)) state.activeKey = null;

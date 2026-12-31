@@ -928,7 +928,7 @@ body.tw-resizing-v, body.tw-resizing-v * { cursor: row-resize !important; user-s
    .xterm-viewport 仍沿用 xterm.css 默认 #000，这里强制透明透出宿主背景，消除四周黑边。 */
 .tw-xterm-host .xterm .xterm-viewport {
   background-color: transparent !important;
-  overflow-y: hidden;
+  overflow-y: hidden !important;
 }
 .tw-xterm-host .xterm .composition-view {
   background: var(--tw-bg);

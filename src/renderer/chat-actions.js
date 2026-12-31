@@ -25,6 +25,10 @@ function updateMissingFileChip(chip, result) {
 }
 
 async function runFileContextAction(action, chip, resolved) {
+  if (action === "attach") {
+    if (els.input.readOnly) return toast("请稍后再添加附件", "warning");
+    return attachReplyFile(resolved);
+  }
   if (action === "preview") {
     await previewFileChip(chip);
     return;
@@ -67,6 +71,7 @@ function openFileContextMenu(chip, x, y) {
   if (!resolved) return;
   const items = [
     ...(chip.classList.contains("file-chip--dir") ? [] : [{ act: "preview", label: "在侧栏预览" }]),
+    { act: "attach", label: "引用到下一条消息" },
     { act: "open", label: chip.classList.contains("file-chip--dir") ? "打开文件夹" : "用默认应用打开" },
     { act: "open-with", label: "选择打开方式…", disabled: chip.classList.contains("file-chip--dir") },
     { act: "reveal", label: `在${FILE_MANAGER_NAME}中显示` },
@@ -523,7 +528,8 @@ function runUserMessageAction(block, action, line) {
 async function copyAssistantAnswer(button) {
   const actions = button && button.closest(".assistant-actions");
   const block = actions && actions.__chatBlock;
-  const answer = PiThinkingFilter.visibleMessageText(block && block.answerBlock && block.answerBlock.message);
+  const answer = (block?.answers || []).map((item) => PiThinkingFilter.visibleMessageText(item.message))
+    .filter((text) => text.trim()).join("\n\n");
   if (!answer.trim() || button.disabled) return;
   const text = answer.replace(/^(?:\r?\n)+|(?:\r?\n)+$/g, "");
 
@@ -690,6 +696,15 @@ function handleChatClick(e) {
       });
     return;
   }
+  const outputAction = e.target.closest("[data-output-action]");
+  if (outputAction) {
+    const file = outputAction.closest(".turn-output-row, pi-chat-image")?.querySelector("[data-resolved]");
+    if (file?.dataset.resolved) {
+      runFileContextAction(outputAction.dataset.outputAction, file, file.dataset.resolved)
+        .catch((error) => toast(error.message || "文件操作失败", "error"));
+    }
+    return;
+  }
   const chip = e.target.closest("button.file-chip[data-file-path], a.file-chip[data-file-path]");
   if (chip) {
     e.preventDefault();
@@ -713,12 +728,11 @@ function handleChatClick(e) {
 async function previewFileChip(chip) {
   const raw = chip.getAttribute("data-file-path") || "";
   const resolved = chip.dataset.resolved || "";
-  const lineMatch = raw.match(/(?::|#L)(\d+)(?::\d+)?$/);
   const opened = await FilePreviewDock.open({
     path: resolved || raw,
     cwd: resolved ? "" : state.cwd,
     context: resolved ? "" : chip.__fileContext || "",
-    line: lineMatch ? Number(lineMatch[1]) : null,
+    line: Number(chip.dataset.line) || null,
   });
   if (opened === false) openFileChipExternally(chip);
 }
@@ -741,6 +755,7 @@ function openFileChipExternally(chip) {
           exists: true,
           resolved: res.resolved,
           isDir: !!res.isDir,
+          line: Number(chip.dataset.line) || null,
         };
         filePathCache.set(key, info);
         applyFileRefInfo(chip, info);

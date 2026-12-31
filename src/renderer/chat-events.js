@@ -95,6 +95,8 @@ function handleBackgroundSessionEvent(__sf, eventFile, event) {
     notifyDone();
     NotificationCenter.showApproval({ sessionFile: __sf, sessionTitle: sessionTitleOf(__sf) });
   } else if (event.type === "agent_settled" || event.type === "auto_retry_failed") {
+    const interrupted = !!(event.aborted || event.error || agentErrors.get(eventFile) || event.type === "auto_retry_failed");
+    handleQueueOnSettle(interrupted, __sf);
     notifyDone(); // 完成提示音 + 失焦时闪烁任务栏
     recordTaskDone({ sessionFile: __sf, sessionTitle: sessionTitleOf(__sf), error: agentErrors.get(eventFile) || event.error || event.type === "auto_retry_failed" });
     agentErrors.delete(eventFile);
@@ -151,27 +153,19 @@ function handleRpcExitEvent(event) {
   }
   state.connected = false;
   setConnDot("disconnected");
-  setRequestStatus("error", { runId: null, error: "连接意外中断" });
+  setRequestStatus(wasStreaming ? "error" : "idle", { runId: null, error: wasStreaming ? "连接意外中断" : null });
   setStreaming(false);
   setRunPhase(null);
   finalizeRunStats({ error: true }); // 进程死了，本轮定格为出错
   if (wasStreaming && typeof announceChatStatus === "function") {
     announceChatStatus("连接意外中断，已保留当前内容");
   }
-  if (jumpPending) {
-    // 进程死在插队中断途中 → 消息放回队列，不丢
-    queueState().items.unshift(jumpPending);
-    jumpPending = null;
-    renderQueueChips();
-  }
   const code = event.code != null ? `code ${event.code}` : event.signal || "unknown";
   if (SMOKE) console.log(`[smoke] rpc exit event ${code}`);
   // 主动改配置引起的重启（*‑changed）不是意外退出，不要用红色错误吓人。
   const planned = typeof event.signal === "string" && event.signal.endsWith("-changed");
   toast(planned ? "智能体连接已按新配置重启，正在重连…" : `连接意外中断（${code}），正在自动重连…`, planned ? "info" : "error", 8000);
-  setTimeout(() => {
-    if (!state.connected && state.cwd) connectTo(state.cwd);
-  }, 1500);
+  scheduleSessionReconnect(event.unsaved);
 }
 
 function handleAgentEndEvent(eventFile, event) {
@@ -610,8 +604,8 @@ function handleCompactionEndEvent(event) {
     });
   } else if (event.aborted) {
     appendBlock({ kind: "notice", text: "上下文压缩已取消", level: "warn" });
-  } else if (event.errorMessage) {
-    appendBlock({ kind: "notice", text: `上下文压缩失败：${event.errorMessage}`, level: "error" });
+  } else if (event.errorMessage || event.error) {
+    appendBlock({ kind: "notice", text: `上下文压缩失败：${event.errorMessage || errorText(event.error)}`, level: "error" });
   }
   refreshStats();
 }
@@ -749,12 +743,16 @@ function handleEvent(raw) {
 
   // 插话簿记先于后台过滤：后台会话的插话同样要出列或退回队列
   noteSteerEvent(eventFile, event);
+  // 识图请求由 requestId 归属，切到其他会话后也必须完成回调。
+  if (event.type === "__vision_stream__") return handleVisionStreamEvent(event);
 
   // 后台会话事件：不干扰当前视图；项目正在切换时 activeFile 为空，
   // 旧频道的迟到事件也必须走后台路径，不能写进新项目的空白页。
   if (__sf && __sf !== state.activeFile) {
-    if (event.type === "message_start" && event.message?.role === "user" && state.pendingVisionBlocks?.length) {
-      const pending = matchOptimisticUserBlock(messageText(event.message).trim(), __clientMessageId, state.pendingVisionBlocks, __sf);
+    if (event.type === "message_start" && event.message?.role === "user") {
+      const text = messageText(event.message).trim();
+      const pending = matchOptimisticUserBlock(text, __clientMessageId, state.pendingVisionBlocks || [], __sf)
+        || matchOptimisticUserBlock(text, __clientMessageId, state.pendingUserBlocks || [], __sf);
       if (pending) pending.status = "completed";
     }
     handleBackgroundSessionEvent(__sf, eventFile, event);
@@ -790,7 +788,6 @@ function handleEvent(raw) {
     case "__openai_device_code__":
       toast("登录需要设备代码 " + (event.userCode || "未知") + "，已打开验证页面", "info", 120000);
       return;
-    case "__vision_stream__": handleVisionStreamEvent(event); return;
     case "__pool_status__": applyRunningSessions(event.running || []); return;
     case "__rpc_exit__": handleRpcExitEvent(event); return;
     case "agent_start":

@@ -273,7 +273,7 @@ body.sshw-resizing, body.sshw-resizing * { cursor: col-resize !important; user-s
 .sshw-term-instance { position: absolute; inset: 6px 4px 4px 10px; }
 .sshw-term-instance[hidden] { display: none; }
 .sshw-term-instance .xterm { height: 100%; }
-.sshw-term-instance .xterm-viewport { background: transparent !important; overflow-y: hidden; }
+.sshw-term-instance .xterm-viewport { background: transparent !important; overflow-y: hidden !important; }
 
 /* ---------- AI 助手 ---------- */
 

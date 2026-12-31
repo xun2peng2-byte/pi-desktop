@@ -179,7 +179,7 @@ function newAssistantBlock(message, streaming) {
 
 const COMMAND_TERMINAL_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2"/></svg>';
 const TOOL_DISCLOSURE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>';
-const TURN_FILES_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg>';
+const TURN_FILES_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="3.5"/><path d="M9 9h6m-3-3v6m-3 4h6"/></svg>';
 const TURN_GIT_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2"/></svg>';
 const TURN_ROLLBACK_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3 2.5 6.5 6 10"/><path d="M3 6.5h6a4 4 0 0 1 0 8H7"/></svg>';
 
@@ -465,6 +465,12 @@ async function rollbackTurnFiles(block) {
     toast("当前会话仍在运行，请结束后再回退文件", "warning");
     return;
   }
+  const confirmed = await confirmDialog({
+    title: "撤销本轮文件改动？",
+    message: "将按本轮检查点恢复工作区文件，保留对话记录。若相关文件之后有改动，将停止恢复。",
+    okText: "撤销改动", cancelText: "取消",
+  });
+  if (!confirmed || state.isStreaming || state.activeFile !== block.rollbackSelector.sessionFile) return;
   block.rollbackPending = true;
   renderTurnFiles(block.el, block);
   try {
@@ -491,6 +497,8 @@ function renderTurnFiles(el, block) {
   const hasStats = files.some((file) => file.statsKnown !== false);
   const rows = visibleFiles.map((file, index) => {
     const status = TURN_FILE_STATUS[file.status] || TURN_FILE_STATUS.modified;
+    const path = file.path.replace(/\\/g, "/");
+    const split = path.lastIndexOf("/") + 1;
     const move = file.fromPath
       ? `<span class="turn-file-from" data-tip="${escapeHtml(file.fromPath)}">${escapeHtml(file.fromPath)} →</span>`
       : "";
@@ -503,10 +511,10 @@ function renderTurnFiles(el, block) {
     return `<li class="turn-file${expanded ? " expanded" : ""}">` +
       '<div class="turn-file-row">' +
       `<button type="button" class="turn-file-header" data-turn-file-index="${index}" aria-expanded="${expanded ? "true" : "false"}" data-tip="${expanded ? "收起" : "展开"}${escapeHtml(file.path)} 的更改详情">` +
-      `<span class="turn-file-status ${escapeHtml(file.status || "modified")}" data-tip="${status.label}">${status.glyph}</span>` +
-      `<span class="turn-file-path">${move}<code data-tip="${escapeHtml(file.path)}">${escapeHtml(file.path)}</code></span>` +
+      (status === TURN_FILE_STATUS.modified ? "" : `<span class="turn-file-status ${escapeHtml(file.status)}" data-tip="${status.label}">${status.glyph}</span>`) +
+      `<span class="turn-file-path">${move}<span class="turn-file-dir">${escapeHtml(path.slice(0, split))}</span>` +
+      `<span class="turn-file-name">${escapeHtml(path.slice(split))}</span></span>` +
       statsHtml +
-      `<span class="turn-file-chevron" aria-hidden="true">${TOOL_DISCLOSURE_ICON}</span>` +
       '</button>' +
       (file.status !== "deleted" && window.FilePreviewDock
         ? `<button type="button" class="turn-file-preview" data-fp-open="${escapeHtml(file.path)}" data-fp-cwd="${escapeHtml(file.cwd || block.cwd || state.cwd || "")}" data-fp-source ` +
@@ -524,36 +532,35 @@ function renderTurnFiles(el, block) {
       `<span class="turn-files-toggle-chevron" aria-hidden="true">${TOOL_DISCLOSURE_ICON}</span>` +
       '</button>'
     : "";
-  const rollbackLabel = block.rolledBack ? "已回退" : block.rollbackPending ? "回退中…" : "预览与回退";
-  const reviewAction = files.length ? '<button type="button" class="btn turn-files-review" data-turn-review aria-controls="session-inspector">审阅本轮</button>' : "";
+  const rollbackLabel = block.rolledBack ? "已撤销" : block.rollbackPending ? "撤销中…" : "撤销";
+  const reviewAction = files.length ? '<button type="button" class="btn turn-files-review" data-turn-review aria-controls="session-inspector">查看变更</button>' : "";
   const rollbackAction = block.rollbackSelector
     ? `<button type="button" class="turn-files-git turn-files-rollback${block.rolledBack ? " rolled-back" : ""}" data-turn-rollback ` +
-      `${block.rollbackPending || block.rolledBack ? "disabled " : ""}data-tip="${rollbackLabel}" aria-label="${rollbackLabel}">` +
-      `${TURN_ROLLBACK_ICON}<span>${rollbackLabel}</span></button>`
+      `${block.rollbackPending || block.rolledBack ? "disabled " : ""}data-tip="${rollbackLabel}本轮文件改动" aria-label="${rollbackLabel}本轮文件改动">` +
+      `<span>${rollbackLabel}</span>${TURN_ROLLBACK_ICON}</button>`
     : "";
   const gitActions = gitProjects.map((cwd) => {
       const name = projectName(cwd);
       const title = `在 Git 中审阅 ${name}`;
       return `<button type="button" class="turn-files-git" data-turn-git-cwd="${escapeHtml(cwd)}" data-tip="${escapeHtml(title)}" aria-label="${escapeHtml(title)}">` +
-        `${TURN_GIT_ICON}<span>${escapeHtml(title)}</span></button>`;
+        `${TURN_GIT_ICON}${gitProjects.length > 1 ? `<span>${escapeHtml(name)}</span>` : ""}</button>`;
     }).join("");
   const fileActions = reviewAction || rollbackAction || gitActions
-    ? `<div class="turn-files-git-actions" role="group" aria-label="文件操作">${reviewAction}${gitActions}${rollbackAction}</div>`
+    ? `<div class="turn-files-git-actions" role="group" aria-label="文件操作">${gitActions}${rollbackAction}${reviewAction}</div>`
     : "";
   el.innerHTML =
     '<div class="turn-files-heading">' +
     `<span class="turn-files-icon">${TURN_FILES_ICON}</span>` +
-    '<span class="turn-files-title">文件变更</span>' +
-    `<span class="turn-files-count">${files.length ? `${files.length} 个文件` : "未修改文件"}</span>` +
+    '<div class="turn-files-summary">' +
+    `<span class="turn-files-title">${files.length ? `已编辑 ${files.length} 个文件` : "未修改文件"}</span>` +
     (files.length && hasStats
       ? '<span class="turn-files-stats" aria-label="总行数变更">' +
         `<span class="add">+${totals.add}</span><span class="del">-${totals.del}</span>` +
         '</span>'
       : "") +
-    '</div>' +
+    '</div>' + fileActions + '</div>' +
     (rows ? `<ul class="turn-files-list">${rows}</ul>` : "") +
-    listToggle +
-    fileActions;
+    listToggle;
   if (!el.dataset.bound) {
     el.dataset.bound = "1";
     el.addEventListener("click", (event) => {
@@ -576,6 +583,7 @@ function renderTurnFiles(el, block) {
         preserveChatScroll(el, () => {
           block.showAllFiles = block.showAllFiles !== true;
           renderTurnFiles(el, block);
+          el.querySelector(".turn-files-toggle")?.focus({ preventScroll: true });
         });
         return;
       }
@@ -612,7 +620,10 @@ function renderTurnFiles(el, block) {
  */
 function finalAnswerAssistantBlocks(turnBlocks) {
   const lastTool = turnBlocks.findLastIndex((block) => block.kind === "tool" || block.kind === "activity");
-  return turnBlocks.slice(lastTool + 1).filter((block) => block.kind === "assistant");
+  const tail = turnBlocks.slice(lastTool + 1).filter((block) => block.kind === "assistant");
+  // Codex 明确区分进度和最终回答。没有阶段标记的模型保留原有连续正文。
+  const final = tail.filter((block) => block.message?.phase === "final_answer");
+  return final.length ? final : tail;
 }
 
 /** exit_plan_mode 的工具块不进活动批次，单独作为方案卡片显示。 */
@@ -702,10 +713,16 @@ function decorateCompletedTurnBlocks(blocks, userBlock, { historical = false, is
 
   const inlineIds = new Set(turnBlocks.filter((block) => block.kind === "interactive").map((block) => block.info?.id).filter(Boolean));
   const artifacts = collectTurnArtifacts(turnBlocks).filter((info) => !inlineIds.has(info.id));
-  const artifactsBlock = artifacts.length ? { id: nextBlockId(), kind: "turnArtifacts", artifacts } : null;
+  const files = PiTurnSummary.collectChangedFiles(turnBlocks, state.cwd);
+  const localLinks = (block) => Markdown.localLinks(PiThinkingFilter.visibleMessageText(block.message));
+  const outputs = PiTurnSummary.collectTurnOutputs({
+    blocks: turnBlocks, files, cwd: state.cwd,
+    progress: processItems.filter((item) => item.kind === "assistant").flatMap(localLinks),
+    delivered: [...answers.flatMap(localLinks).map((link) => link.path), ...(finalBlock.generatedImages || [])],
+  });
+  const artifactsBlock = artifacts.length || outputs.length ? { id: nextBlockId(), kind: "turnArtifacts", artifacts, outputs } : null;
   if (artifactsBlock) blocks.splice(blocks.indexOf(finalBlock) + 1, 0, artifactsBlock);
 
-  const files = PiTurnSummary.collectChangedFiles(turnBlocks);
   const filesBlock = files.length
     ? {
         id: nextBlockId(),
@@ -723,7 +740,7 @@ function decorateCompletedTurnBlocks(blocks, userBlock, { historical = false, is
     : null;
   if (filesBlock) blocks.splice(blocks.indexOf(artifactsBlock || finalBlock) + 1, 0, filesBlock);
   const actionsBlock = hasProse
-    ? { id: nextBlockId(), kind: "turnActions", answerBlock: finalBlock, statsBlock }
+    ? { id: nextBlockId(), kind: "turnActions", answers, statsBlock }
     : null;
   if (actionsBlock && statsBlock) {
     statsBlock.foldedIntoActions = true;
@@ -1302,6 +1319,26 @@ function renderTurnArtifacts(el, block) {
       el.insertAdjacentHTML("beforeend", artifactCardHtml(info, "done"));
     }
   }
+  if (!block.outputs?.length) return;
+  const details = document.createElement("details");
+  details.className = "turn-outputs";
+  details.innerHTML = `<summary>${TOOL_DISCLOSURE_ICON}<span>中间产物 · ${block.outputs.length}</span>` +
+    `<span class="turn-output-hint">${escapeHtml(block.outputs.map((item) => item.label).join("、"))}</span></summary>`;
+  details.addEventListener("toggle", () => {
+    block.outputsOpen = details.open;
+    if (!details.open) return;
+    if (!details.querySelector(".turn-output-row")) {
+      for (const { path, label } of block.outputs) {
+        details.insertAdjacentHTML("beforeend", '<div class="turn-output-row md">' +
+          Markdown.fileReference(path, label) +
+          '<button type="button" data-output-action="reveal" data-tip="在文件夹中显示">打开位置</button>' +
+          '<button type="button" data-output-action="attach" data-tip="引用到下一条消息">引用</button></div>');
+      }
+    }
+    processFileChips(details, { recheck: true });
+  });
+  details.open = !!block.outputsOpen;
+  el.appendChild(details);
 }
 
 function isPiWorkerCardTool(name) {

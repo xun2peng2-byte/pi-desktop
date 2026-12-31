@@ -513,7 +513,14 @@ Shortcuts.register({
 });
 
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") closeTopModalOnEscape(e);
+  if (e.key !== "Escape" || e.defaultPrevented || isImeKey(e)) return;
+  closeTopModalOnEscape(e);
+  if (e.defaultPrevented || e.repeat || Shortcuts.dialogOpen() || !(state.isStreaming || state.request?.status === "sending")) return;
+  if (e.target !== els.input && !els.input.contains(e.target) &&
+      e.target.closest?.("input, textarea, select, [contenteditable=true], .xterm, .cm-editor, [role=menu], [role=dialog]")) return;
+  if (!els.chat.getClientRects().length || Shortcuts.inTerminalWorkspace(e)) return;
+  e.preventDefault();
+  abortCurrentRun();
 });
 
 // ---------------------------------------------------------------------------
@@ -554,6 +561,12 @@ function applyFileRefInfo(ref, info) {
     const chip = replaceFileRefElement(ref, "button");
     unresolvedFileRefs.delete(chip);
     chip.dataset.resolved = info.resolved || "";
+    if (info.line) chip.dataset.line = String(info.line);
+    const label = chip.querySelector(".file-chip-name");
+    const raw = chip.dataset.filePath;
+    if (label && label.textContent === raw && !chip.closest("pre") && /^(?:[a-z]:[\\/]|\/|file:\/\/)/i.test(raw)) {
+      label.textContent = baseName(info.resolved) + (info.line ? `:${info.line}` : "");
+    }
     chip.classList.toggle("file-chip--dir", !!info.isDir);
     const icon = chip.querySelector("svg");
     if (icon && info.isDir) {
@@ -561,13 +574,16 @@ function applyFileRefInfo(ref, info) {
     } else if (icon && /\.(?:png|jpe?g|webp|gif|avif|bmp|ico|svg)$/i.test(info.resolved)) {
       icon.innerHTML = '<rect x="1.6" y="1.6" width="12.8" height="12.8" rx="2.6"/><circle cx="10.6" cy="5.4" r="1.3"/><path d="m2 10.2 2.6-2.6a1.5 1.5 0 0 1 2.1 0l6.2 6.2"/>';
     }
-    PiTooltip.setText(chip, (info.resolved || chip.getAttribute("data-file-path")) +
-      (info.isDir ? "\n点击打开，右键查看更多操作" : "\n点击在侧栏预览，Ctrl+点击用默认应用打开，右键查看更多操作"));
+    const location = info.line ? (raw.match(/(?:#L\d+(?:-L\d+)?|:\d+(?::\d+)?)$/i)?.[0] || `:${info.line}`) : "";
+    PiTooltip.setText(chip, (info.resolved || raw) + location);
+    chip.setAttribute("aria-description", info.isDir ? "点击打开，右键查看更多操作" :
+      PiPlatform.shortcutText("点击在侧栏预览，Ctrl+点击用默认应用打开，右键可引用到下一条消息"));
     chip.setAttribute("aria-label", `打开${info.isDir ? "文件夹" : "文件"}：${chip.textContent || info.resolved || ""}`);
     return chip;
   }
   const candidate = replaceFileRefElement(ref, "code");
   candidate.removeAttribute("title");
+  PiTooltip.setText(candidate, (candidate.dataset.filePath || "") + (info.ambiguous ? "\n路径对应多个文件" : "\n未找到文件"));
   delete candidate.dataset.resolved;
   unresolvedFileRefs.set(candidate, true);
   return candidate;
@@ -589,7 +605,7 @@ function resolveFileRefs(refs, { recheck = false, sourceText } = {}) {
     ref.__fileContextKey = contextKey;
     const key = fileRefCacheKey(cwd, raw, contextKey);
     const hit = filePathCache.get(key);
-    if (hit && (hit.exists || (!recheck && Date.now() - hit.t < FILE_MISS_TTL))) {
+    if (hit && !recheck && (hit.exists || Date.now() - hit.t < FILE_MISS_TTL)) {
       applyFileRefInfo(ref, hit);
       return;
     }
@@ -612,6 +628,8 @@ function resolveFileRefs(refs, { recheck = false, sourceText } = {}) {
           exists: !!result.exists,
           resolved: result.resolved,
           isDir: !!result.isDir,
+          line: result.line,
+          ambiguous: result.ambiguous,
         };
         filePathCache.set(key, info);
         if (ref.isConnected) applyFileRefInfo(ref, info);

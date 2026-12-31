@@ -583,6 +583,10 @@ const COMPLETION_REVIEW_ICON =
 /** 只给聊天正文加操作按钮，导出、编辑器和文件预览不受影响。 */
 function decorateMarkdown(el, streaming) {
   if (!streaming) {
+    el.querySelectorAll("a[href][title]").forEach((link) => {
+      PiTooltip.setText(link, link.href);
+      link.removeAttribute("title");
+    });
     window.VisualAnswers?.enhance(el);
     el.querySelectorAll("pre.code-block:not(.code-block-file) .code-actions").forEach((actions) => {
       if (actions.querySelector("[data-wrap-code]")) return;
@@ -907,10 +911,13 @@ function renderAssistantBody(bodyEl, block) {
     }
   }
 
-  // 底部来源条：只要有已登记来源且包含可见文字就渲染，绝不因来源等待而扣住正文。
+  // 正文已经直接链接的网页不再重复列到来源条中。保持原始列表的编号和引用弹层。
   if (effectiveSources.length && fileContext.trim() && window.PiChatSources) {
-    if (block.renderedSourcesSig !== sourceSig) {
-      const bar = PiChatSources.buildSourcesBar(effectiveSources, showAnswerSource);
+    const barSig = sourceSig + (block.streaming ? ":stream" : ":done");
+    if (block.renderedSourcesSig !== barSig) {
+      const linked = new Set(block.streaming ? [] : [...bodyEl.querySelectorAll(".md a[href]")].map((a) => a.href));
+      const bar = PiChatSources.buildSourcesBar(effectiveSources, (source) =>
+        showAnswerSource(source) && !(source.kind === "web" && linked.has(source.url)));
       block.sourcesEl.replaceChildren();
       if (bar) {
         block.sourcesEl.appendChild(bar);
@@ -918,7 +925,7 @@ function renderAssistantBody(bodyEl, block) {
       } else {
         block.sourcesEl.style.display = "none";
       }
-      block.renderedSourcesSig = sourceSig;
+      block.renderedSourcesSig = barSig;
     }
   } else if (block.renderedSourcesSig) {
     block.sourcesEl.replaceChildren();

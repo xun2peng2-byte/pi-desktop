@@ -47,8 +47,10 @@ function asTool(item) {
     case "fileChange": {
       const changes = item.changes || [];
       const patch = changes.map(row => "*** " + ({ add: "Add", delete: "Delete" }[row.kind?.type] || "Update")
-        + " File: " + row.path + "\n" + row.diff).join("\n");
-      return { name: "apply_patch", args: { patch: "*** Begin Patch\n" + patch + "\n*** End Patch" },
+        + " File: " + row.path + "\n" + (row.kind?.movePath ? "*** Move to: " + row.kind.movePath + "\n" : "")
+        + (row.diff || "")).join("\n");
+      const args = { patch: "*** Begin Patch\n" + patch + "\n*** End Patch" };
+      return { name: "apply_patch", args,
         output: changes.map(row => row.path).join("\n"), failed: ["failed", "declined"].includes(item.status) };
     }
     case "webSearch":
@@ -170,6 +172,10 @@ class CodexTurn {
       this.finishAssistant("toolUse");
     }
     if (done) {
+      // 开始事件可能还没有补丁。变更卡片和历史回放都优先使用完成时的最终差异。
+      if (item.type === "fileChange" && item.changes?.length && tool.args.patch !== this.tools.get(id).args.patch) {
+        tool.details = { patch: tool.args.patch };
+      }
       this.tools.delete(id);
       if (this.toolReviews.has(id)) tool.details = { ...tool.details, review: this.toolReviews.get(id) };
       this.toolReviews.delete(id);

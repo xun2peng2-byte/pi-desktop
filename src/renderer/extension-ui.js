@@ -22,7 +22,7 @@ function parseContextBreakdown(text) {
   }
 }
 
-function handleExtensionUi(req) {
+function handleExtensionUi(req, { replay = false } = {}) {
   if (req && req.id && (req.id === activeModalId || modalQueue.some((item) => item && item.id === req.id))) return;
   // 计划模式的方案审批：在聊天里的方案卡片上作答，不弹窗
   if (window.PlanMode && PlanMode.showReview(req)) return;
@@ -31,6 +31,10 @@ function handleExtensionUi(req) {
     case "confirm":
     case "input":
     case "editor":
+      if (!replay) {
+        notifyDone();
+        if (!document.hasFocus()) NotificationCenter.showApproval({ sessionFile: state.activeFile, sessionTitle: sessionTitleOf(state.activeFile) });
+      }
       modalQueue.push(req);
       pumpModal();
       break;
@@ -86,7 +90,7 @@ function resolveExtensionUi(id) {
 }
 
 function respondExtUi(id, payload) {
-  api.command({ type: "extension_ui_response", id, ...payload });
+  api.command({ type: "extension_ui_response", id, __sessionFile: state.activeFile, ...payload });
 }
 
 function pumpModal() {
@@ -98,6 +102,7 @@ function pumpModal() {
   m.innerHTML = "";
 
   const close = (payload) => {
+    if (!modalOpen || activeModalId !== (req.id || null)) return;
     activeModalCancel = null;
     activeModalId = null;
     respondExtUi(req.id, payload);
@@ -109,6 +114,11 @@ function pumpModal() {
   activeModalCancel = () => close({ cancelled: true });
 
   const title = document.createElement("h3");
+  title.id = "extension-modal-title";
+  m.setAttribute("role", "dialog");
+  m.setAttribute("aria-modal", "true");
+  m.setAttribute("aria-labelledby", title.id);
+  m.tabIndex = -1;
   title.textContent = req.title || "";
   m.appendChild(title);
 
@@ -160,18 +170,29 @@ function pumpModal() {
     field.addEventListener("keydown", (e) => {
       if (isImeKey(e)) return; // 输入法组合中不触发确定/取消
       if (e.key === "Enter" && req.method === "input") close({ value: field.value });
-      if (e.key === "Escape") close({ cancelled: true });
     });
     m.appendChild(buttons);
-    setTimeout(() => field.focus(), 30);
   }
 
   els.modalOverlay.classList.remove("hidden");
+  // 不让输入中的 Enter 落在「是」或「否」上。
+  (m.querySelector("input, textarea") || m).focus();
 }
 
-els.modalOverlay.addEventListener("click", (e) => {
-  if (e.target === els.modalOverlay) activeModalCancel?.();
-});
+document.addEventListener("keydown", e => {
+  if (!modalOpen || e.defaultPrevented || isImeKey(e) || !els.appModalOverlay.classList.contains("hidden")) return;
+  if (e.key === "Escape") {
+    e.preventDefault();
+    e.stopPropagation();
+    activeModalCancel?.();
+  } else if (e.key === "Tab") {
+    const controls = [...els.modal.querySelectorAll("button:not(:disabled), input, textarea")];
+    const index = controls.indexOf(document.activeElement);
+    e.preventDefault();
+    const next = e.shiftKey ? (index <= 0 ? controls.length - 1 : index - 1) : (index + 1) % controls.length;
+    controls[next]?.focus();
+  }
+}, true);
 
 // Clear renderer-only modal state when a channel exits or its session is
 // reattached. The RPC side owns the pending request and will replay it when

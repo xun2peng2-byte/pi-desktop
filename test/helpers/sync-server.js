@@ -4,10 +4,21 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn, execFileSync } = require("node:child_process");
+const { spawn, spawnSync, execFileSync } = require("node:child_process");
 const { once } = require("node:events");
 const { createInterface } = require("node:readline");
-const PYTHON = process.platform === "win32" ? "python" : "python3";
+function resolvePython() {
+  if (process.env.PYTHON) return process.env.PYTHON;
+  if (process.platform !== "win32") return "python3";
+  // WindowsApps 的 python.exe 可能只是商店入口，优先找真实解释器。
+  const options = { encoding: "utf8", windowsHide: true, timeout: 5000 };
+  const paths = spawnSync("where.exe", ["python.exe"], options).stdout || "";
+  const installed = paths.split(/\r?\n/).find(file => file && !/\\Microsoft\\WindowsApps\\/i.test(file));
+  if (installed) return installed;
+  const uv = spawnSync("uv", ["python", "find", "--offline", "--managed-python"], options);
+  return uv.status === 0 && uv.stdout.trim() ? uv.stdout.trim() : "python";
+}
+const PYTHON = resolvePython();
 const APP = path.resolve(__dirname, "../../deploy/pi-desktop-site/sync-server/app.py");
 const TEST_TIMEOUT_MS = 60_000;
 

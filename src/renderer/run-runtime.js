@@ -289,7 +289,6 @@ function setStatusEntry(key, text) {
 // 队列按会话文件保存，切走再切回仍在；Esc/停止时未送达的插话退回队列并暂停。
 
 let queueSeq = 0;
-let jumpPending = null; // 已点「插队」、等待当前回复中断后立即发送的队列项
 let queueCollapsed = false;
 let queueEditing = null; // { id, draft }：正在行内编辑的排队消息
 
@@ -381,7 +380,12 @@ function queueStateForFile(file) {
 }
 
 function queueState() {
-  return queueStateForFile(state.activeFile);
+  const qs = queueStateForFile(state.activeFile);
+  // 保留最后一次在前台看到的模型能力，后台续发不能借用别的会话的设置。
+  qs.autoThinking = !!(state.autoThinking && state.session?.model?.reasoning);
+  qs.levels = state.thinkingLevels;
+  qs.supportsImages = !Array.isArray(state.session?.model?.input) || state.session.model.input.includes("image");
+  return qs;
 }
 
 // 尚在本地识图的插话也需要能被「停止」取回，但不会收到后端的送达事件。
@@ -394,7 +398,7 @@ function submittedSteerCount(qs) {
 function pruneEmptySendQueues() {
   const activeKey = state.activeFile || "__pending__";
   for (const [key, queue] of state.sendQueues) {
-    if (key !== activeKey && !queue.items.length && !queue.steering.length && !queue.sending && !queue.steeringAll) state.sendQueues.delete(key);
+    if (key !== activeKey && !queue.items.length && !queue.steering.length && !queue.sending && !queue.stopping && !queue.steeringAll) state.sendQueues.delete(key);
   }
 }
 
@@ -432,8 +436,8 @@ function queueItemChip(item, qs) {
   }
   let primary;
   if (steerAvailable()) primary = `<button class="queue-act jump" data-act="steer" data-tip="${state.session?.backend === "antigravity-acp" ? "中断生成后在原会话继续" : "在当前步骤结束后插入这条消息"}">插话</button>`;
-  else if (state.isStreaming) primary = `<button class="queue-act jump" data-act="jump" data-tip="立即终止当前回复并发送此消息">插队</button>`;
-  else if (qs.sending) primary = '<button class="queue-act jump" data-act="jump" disabled data-tip="正在提交上一条消息">等待中</button>';
+  if (state.isStreaming) primary = (primary || "") + `<button class="queue-act jump" data-act="jump" data-tip="立即终止当前回复并发送此消息">插队</button>`;
+  else if (qs.sending || qs.stopping) primary = '<button class="queue-act jump" data-act="jump" disabled>等待中</button>';
   else primary = `<button class="queue-act jump" data-act="jump" data-tip="立即发送">发送</button>`;
   const editable = queueItemEditable(item);
   return `<div class="queue-chip local" data-qid="${item.id}">` +
@@ -505,15 +509,12 @@ function autosizeQueueEditor(editor) {
 /** 思考档位「自动」：按消息复杂度决定。短消息/无代码特征 → off，
  *  中等 → low，长消息或含代码/报错/修复意图 → high。启发式即可，
  *  目标是避免 trivial 提示词上浪费 thinking token（30–300/次）。 */
-function autoThinkingLevel(message) {
-  if (!message) return "off";
-  if (
-    message.length >= 400 ||
-    /(?:error|exception|traceback|failed|fix|refactor|debug|bug|报错|修复|测试|编译)/i.test(message)
-  ) {
-    return "high";
-  }
-  return message.length >= 120 ? "low" : "off";
+function autoThinkingLevel(message = "", levels) {
+  const complex = message.length >= 400 ||
+    /(?:error|exception|traceback|failed|fix|refactor|debug|bug|报错|修复|测试|编译|重构|拆分|排查|调试|设计|实现|优化|架构|迁移|分析|审查|并发)/i.test(message);
+  const order = complex ? ["high", "medium", "xhigh", "low", "minimal"] :
+    message.length >= 120 ? ["medium", "high", "low", "minimal"] : ["low", "minimal", "medium", "high"];
+  return levels?.length ? order.find(level => levels.includes(level)) || levels.find(level => level !== "off") || "off" : order[0];
 }
 
 // --- 流式识图 ----------------------------------------------------------------
@@ -597,7 +598,7 @@ function removePendingUserBlock(block) {
 
 function hasPendingQueue() {
   const qs = queueState();
-  return qs.items.length > 0 && (qs.paused || !state.isStreaming);
+  return qs.items.length > 0 && !qs.paused && !state.isStreaming;
 }
 
 function appendPendingQueue(item) {
@@ -605,31 +606,40 @@ function appendPendingQueue(item) {
   qs.items.push(item);
   renderQueueChips();
   if (typeof ensureSessionAutoPinned === "function") ensureSessionAutoPinned(state.activeFile);
-  if (qs.paused) toast("已加入暂停队列，点击队列中的「发送」继续", "info", 2600);
-  else if (!qs.sending) void maybeDrainQueue();
+  if (!qs.sending) void maybeDrainQueue();
   return true;
 }
 
-async function sendQueueItem(item, { reveal = true } = {}) {
-  const qs = queueState();
+async function sendQueueItem(item, { reveal = true, file = state.activeFile } = {}) {
+  const qs = file === state.activeFile ? queueState() : queueStateForFile(file);
+  if (qs.stopping) await qs.stopping;
+  // 停止时上一个 prompt 的回执可能还在路上。新输入等它退出，不排进暂停的旧队列。
+  if (qs.submission?.cancelled) await qs.submission.done;
   // 识图与首条 prompt 回执可能先于 agent_start 等待很久，按会话串行，
   // 此时继续输入、切换会话均不需要等待前一条 RPC。
   if (qs.sending) {
     qs.items.push(item);
-    renderQueueChips();
+    if (file === state.activeFile) renderQueueChips();
     return true;
   }
   qs.sending = true;
+  const submission = { cancelled: false };
+  qs.submission = submission;
   try {
-    return await dispatchQueueItem(item, reveal);
+    submission.done = dispatchQueueItem(item, reveal, file, qs, submission);
+    return await submission.done;
   } finally {
     qs.sending = false;
-    if (qs.items.length && qs === queueState()) renderQueueChips();
+    qs.submission = null;
+    if (qs.items.length && file === state.activeFile) renderQueueChips();
+    if (qs.drainAfterSend) {
+      qs.drainAfterSend = false;
+      void maybeDrainQueue(file);
+    }
   }
 }
 
-async function dispatchQueueItem(item, reveal) {
-  const sendFile = state.activeFile;
+async function dispatchQueueItem(item, reveal, sendFile, qs, submission) {
   const clientMessageId = item.clientMessageId || (typeof nextClientMessageId === "function" ? nextClientMessageId() : `cm_${Date.now()}_${++queueSeq}`);
   item.clientMessageId = clientMessageId;
   let message = item.message;
@@ -638,11 +648,12 @@ async function dispatchQueueItem(item, reveal) {
   let optimisticUserBlock = null;
   const isSlash = typeof message === "string" && message.trim().startsWith("/");
 
-  if (window.__piChatPerf) window.__piChatPerf.begin(clientMessageId);
+  const foreground = sendFile === state.activeFile;
+  if (foreground && window.__piChatPerf) window.__piChatPerf.begin(clientMessageId);
 
   // 所选模型无识图能力：先把用户消息（含图片）本地渲染出来，识图在后台进行，
   // 完成后把描述拼进消息再发给会话所选模型——像真识图模型一样无感（会话模型不变）
-  const needsVision = images && images.length && !currentModelSupportsImages();
+  const needsVision = images && images.length && !(foreground ? currentModelSupportsImages() : qs.supportsImages);
   if (needsVision) {
     pendingVisionBlock = {
       kind: "user",
@@ -654,14 +665,14 @@ async function dispatchQueueItem(item, reveal) {
       __local: true,
       __file: sendFile, // 切换会话后按此归属恢复本地块
     };
-    appendBlock(pendingVisionBlock, { reveal });
-    if (window.__piChatPerf) window.__piChatPerf.markUiFeedback();
+    if (foreground) appendBlock(pendingVisionBlock, { reveal });
+    if (foreground && window.__piChatPerf) window.__piChatPerf.markUiFeedback();
     state.pendingVisionBlocks = state.pendingVisionBlocks || [];
     state.pendingVisionBlocks.push(pendingVisionBlock);
     const described = await visionDescribeStream(message, images, sendFile, pendingVisionBlock);
     if (!state.pendingVisionBlocks.includes(pendingVisionBlock)) return false;
     // 识图期间切走了会话：消息放回原会话的队列，不把问题发进别的会话；切回后自动续发
-    if (state.activeFile !== sendFile) {
+    if (foreground && state.activeFile !== sendFile) {
       removePendingUserBlock(pendingVisionBlock);
       queueStateForFile(sendFile).items.unshift(item);
       toast("会话已切换，消息仍保留在队列中", "warning", 3000);
@@ -675,7 +686,7 @@ async function dispatchQueueItem(item, reveal) {
     }
     pendingVisionBlock.visionPending = false;
     pendingVisionBlock.rawText = message.trim();
-    rerenderUserBlock(pendingVisionBlock);
+    if (state.activeFile === sendFile) rerenderUserBlock(pendingVisionBlock);
   } else if (!isSlash && sendFile === state.activeFile) {
     // 乐观展示用户消息：发送瞬间即在聊天流中可见，不等待 RPC 回环；后续由 message_start(user) 原位接管不重复。
     const parsed = parseUserMessage(String(message || "").trim());
@@ -705,25 +716,26 @@ async function dispatchQueueItem(item, reveal) {
 
   // 思考档位「自动」：本次请求前按消息复杂度临时决定（auto 是 pi-desktop 本地档位，
   // pi 侧只认具体级别，故发送前把计算出的级别同步过去）。
-  if (state.autoThinking && state.session && state.session.model && state.session.model.reasoning) {
-    await sendMessageCommand({
+  if (qs.autoThinking && !submission.cancelled) {
+    const result = await sendMessageCommand({
       type: "set_thinking_level",
-      level: autoThinkingLevel(message),
+      level: autoThinkingLevel(message, qs.levels),
+      __automatic: true,
       __sessionFile: sendFile,
     });
+    if (!result?.success) toast(result?.error || "自动思考设置失败，将沿用当前档位", "warning");
   }
   const cmd = { type: "prompt", message, __sessionFile: sendFile, __clientMessageId: clientMessageId };
   if (images && images.length) cmd.images = images;
-  const res = await sendMessageCommand(cmd);
+  const res = submission.cancelled ? { success: false, cancelled: true } : await sendMessageCommand(cmd);
   if (!res || res.success === false) {
     if (optimisticUserBlock?.status === "completed" || pendingVisionBlock?.status === "completed") return true;
     removePendingUserBlock(pendingVisionBlock || optimisticUserBlock);
-    if (sendFile === state.activeFile && !state.isStreaming) {
+    if (sendFile === state.activeFile && !state.isStreaming && !res?.cancelled) {
       setRunPhase(null);
       setRequestStatus("error", { error: (res && res.error) || "消息发送失败" });
       if (typeof announceChatStatus === "function") announceChatStatus(`发送失败：${(res && res.error) || "请重试"}`);
     }
-    const qs = queueStateForFile(sendFile);
     qs.items.unshift(item);
     qs.paused = true;
     if (sendFile === state.activeFile) renderQueueChips();
@@ -772,70 +784,59 @@ async function dispatchQueueItem(item, reveal) {
   upsertCurrentSessionEntry((item.rawText || referenceTitle).split("\n")[0].slice(0, 120) || null);
   refreshSessionsDebounced(); // 会话文件落盘后尽快与磁盘扫描对齐（如扩展命令被即时处理），稍候自动续发队列下一条；
   // 正常触发运行时 isStreaming=true，此检查为空操作
-  setTimeout(() => maybeDrainQueue(sendFile), 800);
+  setTimeout(() => { if (sendFile === state.activeFile) void maybeDrainQueue(sendFile); }, 800);
   return true;
 }
 
 /** 空闲且队列未暂停时，发出队首消息 */
 async function maybeDrainQueue(file = state.activeFile) {
-  if (file !== state.activeFile) return;
-  const qs = queueState();
-  if (state.isStreaming || qs.paused || qs.sending || !qs.items.length) return;
+  const active = file === state.activeFile;
+  const qs = active ? queueState() : state.sendQueues.get(file);
+  if (!qs?.items.length || qs.paused || qs.sending || qs.stopping || qs.running ||
+      (active && (state.isStreaming || state.connected === false))) return;
   const item = qs.items.shift();
-  renderQueueChips();
-  await sendQueueItem(item, { reveal: false });
+  if (active) renderQueueChips();
+  await sendQueueItem(item, { reveal: false, file });
 }
 
-/** 一轮结束后的队列调度：插队待发 > 用户主动中断（暂停） > 自动发下一条 */
-async function handleQueueOnSettle(wasAborted, sf) {
-  // 后台会话的结束不触发发送（主进程只把命令路由到前台频道）
-  if (sf && sf !== state.activeFile) return;
-  if (jumpPending) {
-    const item = jumpPending;
-    jumpPending = null;
-    queueState().paused = false;
-    sendQueueItem(item); // 插队：中断后立即发出
-    return;
-  }
-  const qs = queueState();
+function handleQueueOnSettle(interrupted, file) {
+  file = file || state.activeFile;
+  const qs = state.sendQueues.get(file || "__pending__");
+  if (!qs) return;
+  qs.running = false;
   if (!qs.items.length) return;
-  if (wasAborted) {
-    // 用户主动中断（Esc/停止）：队列转为暂停，chip 保留，可手动发送/取回
+  if (interrupted) {
     qs.paused = true;
-    renderQueueChips();
+    if (file === state.activeFile) renderQueueChips();
     return;
   }
-  maybeDrainQueue();
+  // 极短的轮次可能先结束、后收到 prompt 回执。
+  if (qs.sending) qs.drainAfterSend = true;
+  else return maybeDrainQueue(file);
 }
 
-/** 插队：立即终止当前回复并插入发送（空闲时直接发送） */
-function jumpQueuedItem(qid) {
+/** 插队与普通停止共用主进程的 abortSettling。主动停止不会向桌面转发 agent_settled。 */
+async function jumpQueuedItem(qid) {
+  const file = state.activeFile;
   const qs = queueState();
-  if (qs.sending && !state.isStreaming) return;
-  const idx = qs.items.findIndex((x) => x.id === qid);
-  if (idx < 0) return;
-  const [item] = qs.items.splice(idx, 1);
-  // 已有待发的插队项（连点）→ 放回队首，只保留最新的一次插队
-  if (jumpPending) {
-    qs.items.unshift(jumpPending);
-    jumpPending = null;
-  }
-  qs.paused = false;
-  renderQueueChips();
-  if (!state.isStreaming) {
-    sendQueueItem(item);
-    return;
-  }
-  jumpPending = item;
-  abortCurrentRun().then((res) => {
-    // 中断失败（如进程已死）→ 消息放回队列，不丢
-    if (res && res.success === false && jumpPending === item) {
-      jumpPending = null;
-      queueState().items.unshift(item);
-      renderQueueChips();
-      if (!res.cancelled && !res.stale) toast(res.error || "中断失败", "error");
+  if (qs.stopping || (qs.sending && !state.isStreaming)) return;
+  const item = qs.items.find(x => x.id === qid);
+  if (!item) return;
+  if (state.isStreaming) {
+    const result = await abortCurrentRun();
+    if (!result?.success || state.sendQueues.get(file) !== qs) {
+      if (!result?.cancelled && !result?.stale) toast(result?.error || "中断失败，已保留排队消息", "error");
+      return;
     }
-  });
+  }
+  // 等待中仍允许用户取回或删除，不能把已经移走的消息重新发出去。
+  const index = qs.items.indexOf(item);
+  if (index < 0) return;
+  qs.items.splice(index, 1);
+  qs.items.unshift(item);
+  qs.paused = false;
+  if (qs.sending) qs.drainAfterSend = true;
+  else await maybeDrainQueue(file);
 }
 
 /** 取回：从队列移除，文本与附件放回输入区 */
@@ -994,7 +995,21 @@ function restoreSteeringToQueue(file, extraTexts = []) {
  * 2. 登记被停止的 runId，拦截一切迟到事件，防止改写当前回答或串入下一轮；
  * 3. 先 clear_queue 拿回未送达插话，再把定向 abort 传给主进程与底层模型/工具。
  */
-async function abortCurrentRun() {
+function abortCurrentRun() {
+  const file = state.activeFile;
+  const qs = queueState();
+  if (qs.stopping) return qs.stopping;
+  qs.running = false;
+  if (qs.submission) qs.submission.cancelled = true;
+  qs.stopping = stopActiveRun().catch(error => ({ success: false, error: errorText(error) })).finally(() => {
+    qs.stopping = null;
+    if (file === state.activeFile) renderQueueChips();
+  });
+  renderQueueChips();
+  return qs.stopping;
+}
+
+async function stopActiveRun() {
   abortRequested = true; // 主动中断不播放完成提示音
   const file = state.activeFile;
   const abortedRunId = state.request?.runId || null;
@@ -1049,7 +1064,7 @@ async function abortCurrentRun() {
     const steering = Array.isArray(data.steering) ? data.steering : [];
     const extra = steering.slice(submittedSteerCount(qs)).concat(Array.isArray(data.followUp) ? data.followUp : []);
     const restored = restoreSteeringToQueue(file, extra);
-    if (restored) toast(`已停止，${restored} 条未送达的插话已放回队列`, "info", 3200);
+    if (restored && file === state.activeFile) toast(`已停止，${restored} 条未送达的插话已放回队列`, "info", 3200);
   }
   return api.command({ type: "abort", __sessionFile: file, ...(abortedRunId ? { __runId: abortedRunId } : {}) });
 }
@@ -1057,6 +1072,8 @@ async function abortCurrentRun() {
 /** 事件簿记（含后台会话）：插话送达时出列；本轮结束或进程退出时退回未送达的插话。 */
 function noteSteerEvent(file, event) {
   const qs = state.sendQueues && state.sendQueues.get(file || "__pending__");
+  if (qs && event.type === "agent_start") qs.running = true;
+  if (qs && (event.type === "__rpc_exit__" || event.type === "auto_retry_failed")) handleQueueOnSettle(true, file);
   if (!qs || !qs.steering.length) return;
   if (event.type === "message_start" && event.message && event.message.role === "user") {
     const index = qs.steering.findIndex(item => !preparingSteers.has(item));

@@ -478,6 +478,9 @@ function createChannelNavigation(ctx) {
       : active && active.settings
         ? cloneSessionSettings(active.settings)
         : null;
+    if (previousSettings && active?.beforeAutoThinking != null) {
+      previousSettings.thinkingLevel = active.beforeAutoThinking;
+    }
     await preparePreferredKernel?.();
     assertCurrentNavigation(requestSeq, "新建会话请求已过期");
     const preferredBackend = typeof getPreferredBackend === "function" ? getPreferredBackend() : null;

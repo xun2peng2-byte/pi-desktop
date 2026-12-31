@@ -54,11 +54,6 @@ function applyConnectData(data, { retainConversation = false, adoptDraft = false
   state.connected = true;
   state.projectConnecting = false;
   state.sessionPreparing = false;
-  if (jumpPending) {
-    // 切换前有点击「插队」待发的消息 → 放回原会话队列，不丢
-    queueState().items.unshift(jumpPending);
-    jumpPending = null;
-  }
   // 跨项目加载会话（如点击其他项目的置顶会话）→ 跟随会话所属项目
   if (data.cwd && data.cwd !== state.cwd) {
     state.cwd = data.cwd;
@@ -104,6 +99,7 @@ function applyConnectData(data, { retainConversation = false, adoptDraft = false
     setRequestStatus(connectedStreaming ? "streaming" : "idle", { runId: data.runId || null, clientMessageId: null, error: null });
   }
   setStreaming(connectedStreaming);
+  queueState().running = connectedStreaming;
   setRunPhase(connectedStreaming ? "thinking" : null);
   setStatusEntry("compaction", null);
   setStatusEntry("retry", null);
@@ -151,7 +147,7 @@ function applyConnectData(data, { retainConversation = false, adoptDraft = false
   // Restore those requests so a pending write confirmation is not orphaned.
   resetExtensionUi();
   for (const request of Array.isArray(data.pendingUi) ? data.pendingUi : []) {
-    handleExtensionUi(request);
+    handleExtensionUi(request, { replay: true });
   }
 }
 
@@ -166,6 +162,42 @@ function bootError(message) {
 
 let projectConnectSeq = 0;
 let projectConnectPromise = null;
+
+// 原地重挂，不走项目切换的空白首屏。用户开始其他导航后，旧定时器和回执都失效。
+function scheduleSessionReconnect(unsaved = false, delay = 1500) {
+  const { activeFile: file, cwd } = state;
+  const seq = ++projectConnectSeq;
+  const current = () => seq === projectConnectSeq && file === state.activeFile && cwd === state.cwd && !state.connected;
+  state.projectConnecting = true;
+  setConnDot("connecting");
+  projectConnectPromise = new Promise(resolve => setTimeout(resolve, delay)).then(async () => {
+    if (!current()) return false;
+    try {
+      const fresh = !file || unsaved || file.startsWith("ephemeral-");
+      const res = fresh ? await api.newSession(cwd) : await api.switchSession(file);
+      if (!current()) return false;
+      const bundle = fresh ? res?.bundle : res?.data;
+      const target = bundle?.state?.sessionFile;
+      if (!res?.ok || !target || (!fresh && target !== file)) throw new Error(res?.error || "无法恢复原会话");
+      if (fresh && target !== file && state.sendQueues.has(file)) {
+        state.sendQueues.set(target, state.sendQueues.get(file));
+        state.sendQueues.delete(file);
+      }
+      applyConnectData(bundle, { retainConversation: true, adoptDraft: fresh });
+      renderSessionList();
+      refreshPoolStatus();
+      return true;
+    } catch (error) {
+      if (current()) {
+        state.projectConnecting = false;
+        setConnDot("disconnected");
+        showErrorToast("重连失败，已保留对话。点击侧栏原会话可重试。", errorText(error));
+      }
+      return false;
+    }
+  });
+  return projectConnectPromise;
+}
 
 function resetConversationView(activeFile, { retainCapabilities = false, session = null, historyPage = null } = {}) {
   clearTimeout(nameTimer);

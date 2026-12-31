@@ -781,6 +781,7 @@ const MAX_IMAGE_B64 = 10 * 1024 * 1024; // base64 字符数上限（约 7.5MB �
 function loadImageEl(src) {
   return new Promise((resolve, reject) => {
     const img = new Image();
+    if (src.startsWith("pi-preview:")) img.crossOrigin = "anonymous";
     img.onload = () => resolve(img);
     img.onerror = reject;
     img.src = src;
@@ -798,7 +799,7 @@ async function normalizeImage(dataUrl, model = state.session?.model) {
     const height = Number(profile.maxHeight) > 0 ? Number(profile.maxHeight) : MAX_IMAGE_DIM;
     const budget = Number(profile.maxBytes) > 0 ? Math.min(MAX_IMAGE_B64, Number(profile.maxBytes)) : MAX_IMAGE_B64;
     const scale = Math.min(1, width / img.naturalWidth, height / img.naturalHeight);
-    if (scale < 1 || dataUrl.length > budget) {
+    if (dataUrl.startsWith("pi-preview:") || scale < 1 || dataUrl.length > budget) {
       const canvas = document.createElement("canvas");
       canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
       canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
@@ -891,6 +892,29 @@ function appendFilePathAttachment(owner, { path: filePath, name, size, isDir }) 
     typeLabel: kind.label,
     kindCls: kind.cls,
   });
+}
+
+/** 用户点选聊天文件时复用只读预览和已验证路径，不授予文件选择器的通用读取权限。 */
+async function attachReplyFile(path) {
+  const owner = captureComposerOwner();
+  await loadComposerAttachment(owner, async () => {
+    const [file] = await api.resolvePaths([path], "");
+    if (!file?.exists || !file.resolved) throw new Error("文件不存在，可能已被移动或删除");
+    const name = baseName(file.resolved);
+    if (!file.isDir && IMAGE_MIME_BY_EXT[extOf(name)]) {
+      const preview = await api.previewChatImage(file.resolved, "");
+      if (preview?.ok) {
+        try {
+          if (await addImageAttachment(preview.url, name, owner, { fallbackOnError: true })) return;
+        } finally {
+          api.previewRelease(preview.token);
+        }
+      }
+      toast("图片无法直接附加，已改为引用文件路径", "warning");
+    }
+    appendFilePathAttachment(owner, { path: file.resolved, name, isDir: file.isDir });
+  });
+  if (owner === captureComposerOwner()) els.input.focus();
 }
 
 /** 按路径添加附件：光栅图片转 base64（失败或过大自动降级为路径引用），其余文件及文件夹均以路径引用 */
@@ -2394,8 +2418,6 @@ els.input.addEventListener("keydown", (e) => {
     // 空输入框 Ctrl+Enter：把排队消息全部插话发送
     if (complementary && !els.input.value.trim() && !state.pendingAttachments.length && steerAllQueued()) return;
     sendCurrentInput({ complementary });
-  } else if (e.key === "Escape" && (state.isStreaming || state.request?.status === "sending")) {
-    abortCurrentRun();
   }
 });
 

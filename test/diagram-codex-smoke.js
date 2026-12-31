@@ -17,6 +17,7 @@ async function smoke(legacy){
   const store=new ArtifactStore({root:path.join(layout.agentDir,"artifacts")});
   const bridge=new ArtifactBridge({store});
   let count=0;
+  let legacyCall = 4;
   const requests=[];
   const service=http.createServer(async(req,res)=>{
     const chunks=[];
@@ -29,8 +30,13 @@ async function smoke(legacy){
     if(!legacy) {
       for(const name of ["artifact","database","ssh_exec","browser","generate_image","memory"])assert.ok(body.tools.some(t=>t.name===name),name);
     } else if (num===3) {
-      assert.ok(body.tools.some(t=>t.type==="tool_search" && t.description.includes("pi_desktop_session")));
-    } else if (num===4) {
+      // 部分 app-server 直接列出会话工具，另一些版本先通过 tool_search 加载。
+      const direct = body.tools.find(t=>t.type==="namespace" && t.name==="mcp__pi_desktop_session");
+      if (direct) {
+        assert.ok(direct.tools.some(t=>t.name==="artifact"));
+        legacyCall = 3;
+      } else assert.ok(body.tools.some(t=>t.type==="tool_search" && t.description.includes("pi_desktop_session")));
+    } else if (num===4 && legacyCall===4) {
       const group=body.input.find(item=>item.type==="tool_search_output")?.tools?.find(t=>t.name==="mcp__pi_desktop_session");
       assert.ok(group?.tools.some(t=>t.name==="artifact"));
     }
@@ -40,8 +46,8 @@ async function smoke(legacy){
     function send(type,data){res.write(`event: ${type}\ndata: ${JSON.stringify({type,...data})}\n\n`);}
     send("response.created",{response:{id:"res"+num,status:"in_progress",output:[]}});
     const args=JSON.stringify({action:"create",title:"架构图",nodes:[{id:"a",label:"Client"},{id:"b",label:"Gateway"}],edges:[{from:"a",to:"b"}]});
-    const item=legacy && num===3 ? {type:"tool_search_call",id:"tsc_3",call_id:"call_3",execution:"client",arguments:{query:"artifact"},status:"completed"}
-    : legacy && num===4 ? {type:"function_call",id:"fc_4",call_id:"call_4",namespace:"mcp__pi_desktop_session",name:"artifact",
+    const item=legacy && num===3 && legacyCall===4 ? {type:"tool_search_call",id:"tsc_3",call_id:"call_3",execution:"client",arguments:{query:"artifact"},status:"completed"}
+    : legacy && num===legacyCall ? {type:"function_call",id:"fc_"+num,call_id:"call_"+num,namespace:"mcp__pi_desktop_session",name:"artifact",
       arguments:JSON.stringify({action:"create",title:"demo",type:"html",content:"demo"}),status:"completed"}
     : (num===1 || (!legacy && num===3)) && drawing ? {type:"function_call",id:"fc_"+num,call_id:"call_"+num,name:"draw_diagram",arguments:args,status:"completed"}
     : {type:"message",role:"assistant",id:"msg_"+num,status:"completed",content:[{type:"output_text",text:"已生成图解。",annotations:[]}]};

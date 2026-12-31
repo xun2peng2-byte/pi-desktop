@@ -214,6 +214,17 @@ test("remote model changes and drafts never redirect the foreground channel", as
   assert.equal(manager.activeChannel(), null);
 });
 
+test("自动档位只影响当前会话，手动档位仍用于下一会话", async t => {
+  const saved = [];
+  const { manager, root, send } = harness(t, { rememberLastSelectedThinkingLevel: level => saved.push(level) });
+  const { state } = await manager.connectProject(root);
+  await send("set_thinking_level", { level: "high" });
+  await send("set_thinking_level", { level: "low", __automatic: true, __sessionFile: state.sessionFile });
+  assert.deepEqual(saved, ["high"]);
+  assert.equal(manager.activeChannel().client.state.thinkingLevel, "low");
+  assert.equal((await manager.newSession()).bundle.state.thinkingLevel, "high");
+});
+
 test("abort freezes output, while failed and locally handled prompts release reservations", async t => {
   const { manager, root, send, checkpoints, events } = harness(t);
   assert.equal((await send("prompt", { message: "before" })).success, false);

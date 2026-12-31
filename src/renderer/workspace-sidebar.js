@@ -2502,7 +2502,10 @@ async function switchToSession(file, { queued = false } = {}) {
     }
     return queuedSwitchPromise;
   }
-  if (!queued && state.activeFile === file && !state.projectConnecting) return true;
+  if (!queued && state.activeFile === file && !state.projectConnecting) {
+    if (state.connected === false) return scheduleSessionReconnect(false, 0);
+    return true;
+  }
   sessionSwitching = true;
   let resolveSessionSwitch;
   const switchDone = new Promise((resolve) => { resolveSessionSwitch = resolve; });

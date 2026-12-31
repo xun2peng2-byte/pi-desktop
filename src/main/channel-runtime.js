@@ -50,6 +50,7 @@ function stripInternalCommandFields(command) {
     __sessionFile: _sessionFile,
     __clientMessageId: _clientMessageId,
     __runId: _runId,
+    __automatic: _automatic,
     ...wireCommand
   } = command;
   return wireCommand;
@@ -351,6 +352,13 @@ function createChannelRuntime(ctx) {
             smokeLog(`workspace checkpoint start failed: ${errorText(error)}`);
           }
         }
+        // 生成快照期间也可以点停止。还没提交给内核时不会有 agent_settled。
+        if (channel.abortedRunId || channel.dead) {
+          resolveAbortSettling(channel);
+          const error = new Error("发送已取消");
+          error.cancelled = true;
+          throw error;
+        }
         markPromptPending(channel);
         pushPoolStatus();
       }
@@ -397,7 +405,9 @@ function createChannelRuntime(ctx) {
         rememberChannelSettings(channel, { model: applied });
       } else if (response && response.success && wireCommand && wireCommand.type === "set_thinking_level") {
         const level = response.data?.level || wireCommand.level;
-        if (typeof rememberLastSelectedThinkingLevel === "function") {
+        if (meta.automatic) channel.beforeAutoThinking ??= channel.settings?.thinkingLevel || "";
+        else delete channel.beforeAutoThinking;
+        if (!meta.automatic && typeof rememberLastSelectedThinkingLevel === "function") {
           try { rememberLastSelectedThinkingLevel(level); } catch { /* 持久化失败不阻断 */ }
         }
         rememberChannelSettings(channel, { thinkingLevel: level });
@@ -444,7 +454,7 @@ function createChannelRuntime(ctx) {
     const clientMessageId = commandClientMessageId(command);
     const runId = commandRunId(command);
     const wireCommand = stripInternalCommandFields(command);
-    const execute = () => executeChannelCommand(channel, wireCommand, targetFile, { clientMessageId, runId });
+    const execute = () => executeChannelCommand(channel, wireCommand, targetFile, { clientMessageId, runId, automatic: command?.__automatic === true });
     // abort 立即发出，不排队等待慢操作，保证等待工具时也能即时中止。
     if (wireCommand && wireCommand.type === "abort") return execute();
     return channel && (targetFile || SESSION_SETTING_COMMANDS.has(wireCommand && wireCommand.type))

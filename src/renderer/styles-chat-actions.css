@@ -76,19 +76,12 @@
   opacity: 0.65;
 }
 
-/* 本轮耗时 · 成本：平时隐藏，悬停在操作行上才显示 */
+/* 本轮耗时与费用随回答操作行展示。 */
 .assistant-actions-meta {
   margin-left: 6px;
   color: var(--text-faint);
   font: var(--fs-xs) var(--mono);
   font-variant-numeric: tabular-nums;
-  opacity: 0;
-  transition: opacity 0.14s var(--ease);
-}
-.assistant-actions:hover .assistant-actions-meta,
-.assistant-actions:focus-within .assistant-actions-meta { opacity: 1; }
-@media (hover: none) {
-  .assistant-actions-meta { opacity: 1; }
 }
 
 .assistant-actions button.copied {
@@ -114,26 +107,25 @@
 
 .turn-files-toggle {
   display: flex; align-items: center; gap: 6px; width: 100%; min-height: 36px;
-  padding: 7px 11px; border: 0; border-top: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
-  background: transparent; color: var(--text-faint); text-align: left; font: inherit; font-size: var(--fs-sm);
+  padding: 8px 14px; border: 0; border-top: 1px solid var(--border);
+  background: transparent; color: var(--text); text-align: left; font: inherit;
   cursor: pointer; transition: color 0.15s var(--ease), background 0.15s var(--ease), box-shadow 0.15s var(--ease);
 }
 .turn-files-toggle:hover { color: var(--text-dim); background: var(--bg-hover); }
 .turn-files-toggle:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--accent-border); }
 .turn-files-toggle-chevron { display: inline-flex; width: 13px; height: 13px; flex: none; transition: transform 0.18s var(--ease); }
 .turn-files-toggle-chevron svg { display: block; width: 13px; height: 13px; }
-.turn-files-toggle[aria-expanded="false"] .turn-files-toggle-chevron { transform: rotate(90deg); }
-.turn-files-toggle[aria-expanded="true"] .turn-files-toggle-chevron { transform: rotate(-90deg); }
+.turn-files-toggle[aria-expanded="true"] .turn-files-toggle-chevron { transform: rotate(90deg); }
 
 .turn-files-git-actions {
-  display: flex; flex-wrap: wrap; gap: 7px; padding: 9px 11px;
-  border-top: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 5px; margin-left: auto; min-width: 0;
 }
-.btn.turn-files-review { padding: 5px 10px; border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent); font-size: var(--fs-sm); }
+.btn.turn-files-review { padding: 5px 10px; border: 1px solid var(--border-strong); border-radius: 10px; background: transparent; color: var(--text); font-size: var(--fs-md); }
+.btn.turn-files-review:hover { background: var(--bg-hover); }
 .turn-files-git {
   display: inline-flex; align-items: center; gap: 7px; min-width: 0; min-height: 30px;
-  padding: 5px 9px; border: 1px solid var(--border); border-radius: var(--r-xs);
-  background: var(--bg-elevated); color: var(--text-dim); font: inherit; font-size: var(--fs-sm);
+  padding: 5px 6px; border: 1px solid transparent; border-radius: 8px; max-width: 100%;
+  background: transparent; color: var(--text-dim); font: inherit; font-size: var(--fs-md);
   cursor: pointer; transition: color 0.15s var(--ease), background 0.15s var(--ease), border-color 0.15s var(--ease), box-shadow 0.15s var(--ease);
 }
 .turn-files-git:hover { color: var(--text); background: var(--bg-hover); border-color: var(--border-strong); }
@@ -141,6 +133,6 @@
 .turn-files-git:disabled { cursor: default; opacity: 0.65; }
 .turn-files-git svg { width: 15px; height: 15px; flex: none; }
 .turn-files-git span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.turn-files-rollback:not(:disabled) { color: var(--red); }
+.turn-files-rollback:not(:disabled):hover { color: var(--red); }
 .turn-files-rollback.rolled-back { color: var(--green); opacity: 1; }
 }

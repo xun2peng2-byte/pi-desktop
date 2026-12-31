@@ -595,7 +595,9 @@ async function listSessionsForSearch() {
     && searchSessionListCache.root === root
     && Date.now() - searchSessionListCache.at < SEARCH_LIST_CACHE_TTL_MS
   ) {
-    return searchSessionListCache.sessions;
+    // 列表缓存只省去目录遍历。短时间内已有会话可能继续追加，旧 size 会截断正文。
+    const updated = await mapConcurrent(searchSessionListCache.sessions, session => sessionListEntry(session.file));
+    return updated.filter(Boolean).sort((a, b) => b.mtime - a.mtime);
   }
   return listSessions();
 }
