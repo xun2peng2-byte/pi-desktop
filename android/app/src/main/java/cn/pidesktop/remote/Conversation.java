@@ -91,7 +91,7 @@ final class Conversation {
     JSONArray models = new JSONArray(), levels = new JSONArray();
     JSONObject model = new JSONObject(), providers = new JSONObject();
     String cwd, title, backend, effort = "", issue = "", activity = "";
-    boolean running, ready, hasMore;
+    boolean running, ready, hasMore, creating;
     boolean fileUploads, fastMode, planMode, planSupported, composerTools, fullAccess, fullAccessSupported;
     String permission = "";
     JSONArray acpModes = new JSONArray();
@@ -108,7 +108,7 @@ final class Conversation {
         running = summary.optBoolean("running");
     }
 
-    /** A page shown while the desktop is still creating the session. */
+    /** A new page. The desktop creates its session when it is first needed. */
     static Conversation pending(String cwd) {
         return new Conversation(Wire.obj("file", PENDING + java.util.UUID.randomUUID(), "cwd", cwd));
     }

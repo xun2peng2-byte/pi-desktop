@@ -25,7 +25,6 @@ import androidx.activity.ComponentActivity;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
-import androidx.core.graphics.Insets;
 import androidx.core.content.FileProvider;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
@@ -61,10 +60,10 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     private TextView deviceStatus;
     private File capture;
     private HostStore store;
+    private Navigator nav;
     private LinearLayout root;
     private Relay relay;
     private Inbox inbox;
-    private Inbox.Position inboxPosition;
     private Chat chat;
     final RemoteTools tools = new RemoteTools(this);
     final AppUpdates updates = new AppUpdates(this);
@@ -121,25 +120,15 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         super.onCreate(state);
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         store = new HostStore(this);
-        root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        setContentView(root);
-        root.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
-            if (r - l != oldR - oldL) ViewCompat.requestApplyInsets(v);
-        });
-        ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
-            Insets edges = insets.getInsets(WindowInsetsCompat.Type.systemBars()
-                    | WindowInsetsCompat.Type.ime() | WindowInsetsCompat.Type.displayCutout());
-            int gutter = Math.max(0, (view.getWidth() - (ui == null ? 2000 : ui.dp(760))) / 2);
-            view.setPadding(Math.max(edges.left, gutter), edges.top, Math.max(edges.right, gutter), edges.bottom);
-            return insets;
-        });
+        nav = new Navigator(this);
+        root = nav.page;
+        setContentView(nav.layout);
         theme();
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() {
                 if (chat != null && chat.menuBack()) { /* handled */ }
-                else if (chat != null) showInbox();
-                else if (inbox != null && inbox.closeSearch()) { /* handled */ }
+                else if (nav.close()) { /* handled */ }
+                else if (closeSearch()) dismissKeyboard();
                 else moveTaskToBack(true);
             }
         });
@@ -187,7 +176,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
                 return;
             }
         }
-        showInbox();
+        nav.open();
     }
 
     @Override protected void onStop() {
@@ -221,14 +210,13 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
                 chat = new Chat(this, data, drafts.forSession(selected, data.file));
                 replace(chat.layout);
                 chat.render(true);
+                sidebar();
                 refresh();
-            } else if (selected != null) {
-                if (inbox != null) inboxPosition = inbox.position();
-                showInbox();
-            }
-            else welcome();
-        } else if (chat != null) chat.resize(config);
-        ViewCompat.requestApplyInsets(root);
+            } else welcome();
+        } else {
+            nav.arrange(config);
+            if (chat != null) chat.resize(config);
+        }
     }
 
     private void theme() {
@@ -245,7 +233,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     private void replace(View v) {
         dismissKeyboard();
         root.removeAllViews();
-        if (chat == null) updates.addBanner(root);
+        if (chat == null) updates.addBanner(root, 0);
         ui.add(root, v, M, 0, 1);
     }
 
@@ -253,14 +241,25 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         return pickerSession != null || drafts.pending() || chat != null && chat.busy();
     }
 
+    boolean pinnedSidebar() { return nav.pinned(); }
+    void openSidebar() { nav.open(); }
+    boolean closeSearch() { return inbox != null && inbox.closeSearch(); }
+
     private boolean canLeave() {
         if (pickerSession == null && (chat == null || !chat.busy())) return true;
         ui.toast("请先等待操作完成，正在上传的附件可点击取消");
         return false;
     }
 
+    private void sidebar() {
+        inbox = new Inbox(this);
+        nav.sidebar(inbox.layout);
+        inbox.render();
+    }
+
     private void welcome() {
         inbox = null;
+        nav.sidebar(null);
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         LinearLayout page = ui.col();
@@ -415,7 +414,6 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         for (Request request : waiting.values()) main.removeCallbacks(request.timeout());
         waiting.clear();
         pickerSession = null;
-        inboxPosition = null;
         query = "";
         project = "";
         index = null;
@@ -425,7 +423,9 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         connection = "未连接";
         selected = host;
         if (host == null) { welcome(); return; }
-        showInbox();
+        nav.close();
+        sidebar();
+        newChat(host.project);
         connect();
     }
 
@@ -681,6 +681,9 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
                 index = payload.optJSONObject("index");
                 if (inbox != null) inbox.render();
                 if (chat != null) {
+                    if (chat.data.isPending() && !chat.data.creating && !listed(chat.data.cwd)) chat.data.cwd = "";
+                    chat.badge();
+                    if (chat.data.isPending()) { chat.render(false); return; }
                     JSONArray sessions = Conversation.array(index, "sessions");
                     for (int i = 0; i < sessions.length(); i++) {
                         JSONObject v = sessions.optJSONObject(i);
@@ -791,77 +794,103 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         chat = null;
     }
 
-    void showInbox() {
+    /** Starts on an empty page. Nothing is created on the computer yet. */
+    void newChat(String cwd) {
+        if (chat != null && chat.data.isPending() && !chat.data.creating) return;
         if (!canLeave()) return;
+        Conversation data = Conversation.pending(listed(cwd) ? cwd : "");
         leaveChat();
-        inbox = new Inbox(this);
-        replace(inbox.layout);
-        inbox.restore(inboxPosition);
-        // The desktop publishes an updated index after unsubscribe.
-        if (index == null) refresh();
+        // Reuse input left behind on an earlier new page.
+        drafts.resume(selected, data.file);
+        show(data);
     }
 
+    void newChatFromHere() {
+        nav.close();
+        newChat(chat == null ? selected.project : chat.data.cwd);
+        if (chat != null) chat.inputFocus();
+    }
+
+    /** The computer only accepts projects from its own list. Unknown until the index arrives. */
+    private boolean listed(String cwd) { return index == null || projects().contains(cwd); }
+
+    List<String> projects() {
+        JSONArray list = Conversation.array(index, "projects");
+        ArrayList<String> entries = new ArrayList<>();
+        for (int i = 0; i < list.length(); i++) {
+            String path = list.optString(i);
+            if (!path.isEmpty() && !entries.contains(path)) entries.add(path);
+        }
+        return entries;
+    }
+
+    void rememberProject(String cwd) {
+        if (selected.project.equals(cwd)) return;
+        selected.project = cwd;
+        try { store.save(); } catch (Exception e) { android.util.Log.w("PI Remote", "Default project not saved", e); }
+    }
+
+    /** Something outside the open page is waiting for the user. */
+    boolean badge() {
+        if (updates.announced()) return true;
+        JSONArray sessions = Conversation.array(index, "sessions");
+        for (int i = 0; i < sessions.length(); i++) {
+            JSONObject item = sessions.optJSONObject(i);
+            if (item != null && item.optBoolean("attention") && !isOpen(item.optString("file"))) return true;
+        }
+        return false;
+    }
+
+    String openFile() { return chat == null ? "" : chat.data.file; }
+    boolean isOpen(String file) { return openFile().equals(file); }
+
     void open(JSONObject summary) {
+        if (summary != null && isOpen(summary.optString("file"))) { nav.close(); return; }
         if (!canLeave()) return;
         if (summary == null || summary.optString("file").isEmpty()) { ui.toast("未找到会话"); return; }
+        nav.close();
         Conversation data = new Conversation(summary);
         show(data);
         if (relay != null) relay.send(obj("type", "subscribe", "file", data.file));
     }
 
     private void show(Conversation data) {
-        if (inbox != null) inboxPosition = inbox.position();
         leaveChat();
-        inbox = null;
+        if (!data.cwd.isEmpty()) rememberProject(data.cwd);
         chat = new Chat(this, data, drafts.forSession(selected, data.file));
         replace(chat.layout);
         chat.render(true);
+        inbox.render();
     }
 
     boolean current(Chat page) { return chat == page; }
 
-    void chooseProject(boolean create) {
-        if (!canLeave()) return;
-        if (create && (!link.usable() || creating)) { ui.toast(creating ? "正在新建会话" : "尚未连接电脑"); return; }
-        Ui.Sheet sheet = ui.new Sheet(create ? "在哪个项目中开始？" : "筛选项目");
-        JSONArray projects = Conversation.array(index, "projects");
-        ArrayList<String> entries = new ArrayList<>();
-        for (int i = 0; i < projects.length(); i++) {
-            String s = projects.optString(i);
-            if (!s.isEmpty() && !entries.contains(s)) entries.add(s);
-        }
-        if (!create || entries.isEmpty()) entries.add(0, "");
+    void filterProject() {
+        Ui.Sheet sheet = ui.new Sheet("筛选项目");
+        List<String> entries = projects();
+        entries.add(0, "");
         for (String path : entries) {
-            String name = path.isEmpty() ? (create ? "电脑当前项目" : "全部项目") : basename(path) + "\n" + path;
-            sheet.item(name, path.equals(project), () -> {
-                if (create) {
-                    if (creating || !canLeave()) return;
-                    Conversation data = Conversation.pending(path);
-                    leaveChat();
-                    // Reuse input left behind on a page whose creation failed.
-                    drafts.resume(selected, data.file);
-                    show(data);
-                    createSession(data);
-                }
-                else { project = path; if (inbox != null) inbox.render(); }
+            sheet.item(path.isEmpty() ? "全部项目" : basename(path) + "\n" + path, path.equals(project), () -> {
+                project = path;
+                inbox.render();
             });
         }
         sheet.show();
     }
 
-    void createSession(Conversation data) {
-        if (creating) return;
-        creating = true;
+    boolean createSession(Conversation data) {
+        if (creating) { ui.toast("正在新建另一个会话，请稍候"); return false; }
+        creating = data.creating = true;
         data.issue = "";
-        if (showing(data)) chat.render(false);
         command("", obj("type", "new_session", "cwd", data.cwd), result -> {
-            creating = false;
+            creating = data.creating = false;
             JSONObject summary = result == null ? null : result.optJSONObject("data");
             if (summary == null || summary.optString("file").isEmpty()) {
-                data.issue = "新建未完成，轻触重试\n如果会话列表中已出现新会话，请直接打开";
-                if (showing(data)) chat.render(false);
+                data.issue = "新建未完成，请重试\n如果侧栏中已出现新会话，请直接打开";
+                if (showing(data)) chat.startFailed();
             } else sessionCreated(data, summary);
         });
+        return true;
     }
 
     private boolean showing(Conversation data) { return chat != null && chat.data == data; }

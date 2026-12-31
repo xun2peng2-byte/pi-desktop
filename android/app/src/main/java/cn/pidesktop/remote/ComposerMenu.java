@@ -16,6 +16,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 import static cn.pidesktop.remote.Ui.M;
@@ -26,7 +27,7 @@ import static cn.pidesktop.remote.Ui.W;
  * any text being composed stay as they are. Plugins and skills load on their own page.
  */
 final class ComposerMenu {
-    enum Kind { ADD, PERMISSION, MODEL, EFFORT }
+    enum Kind { ADD, TOOLS, PROJECT, PERMISSION, MODEL, EFFORT }
     private static final int WIDTH = 232, WIDE = 272, MAX_HEIGHT = 300, MIN_HEIGHT = 108, REOPEN_GUARD_MS = 300;
     /** From Android 16 on, back arrives as a callback. Older versions send it as a key. */
     static final boolean BACK_CALLBACK = Build.VERSION.SDK_INT >= 36;
@@ -78,7 +79,7 @@ final class ComposerMenu {
         int[] xy = new int[2];
         anchor.getLocationOnScreen(xy);
         int gap = ui.dp(8);
-        int width = Math.min(ui.dp(kind == Kind.PERMISSION || kind == Kind.MODEL ? WIDE : WIDTH), frame.width() - 2 * gap);
+        int width = Math.min(ui.dp(kind == Kind.PERMISSION || kind == Kind.MODEL || kind == Kind.PROJECT ? WIDE : WIDTH), frame.width() - 2 * gap);
         // In landscape the menu may cover the composer, but it never closes the keyboard.
         int available = Math.max(ui.dp(MIN_HEIGHT), Math.min(ui.dp(MAX_HEIGHT), xy[1] - frame.top - 2 * gap));
         scroll.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
@@ -114,7 +115,7 @@ final class ComposerMenu {
     private void item(String icon, String name, boolean active, boolean enabled, Runnable tap) {
         row(icon, name, active, enabled, () -> {
             close();
-            if (a.current(chat) && chat.available()) tap.run();
+            if (a.current(chat) && (chat.available() || chat.unstarted())) tap.run();
             else ui.toast("会话状态已变化，请稍后重试");
         });
     }
@@ -125,6 +126,8 @@ final class ComposerMenu {
             case PERMISSION -> permissions();
             case MODEL -> models();
             case EFFORT -> levels();
+            case TOOLS -> tools();
+            case PROJECT -> projects();
             default -> home();
         }
         // With gesture back, the keyboard would otherwise take the event before the menu.
@@ -279,19 +282,33 @@ final class ComposerMenu {
     private void home() {
         page(null);
         Conversation data = chat.data;
-        boolean idle = chat.available();
+        // Photos can be prepared before the session exists. The rest creates it first.
+        boolean fresh = chat.unstarted(), idle = fresh || chat.available();
         boolean full = chat.draftState.attachments.size() >= Attachment.MAX_COUNT;
-        String reason = !a.usable() || !data.ready ? "请等待电脑连接并同步会话" :
+        String reason = fresh ? full ? "附件已满 " + Attachment.MAX_COUNT + " 个" : "" : !a.usable() || !data.ready ? "请等待电脑连接并同步会话" :
                 !data.approvals.isEmpty() ? "请先处理审批请求" : !idle ? "请等待本轮操作完成" :
                         full ? "附件已满 " + Attachment.MAX_COUNT + " 个" :
                                 !data.fileUploads || !data.planSupported || !data.composerTools ? "部分功能需更新电脑端" : "";
         if (!reason.isEmpty()) hint(reason);
         item("camera", "拍照", false, idle && !full, () -> a.pickAttachments("camera"));
         item("photo", "照片", false, idle && !full, () -> a.pickAttachments("photos"));
-        item("document", "文件", false, idle && !full && data.fileUploads, () -> a.pickAttachments("files"));
-        item("plan", "计划模式", data.planMode, idle && data.planSupported, chat::togglePlan);
-        LinearLayout more = row("plugin", "插件与技能", false, idle && data.composerTools, this::tools);
+        item("document", "文件", false, idle && !full && (fresh || data.fileUploads), () -> a.pickAttachments("files"));
+        item("plan", "计划模式", data.planMode, fresh ? a.usable() : idle && data.planSupported, () -> chat.whenReady(chat::togglePlan));
+        LinearLayout more = row("plugin", "插件与技能", false, fresh ? a.usable() : idle && data.composerTools,
+                fresh ? () -> finish(() -> chat.whenReady(() -> chat.toggleMenu(Kind.TOOLS))) : this::tools);
         ui.add(more, ui.icon("right", ui.muted, 16), 20, 24);
+        position();
+    }
+
+    private void projects() {
+        page(null);
+        List<String> entries = a.projects();
+        entries.add(0, "");
+        for (String path : entries) {
+            boolean active = path.equals(chat.data.cwd);
+            choice(path.isEmpty() ? "电脑当前项目" : MainActivity.basename(path), path, active, active ? ui.accent : ui.ink,
+                    () -> finish(() -> chat.setProject(path)));
+        }
         position();
     }
 

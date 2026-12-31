@@ -45,17 +45,20 @@ final class Chat {
     private final TextView title, project, host, placeholder, progress, action, model, effort, older, transfer;
     final Drafts.Draft draftState;
     private ComposerMenu composerMenu;
-    private final TextView planChip, toolChip;
+    private final TextView planChip, toolChip, projectChip;
     private final List<Attachment> attachments;
     private final HorizontalScrollView tray;
     private final LinearLayout cards;
     private AttachmentUpload upload;
-    private final View connection;
+    private final View connection, badge;
+    private final FrameLayout side;
     private final EditText input;
     private final ImageView send, stop, attach, shield, fast;
     private final Runnable repaint = this::paintEvents;
     private final Runnable loadTimeout = this::loadTimeout;
-    private boolean sending, processing, changing, scheduled, fetching, wasReady, statusChanged;
+    /** Runs once the session of a new page is ready. Dropped when creating it fails. */
+    private Runnable onReady;
+    private boolean starting, sending, processing, changing, scheduled, fetching, wasReady, statusChanged;
     private Ui.Sheet activePrompt;
     private String promptId = "";
 
@@ -71,9 +74,17 @@ final class Chat {
         u.pad(header, 16, 0, 16, HEADER_FADE);
         header.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 new int[]{u.bg, u.bg & 0xebffffff, u.bg & 0xddffffff, u.bg & 0xbbffffff, u.bg & 0x00ffffff}));
-        ImageView back = u.add(header, u.action("back", "返回会话", a::showInbox), 48, 48);
-        pill(back);
-        u.gap(header, 8);
+        side = u.add(header, new FrameLayout(a), 56, 48);
+        ImageView open = u.action("sidebar", "打开会话列表", a::openSidebar);
+        side.addView(open, new FrameLayout.LayoutParams(u.dp(48), M));
+        pill(open);
+        badge = new View(a);
+        badge.setBackground(u.shape(u.warn, 5, 0));
+        badge.setElevation(u.dp(3));
+        FrameLayout.LayoutParams corner = new FrameLayout.LayoutParams(u.dp(9), u.dp(9), Gravity.TOP | Gravity.START);
+        corner.setMarginStart(u.dp(35));
+        corner.topMargin = u.dp(5);
+        side.addView(badge, corner);
         LinearLayout info = u.add(header, u.col(), 0, 48, 1);
         pill(info);
         info.setGravity(Gravity.CENTER_VERTICAL);
@@ -97,7 +108,7 @@ final class Chat {
         u.gap(header, 8);
         LinearLayout actions = u.add(header, u.row(), W, 48);
         pill(actions);
-        u.add(actions, u.action("new", "新建会话", () -> a.chooseProject(true)), 48, 48);
+        u.add(actions, u.action("new", "新建会话", a::newChatFromHere), 48, 48);
         u.add(actions, u.action("menu", "会话选项", this::options), 48, 48);
         older = u.label("加载更早的消息", 13, u.muted, false);
         older.setGravity(Gravity.CENTER);
@@ -107,12 +118,12 @@ final class Chat {
         placeholder = u.text("", 16, u.muted, false);
         messages.addView(placeholder, new FrameLayout.LayoutParams(M, M));
         placeholder.setGravity(Gravity.CENTER);
+        placeholder.setDefaultFocusHighlightEnabled(false);
         placeholder.setLineSpacing(u.dp(6), 1);
         u.pad(placeholder, 24, 0);
         placeholder.setOnClickListener(v -> {
             if (!a.usable()) a.connect();
-            else if (data.isPending()) a.createSession(data);
-            else if (!data.ready) a.refresh();
+            else if (!data.ready && !data.isPending()) a.refresh();
             else inputFocus();
         });
         transcript = new Transcript(this, u, older);
@@ -136,6 +147,11 @@ final class Chat {
         composer.setElevation(u.dp(2));
         attachments = draft.attachments;
         LinearLayout flags = u.add(composer, u.row(), M, W);
+        projectChip = flag(flags, "folder", "", () -> toggleMenu(ComposerMenu.Kind.PROJECT));
+        projectChip.setTextColor(u.muted);
+        projectChip.setBackground(u.ripple(u.soft, 20, 0));
+        projectChip.setCompoundDrawablesRelativeWithIntrinsicBounds(u.glyph("folder", u.muted, 16), null, u.glyph("down", u.muted, 14), null);
+        projectChip.setMaxWidth(u.dp(260));
         planChip = flag(flags, "plan", "计划模式", this::togglePlan);
         toolChip = flag(flags, "plugin", "", () -> setTool(null));
         tray = u.add(composer, new HorizontalScrollView(a), M, 62);
@@ -208,6 +224,7 @@ final class Chat {
 
     void resize(Configuration config) {
         if (composerMenu != null) composerMenu.close();
+        side.setVisibility(a.pinnedSidebar() ? View.GONE : View.VISIBLE);
         boolean wide = config.screenWidthDp >= 600 && config.screenHeightDp < 520;
         int height = wide ? 54 : 68;
         project.setMaxWidth(u.dp(Math.max(42, Math.min(190, (config.screenWidthDp - 246) / 2))));
@@ -263,11 +280,38 @@ final class Chat {
     }
 
     private void loadTimeout() {
-        if (a.current(this) && a.usable() && !data.ready && data.issue.isEmpty()) {
-            data.issue = "加载超时，轻触重试";
-            render(false);
-        }
+        if (!a.current(this) || data.ready) return;
+        if (a.usable() && data.issue.isEmpty()) data.issue = "加载超时，轻触重试";
+        startFailed();
     }
+
+    /** The page has no session on the computer yet. */
+    boolean unstarted() { return data.isPending() && !data.creating && !busy(); }
+
+    /** Runs the action now, or creates the session first. */
+    void whenReady(Runnable action) {
+        if (!data.isPending()) { action.run(); return; }
+        if (data.creating || !a.createSession(data)) return;
+        // Creating fails at once when the connection is gone.
+        if (data.creating) onReady = action;
+        render(false);
+    }
+
+    /** Input stays on the page. Nothing is sent later without the user. */
+    void startFailed() {
+        starting = false;
+        onReady = null;
+        render(false);
+    }
+
+    void setProject(String path) {
+        if (!unstarted()) return;
+        data.cwd = path;
+        a.rememberProject(path);
+        render(false);
+    }
+
+    void badge() { badge.setVisibility(a.badge() ? View.VISIBLE : View.GONE); }
 
     /** Handles the back key while the menu is open. */
     boolean menuBack() {
@@ -277,7 +321,7 @@ final class Chat {
     }
 
     String draft() { return input.getText().toString(); }
-    boolean busy() { return sending || processing || changing; }
+    boolean busy() { return starting || sending || processing || changing; }
 
     boolean available() {
         return a.usable() && data.ready && !data.running && data.approvals.isEmpty() && !busy();
@@ -304,6 +348,10 @@ final class Chat {
         a.main.removeCallbacks(loadTimeout);
         render(!wasReady);
         wasReady = data.ready;
+        if (!data.ready) { startFailed(); return; }
+        Runnable next = onReady;
+        onReady = null;
+        if (next != null) next.run();
     }
 
     void events(JSONArray events) {
@@ -331,7 +379,9 @@ final class Chat {
     }
 
     private boolean canSend() {
-        return a.usable() && data.ready && !changing && !sending && !processing
+        if (data.isPending()) return a.usable() && unstarted()
+                && (TextUtils.getTrimmedLength(input.getText()) > 0 || !attachments.isEmpty());
+        return a.usable() && data.ready && !changing && !starting && !sending && !processing
                 && (TextUtils.getTrimmedLength(input.getText()) > 0 || !attachments.isEmpty()) && data.approvals.isEmpty()
                 && (draftState.tool == null || data.composerTools && !data.running)
                 && (!data.running || attachments.isEmpty());
@@ -341,11 +391,16 @@ final class Chat {
         boolean allow = a.usable() && data.ready && !changing;
         u.enable(send, canSend());
         boolean idle = allow && !sending && !processing && !data.running;
-        u.enable(attach, !sending && !processing);
-        shield.setVisibility(isCodex() || isAcp() || data.fullAccess || data.fullAccessSupported ? View.VISIBLE : View.GONE);
+        boolean fresh = a.usable() && unstarted();
+        u.enable(attach, !busy());
+        projectChip.setVisibility(data.isPending() ? View.VISIBLE : View.GONE);
+        projectChip.setText(projectLabel());
+        projectChip.setContentDescription("项目 " + projectLabel());
+        u.enable(projectChip, unstarted());
+        shield.setVisibility(data.isPending() || isCodex() || isAcp() || data.fullAccess || data.fullAccessSupported ? View.VISIBLE : View.GONE);
         shield.setImageDrawable(u.glyph("shield", data.elevated() ? u.danger : u.muted, 20));
         shield.setContentDescription("权限 " + data.permissionLabel());
-        u.enable(shield, permissionAvailable());
+        u.enable(shield, fresh || permissionAvailable());
         planChip.setVisibility(data.planMode ? View.VISIBLE : View.GONE);
         u.enable(planChip, available() && data.planSupported);
         Drafts.Tool tool = draftState.tool;
@@ -356,7 +411,7 @@ final class Chat {
             toolChip.setMaxWidth(u.dp(Math.max(90, Math.min(340, a.getResources().getConfiguration().screenWidthDp - (data.planMode ? 185 : 55)))));
             u.enable(toolChip, !busy());
         }
-        u.enable(model, idle && data.models.length() > 0);
+        u.enable(model, fresh || idle && data.models.length() > 0);
         u.enable(effort, idle);
         u.enable(fast, idle);
         stop.setVisibility(data.running && allow ? View.VISIBLE : View.GONE);
@@ -366,22 +421,27 @@ final class Chat {
                 : data.running ? (isAcp() ? "中断生成并补充指令" : "补充指令") : "发送消息");
     }
 
+    private String projectLabel() {
+        return !data.cwd.isEmpty() ? MainActivity.basename(data.cwd) : data.isPending() ? "电脑当前项目" : "无项目";
+    }
+
     void render(boolean latest) {
-        if (composerMenu != null && (composerMenu.kind == ComposerMenu.Kind.PERMISSION ? !permissionAvailable()
+        if (composerMenu != null && !unstarted() && (composerMenu.kind == ComposerMenu.Kind.PERMISSION ? !permissionAvailable()
                 : !a.usable() || !data.ready || data.running || !data.approvals.isEmpty())) composerMenu.close();
         scheduled = false;
         statusChanged = false;
         a.main.removeCallbacks(repaint);
         data.flushText();
         title.setText(data.title.isEmpty() ? "新会话" : data.title);
-        project.setText(data.cwd.isEmpty() ? "无项目" : MainActivity.basename(data.cwd));
+        project.setText(projectLabel());
         host.setText(a.selected.name);
         connection.setBackground(u.shape(a.usable() ? 0xff24ad68 : u.muted, 4, 0));
         connection.setContentDescription(a.connectionLabel());
         boolean blank = data.rows.isEmpty() && !data.hasMore;
         placeholder.setVisibility(blank ? View.VISIBLE : View.GONE);
         placeholder.setText(!a.usable() ? a.connectionLabel() + "\n轻触重新连接"
-                : !data.issue.isEmpty() ? data.issue : data.isPending() ? "正在新建会话…\n可以先输入内容"
+                : !data.issue.isEmpty() ? data.issue : data.creating ? "正在新建会话…"
+                : data.isPending() ? "想让电脑做些什么？"
                 : !data.ready ? "正在同步会话…"
                 : data.running ? "正在处理…" : "想让电脑做些什么？");
         transcript.panel.setVisibility(blank ? View.GONE : View.VISIBLE);
@@ -402,7 +462,8 @@ final class Chat {
                     data.approvals.values().iterator().next().optString("title", "需要你的回复")));
             u.enable(action, a.usable() && data.ready);
         }
-        model.setText(data.modelLabel());
+        badge();
+        model.setText(data.isPending() ? "默认模型" : data.modelLabel());
         effort.setText(levelLabel(data.effort));
         effort.setVisibility(data.levels.length() > 1 ? View.VISIBLE : View.GONE);
         fast.setVisibility((isCodex() || isAcp()) && !data.running ? View.VISIBLE : View.GONE);
@@ -418,6 +479,12 @@ final class Chat {
 
     private void submit() {
         if (!canSend()) return;
+        if (data.isPending()) {
+            whenReady(() -> { starting = false; submit(); });
+            starting = data.creating;
+            controls();
+            return;
+        }
         String text = draft().trim();
         if (draftState.tool == null && attachments.isEmpty() && (isCodex() || isAcp()) && text.matches("(?i)/fast( +(on|off|status))?")) {
             String op = text.toLowerCase(java.util.Locale.ROOT);
@@ -664,7 +731,11 @@ final class Chat {
         return a.usable() && data.ready && (data.fullAccess || !data.running && !busy());
     }
 
-    private void toggleMenu(ComposerMenu.Kind kind) {
+    void toggleMenu(ComposerMenu.Kind kind) {
+        if (data.isPending() && kind != ComposerMenu.Kind.ADD && kind != ComposerMenu.Kind.PROJECT) {
+            whenReady(() -> toggleMenu(kind));
+            return;
+        }
         if (composerMenu != null) {
             boolean same = composerMenu.kind == kind && (composerMenu.showing() || composerMenu.justClosed());
             composerMenu.close();

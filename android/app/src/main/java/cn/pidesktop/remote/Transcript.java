@@ -344,6 +344,7 @@ final class Transcript extends RecyclerView.Adapter<Transcript.Cell> {
             TextView view = u.text("", 16, u.ink, false);
             view.setLinkTextColor(u.accent);
             view.setLineSpacing(u.dp(4), 1.07f);
+            view.setDefaultFocusHighlightEnabled(false);
             messageMenu(view);
             return view;
         }

@@ -26,6 +26,8 @@ final class Wire {
     static final class Host {
         final String sessionId, relay, secret, device;
         String name, note, original;
+        /** The project a new session starts in. */
+        String project;
         long lastConnected;
 
         static String clean(String value, int limit) {
@@ -48,6 +50,7 @@ final class Wire {
             name = clean(p.optString("hostName"), 48);
             original = stored ? clean(p.optString("original"), 48) : name;
             note = stored ? clean(p.optString("note"), 120) : "";
+            project = stored ? p.optString("project") : "";
             lastConnected = stored ? p.optLong("lastConnected") : 0;
             if (name.isEmpty()) name = "PI Desktop";
             URI url = URI.create(relay);
@@ -71,7 +74,7 @@ final class Wire {
 
         JSONObject saved() {
             return obj("sessionId", sessionId, "secret", secret, "relayUrl", relay,
-                    "device", device, "hostName", name, "original", original, "note", note, "lastConnected", lastConnected);
+                    "device", device, "hostName", name, "original", original, "note", note, "project", project, "lastConnected", lastConnected);
         }
     }
 

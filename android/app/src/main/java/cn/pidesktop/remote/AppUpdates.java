@@ -114,8 +114,11 @@ final class AppUpdates {
         if (release != null && canInstallInBackground(a, release)) UpdateJob.schedule(a, true);
     }
 
-    void addBanner(android.widget.LinearLayout root) {
-        banner = a.ui.add(root, a.ui.label("", 14, a.ui.accent, true), M, 44);
+    boolean announced() { return banner != null && banner.getVisibility() == View.VISIBLE; }
+
+    void addBanner(android.widget.LinearLayout root, int index) {
+        banner = a.ui.label("", 14, a.ui.accent, true);
+        root.addView(banner, index, new android.widget.LinearLayout.LayoutParams(M, a.ui.dp(44)));
         banner.setGravity(Gravity.CENTER);
         banner.setBackground(a.ui.ripple(a.ui.tint, 14, 0));
         a.ui.margin(banner, 14, 4, 14, 2);
