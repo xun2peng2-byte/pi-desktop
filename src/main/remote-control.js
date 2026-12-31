@@ -38,7 +38,7 @@ const MAX_WATCHED_SESSIONS = 8;
 const MAX_PATH_CHARS = 1024;
 const REMOTE_ACTIONS = new Set(["switch_project", "switch_session", "new_session", "edit_message", "read_file", "download_file"]);
 // 手机可以在任意会话上直接执行的命令，均按会话文件定向路由。
-const SESSION_COMMANDS = new Set(["prompt", "steer", "abort", "extension_ui_response", "set_model", "set_thinking_level", "set_fast_mode", "set_plan_mode", "set_codex_permission", "set_acp_mode", "agents_list", "agent_control", "history"]);
+const SESSION_COMMANDS = new Set(["prompt", "steer", "abort", "extension_ui_response", "set_model", "set_thinking_level", "set_fast_mode", "set_plan_mode", "set_codex_permission", "set_acp_mode", "set_full_access", "agents_list", "agent_control", "history"]);
 
 const messageOf = (error) => errorText(error || "未知错误");
 
@@ -187,6 +187,11 @@ function sessionCommand(command, pendingUi) {
   if (command.type === "abort") return { type: "abort" };
   if (["set_plan_mode", "set_codex_permission", "set_acp_mode"].includes(command.type))
     return require("./desktop-policy").settingRequest(command);
+  if (command.type === "set_full_access") {
+    if (typeof command.enabled !== "boolean") throw new TypeError("完全权限参数无效");
+    if (command.enabled && command.confirmed !== true) throw new Error("请先确认开启完全权限");
+    return { type: command.type, enabled: command.enabled, confirmed: command.confirmed === true };
+  }
   if (command.type === "agents_list") return { type: "agents_list" };
   if (command.type === "agent_control") {
     if (typeof command.id !== "string" || !command.id || command.id.length > 256 || !["nudge", "switch-model"].includes(command.action))
@@ -254,6 +259,7 @@ class RemoteControlManager {
     this.switchSession = options.switchSession;
     this.newSession = options.newSession || null;
     this.createRemoteSession = options.createRemoteSession;
+    this.setFullAccess = options.setFullAccess;
     this.changeRemoteSetting = options.changeRemoteSetting;
     this.composerTools = options.composerTools;
     this.readOlderPage = options.readOlderPage;
@@ -866,6 +872,11 @@ class RemoteControlManager {
     }
   }
 
+  /** 完全权限是全局设置，任一端修改后让所有正在查看的手机同步。 */
+  refreshPhones() {
+    if (this.pairing && this.mobileCount) this.greetMobile();
+  }
+
   noteRelaySeq(url, relaySeq) {
     const meta = this.socketMeta.get(url);
     if (meta && relaySeq > meta.lastRelaySeq) meta.lastRelaySeq = relaySeq;
@@ -1010,6 +1021,7 @@ class RemoteControlManager {
       fileUploads: !!this.uploads,
       composerTools: !!this.composerTools,
       planModeSupported: !!this.changeRemoteSetting,
+      fullAccessSupported: !!this.setFullAccess,
       interactions: this.sessionPending(file),
       error,
     });
@@ -1257,7 +1269,8 @@ class RemoteControlManager {
       const agent = ["agents_list", "agent_control"].includes(command.type);
       const setting = ["set_model", "set_thinking_level", "set_fast_mode", "set_plan_mode", "set_codex_permission", "set_acp_mode"].includes(command.type);
       if (withTool && !allowed()) return;
-      if ((agent || setting) && !allowed()) throw new Error("请在已配对设备上打开目标会话");
+      const fullAccess = command.type === "set_full_access";
+      if ((agent || setting || fullAccess) && !allowed()) throw new Error("请在已配对设备上打开目标会话");
       if (command.type === "set_fast_mode" && (!this.changeRemoteSetting
           || !this.deviceRegistry.allowed(payload.deviceId) || !this.deviceSubs.get(payload.deviceId)?.has(file)))
         throw new Error("请在已配对的手机上打开支持快速模式的会话");
@@ -1267,6 +1280,12 @@ class RemoteControlManager {
         response = { success: true, data: { messages: mobilePage(page.messages, session?.cwd, this.commandDetails.history(file, session?.cwd)), cursor: page.cursor, hasMore: page.hasMore } };
       } else if (agent) {
         response = { success: true, data: await this.coordinator.handle(file, session?.cwd, command, allowed) };
+      } else if (fullAccess) {
+        // 不要求会话空闲：任务运行时也必须能立即撤销。
+        if (!this.setFullAccess) throw new Error("当前桌面版本不支持远程设置完全权限");
+        this.setFullAccess(command.enabled, command.confirmed);
+        response = { success: true, data: { fullAccess: command.enabled } };
+        this.refreshPhones();
       } else if (setting && this.changeRemoteSetting) {
         response = await this.changeRemoteSetting(file, command, allowed);
         if (allowed() && response?.success && response.data?.file === file) await this.sendSessionSnapshot(file);

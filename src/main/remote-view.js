@@ -102,6 +102,7 @@ function remoteBundle(bundle, describe) {
       permissionMode: state.fullAccess && state.backend === "codex" ? "danger-full-access" : state.permissionMode,
       acpMode: state.fullAccess && state.acpMode && state.acpMode !== "plan" ? "auto" : state.acpMode, planMode: !!state.planMode,
       acpModes: state.acpModes?.map(m => ({ id: m.id, name: m.name })),
+      fullAccess: state.fullAccess === true,
       fastMode: state.fastMode === true && !!state.model?.fastTier,
     },
     models: Array.isArray(bundle.models) ? bundle.models.map(publicModel).filter(Boolean) : [],

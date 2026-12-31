@@ -49,7 +49,7 @@ final class RemoteTools {
     }
 
     void power() {
-        if (!a.online) { a.ui.toast("请先连接电脑"); return; }
+        if (!a.usable()) { a.ui.toast("请先连接电脑"); return; }
         open("电脑电源");
         renderPower();
         sheet.show();
@@ -106,13 +106,13 @@ final class RemoteTools {
     }
 
     private void setMode(boolean enabled) {
-        if (changing || !a.online || screen == null) return;
+        if (changing || !a.usable() || screen == null) return;
         changing = true;
         renderPower();
         a.command("", obj("type", "set_screen_mode", "enabled", enabled, "version", screen.optString("version")), result -> {
             changing = false;
             if (result != null) update(result.optJSONObject("data"));
-            else if (a.online) a.command("", obj("type", "screen_status"), fresh -> {
+            else if (a.usable()) a.command("", obj("type", "screen_status"), fresh -> {
                 if (fresh != null) update(fresh.optJSONObject("data"));
                 else if (sheet != null) renderPower();
             });

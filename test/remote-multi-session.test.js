@@ -200,6 +200,38 @@ test("会话级命令白名单：越权命令被拒绝并回报失败", async ()
   manager.stopPairing();
 });
 
+test("手机开关完全权限：必须确认且已打开会话，运行中可撤销，并同步给手机", async () => {
+  const saved = [];
+  const h = harness({ setFullAccess: (enabled, confirmed) => {
+    saved.push([enabled, confirmed]);
+    h.bundles["two.jsonl"].state.fullAccess = enabled;
+  } });
+  const { manager, socket, key, desktop } = await paired(h);
+  const set = (command) => fromPhone(manager, key, { type: "command", file: "two.jsonl", command: { type: "set_full_access", ...command } });
+  const last = async (type) => (await payloads(socket, key)).filter((payload) => payload.type === type).at(-1);
+  await manager.onMessage(JSON.stringify({ type: "peer", connected: true, role: "mobile" }));
+  await set({ enabled: true, confirmed: true });
+  assert.match((await last("command_result")).response.error, /打开目标会话/);
+  await fromPhone(manager, key, { type: "subscribe", file: "two.jsonl" });
+  assert.equal((await last("session_snapshot")).fullAccessSupported, true);
+  assert.equal((await last("session_snapshot")).bundle.state.fullAccess, false);
+  for (const bad of [{ enabled: true }, { enabled: "true", confirmed: true }]) {
+    await set(bad);
+    assert.equal((await last("command_result")).response.success, false);
+  }
+  assert.deepEqual(saved, []);
+  h.bundles["two.jsonl"].state.isStreaming = true;
+  for (const enabled of [true, false]) {
+    await set({ enabled, confirmed: enabled });
+    assert.equal((await last("command_result")).response.success, true);
+    await sleep(30);
+    assert.equal((await last("session_snapshot")).bundle.state.fullAccess, enabled);
+  }
+  assert.deepEqual(saved, [[true, true], [false, false]]);
+  assert.deepEqual(desktop.commands, []);
+  manager.stopPairing();
+});
+
 test("待确认响应必须命中该会话真实挂起的请求", async () => {
   const { manager, desktop } = await paired(harness());
   desktop.pendingByFile.set("two.jsonl", [{ id: "ui-9", method: "confirm" }]);

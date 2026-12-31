@@ -24,11 +24,18 @@ import static cn.pidesktop.remote.Wire.obj;
 final class Relay {
     interface Listener {
         void status(String label, boolean ready);
+        /** Temporary, and retried automatically. */
+        void interrupted(String label);
+        /** The open socket answered a probe. */
+        void alive();
+        /** Whether results of commands sent before an interruption are still expected. */
+        boolean awaitingResults();
         void receive(JSONObject payload);
         void refresh();
         void sendFailed(String id);
     }
 
+    private static final int PROBE_MS = 3000;
     private static final OkHttpClient CLIENT = new OkHttpClient.Builder()
             .connectTimeout(12, TimeUnit.SECONDS)
             .pingInterval(25, TimeUnit.SECONDS)
@@ -43,10 +50,12 @@ final class Relay {
     private final LinkedHashSet<Long> sequences = new LinkedHashSet<>();
     private final Runnable retry = this::connect;
     private final Runnable sync = () -> refreshIfOnline();
+    private final Runnable probeTimeout = () -> reconnect("网络连接失败");
     private final Runnable authTimeout = () -> reconnect("电脑没有响应");
     private volatile WebSocket socket;
     private String epoch = "";
     private long lastSeq;
+    private volatile long relaySeq;
     private int attempts;
     private boolean online, closed, greeting;
 
@@ -59,7 +68,8 @@ final class Relay {
     void connect() {
         if (closed) return;
         detach();
-        listener.status("正在连接", false);
+        lastSeq = 0;
+        listener.interrupted("正在连接");
         try {
             Request request = new Request.Builder().url(host.relay).build();
             socket = CLIENT.newWebSocket(request, new Callbacks());
@@ -76,7 +86,25 @@ final class Relay {
         main.removeCallbacks(retry);
         main.removeCallbacks(sync);
         main.removeCallbacks(authTimeout);
+        main.removeCallbacks(probeTimeout);
         if (old != null && !old.close(1000, null)) old.cancel();
+    }
+
+    /** Reconnect now instead of waiting for the backoff. */
+    void restart() {
+        attempts = 0;
+        connect();
+    }
+
+    void pause() { detach(); }
+
+    /** After the app was frozen, an open socket may already be dead. */
+    void probe() {
+        WebSocket current = socket;
+        if (current == null) return;
+        main.removeCallbacks(probeTimeout);
+        main.postDelayed(probeTimeout, PROBE_MS);
+        current.send("{\"type\":\"ping\"}");
     }
 
     void close() {
@@ -88,8 +116,10 @@ final class Relay {
     private void reconnect(String reason) {
         if (closed) return;
         detach();
-        int delay = Math.min(30, 1 << Math.min(5, attempts++));
-        listener.status(reason + " · " + delay + " 秒后重试", false);
+        // The first retry is immediate. Only repeated failures back off.
+        int delay = attempts == 0 ? 0 : Math.min(30, 1 << Math.min(5, attempts - 1));
+        attempts++;
+        listener.interrupted(delay == 0 ? reason : reason + " · " + delay + " 秒后重试");
         main.postDelayed(retry, delay * 1000L);
     }
 
@@ -110,7 +140,7 @@ final class Relay {
             listener.status("电脑离线，等待连接", false);
         } else if (!online && !greeting) {
             greeting = true;
-            listener.status("正在验证设备", false);
+            listener.interrupted("正在验证设备");
             write(obj("type", "hello_device", "name", Build.MODEL,
                     "platform", "Android " + Build.VERSION.RELEASE));
             main.postDelayed(authTimeout, 15000);
@@ -189,8 +219,9 @@ final class Relay {
         }
 
         @Override public void onOpen(WebSocket ws, Response response) {
+            // The snapshot restores the page. Missed frames matter only for unanswered commands.
             ws.send(obj("type", "hello", "sessionId", host.sessionId, "role", "mobile",
-                    "deviceId", host.device, "lastRelaySeq", 0).toString());
+                    "deviceId", host.device, "lastRelaySeq", listener.awaitingResults() ? relaySeq : 0).toString());
         }
 
         @Override public void onMessage(WebSocket ws, String text) {
@@ -211,12 +242,22 @@ final class Relay {
                         boolean present = desktop;
                         post(ws, () -> peer(present));
                     }
-                    case "relay_error" -> post(ws, () -> reconnect(
-                            frame.optString("error").contains("desktop") ? "电脑离线或配对已过期" : "中继暂不可用"));
-                    case "data" -> read(ws, frame.getJSONObject("data"));
+                    case "relay_error" -> post(ws, () -> {
+                        boolean offline = frame.optString("error").contains("desktop");
+                        if (offline) listener.status("电脑离线或配对已过期", false);
+                        reconnect(offline ? "电脑离线或配对已过期" : "中继暂不可用");
+                    });
+                    case "pong" -> post(ws, () -> {
+                        main.removeCallbacks(probeTimeout);
+                        listener.alive();
+                    });
+                    case "data" -> {
+                        read(ws, frame.getJSONObject("data"), false);
+                        relaySeq = frame.optLong("relaySeq", relaySeq);
+                    }
                     case "catchup" -> {
                         JSONArray missed = frame.getJSONArray("items");
-                        for (int i = 0; i < missed.length(); i++) read(ws, missed.getJSONObject(i).getJSONObject("data"));
+                        for (int i = 0; i < missed.length(); i++) read(ws, missed.getJSONObject(i).getJSONObject("data"), true);
                     }
                     case "resync_required" -> post(ws, Relay.this::refreshIfOnline);
                 }
@@ -225,10 +266,12 @@ final class Relay {
             }
         }
 
-        private void read(WebSocket ws, JSONObject envelope) throws Exception {
+        private void read(WebSocket ws, JSONObject envelope, boolean missed) throws Exception {
             final JSONObject message;
             synchronized (wire) { message = wire.decrypt(envelope); }
-            if (message != null) post(ws, () -> payload(message));
+            if (message == null) return;
+            if (!missed) post(ws, () -> payload(message));
+            else if ("command_result".equals(message.optString("type"))) post(ws, () -> listener.receive(message));
         }
 
         @Override public void onClosing(WebSocket ws, int code, String reason) {

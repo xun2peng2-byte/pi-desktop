@@ -70,7 +70,10 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     final AppUpdates updates = new AppUpdates(this);
     final ActivityResultLauncher<Intent> installAccess = registerForActivityResult(
             new ActivityResultContracts.StartActivityForResult(), result -> updates.permissionReturned());
-    private boolean suspended, foreground, creating;
+    private static final int TIMEOUT_RECHECK_MS = 5000;
+    private boolean stopped, foreground, creating;
+    private final Link link = new Link();
+    private final Runnable recoveryTimeout = this::recoveryTimeout;
     private final Runnable suspend = this::suspendIfNeeded;
     private void suspendIfNeeded() {
         if (!foreground && relay != null) {
@@ -78,10 +81,8 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
                 main.postDelayed(suspend, 45000);
                 return;
             }
-            relay.close();
-            relay = null;
-            suspended = true;
-            status("已暂停", false);
+            relay.pause();
+            interrupted("已暂停");
         }
     }
     private final ActivityResultLauncher<String> requestNotifications = registerForActivityResult(
@@ -112,8 +113,8 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
             });
     Ui ui;
     Wire.Host selected;
-    boolean online;
-    String connection = "未连接", project = "", query = "";
+    private String connection = "未连接";
+    String project = "", query = "";
     JSONObject index;
 
     @Override protected void onCreate(Bundle state) {
@@ -150,7 +151,21 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         foreground = true;
         main.removeCallbacks(suspend);
         updates.start();
-        if (suspended && selected != null) connect();
+        if (stopped) resumeConnection();
+        stopped = false;
+    }
+
+    private void resumeConnection() {
+        if (selected == null || relay == null) return;
+        if (link.online()) {
+            link.verify();
+            relay.probe();
+        } else {
+            interrupted(connection);
+            relay.restart();
+        }
+        if (link.recovering()) watchRecovery();
+        renderConnection();
     }
 
     @Override protected void onResume() {
@@ -176,7 +191,9 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
 
     @Override protected void onStop() {
         foreground = false;
-        updates.stop(!hasPendingInput() && waiting.isEmpty() && saveResult == null);
+        stopped = true;
+        main.removeCallbacks(recoveryTimeout);
+        updates.stop(!hasPendingInput() && waiting.isEmpty() && link.idle() && saveResult == null);
         main.postDelayed(suspend, 45000);
         super.onStop();
     }
@@ -379,7 +396,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         try {
             Wire.Host saved = store.select(host);
             if (saved != selected) use(saved);
-            else if (!online) connect();
+            else if (!link.online()) connect();
         }
         catch (Exception e) { ui.toast("无法保存配对信息，请检查系统密钥存储"); }
     }
@@ -401,7 +418,8 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         query = "";
         project = "";
         index = null;
-        online = false;
+        link.reset();
+        main.removeCallbacks(recoveryTimeout);
         creating = false;
         connection = "未连接";
         selected = host;
@@ -425,7 +443,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
             ui.add(labels, ui.label(host.name, 16, ui.ink, true), M, W);
             boolean duplicate = store.hosts.stream().anyMatch(other -> host != other && host.name.equals(other.name));
             String detail = duplicate && !host.original.isEmpty() ? host.original : host.note;
-            String status = current ? connection : host.lastConnected <= 0 ? "已配对" :
+            String status = current ? connectionLabel() : host.lastConnected <= 0 ? "已配对" :
                     "上次连接 " + android.text.format.DateUtils.getRelativeTimeSpanString(host.lastConnected);
             TextView state = ui.add(labels, ui.label(status, 13, ui.muted, false), M, W);
             if (!detail.isEmpty()) ui.add(labels, ui.label(detail, 13, ui.muted, false), M, W);
@@ -486,7 +504,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
             ui.toast("请先在系统设置中允许 PI Remote 通知");
             return;
         }
-        if (!online) { ui.toast("请先连上电脑"); return; }
+        if (!link.online()) { ui.toast("请先连上电脑"); return; }
         MessageService.start(this);
         ui.toast("后台同步已开启");
     }
@@ -569,33 +587,79 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
 
     void connect() {
         if (selected == null) return;
-        if (relay != null) relay.close();
-        suspended = false;
-        relay = new Relay(selected, this);
-        relay.connect();
+        // Requested by the user, so show the progress.
+        link.lost();
+        if (relay == null) relay = new Relay(selected, this);
+        relay.restart();
+    }
+
+    /** Usable includes a short automatic recovery, when commands wait instead of failing. */
+    boolean usable() { return link.usable(); }
+
+    String connectionLabel() { return link.recovering() ? "已连接" : connection; }
+
+    @Override public void interrupted(String label) {
+        boolean wasOnline = link.online();
+        connection = label;
+        if (!link.interrupted()) {
+            status(label, false);
+            return;
+        }
+        MessageService.connection(false);
+        if (wasOnline && foreground) watchRecovery();
+    }
+
+    @Override public void alive() {
+        if (link.online()) settle();
+    }
+
+    @Override public boolean awaitingResults() { return !waiting.isEmpty(); }
+
+    private void watchRecovery() {
+        main.removeCallbacks(recoveryTimeout);
+        main.postDelayed(recoveryTimeout, Link.RECOVERY_MS);
+    }
+
+    private void recoveryTimeout() {
+        if (link.online()) settle();
+        else status(connection, false);
+    }
+
+    private void settle() {
+        main.removeCallbacks(recoveryTimeout);
+        link.settle();
+        renderConnection();
     }
 
     @Override public void status(String label, boolean ready) {
-        if (ready && !online && selected != null) {
+        if (ready && !link.online() && selected != null) {
             selected.lastConnected = System.currentTimeMillis();
             try { store.save(); } catch (Exception e) { ui.toast("无法保存上次连接时间"); }
         }
-        online = ready;
         connection = label;
-        if (deviceStatus != null) deviceStatus.setText(label);
-        if (!ready) tools.reset();
-        MessageService.connection(ready);
-        if (inbox != null) inbox.render();
-        if (chat != null) {
-            if (!ready) chat.data.ready = false;
-            chat.render(false);
+        if (ready) link.connected();
+        else {
+            main.removeCallbacks(recoveryTimeout);
+            link.lost();
+            tools.reset();
+            if (chat != null) chat.data.ready = false;
         }
+        MessageService.connection(ready);
+        renderConnection();
+    }
+
+    private void renderConnection() {
+        if (deviceStatus != null) deviceStatus.setText(connectionLabel());
+        if (inbox != null) inbox.render();
+        if (chat != null) chat.render(false);
     }
 
     @Override public void refresh() {
-        if (relay == null || !online) return;
+        if (relay == null || !link.online()) return;
         relay.send(obj("type", "request_index"));
         if (chat != null && !chat.data.isPending()) relay.send(obj("type", "subscribe", "file", chat.data.file));
+        // An open session accepts commands only once its snapshot confirms the subscription.
+        else if (link.recovering()) settle();
     }
 
     @Override public void receive(JSONObject payload) {
@@ -632,7 +696,10 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
                 }
             }
             case "session_snapshot" -> {
-                if (chat != null && chat.data.file.equals(file)) chat.snapshot(payload);
+                if (chat != null && chat.data.file.equals(file)) {
+                    chat.snapshot(payload);
+                    if (link.recovering()) settle();
+                }
             }
             case "events" -> {
                 if (chat != null && chat.data.file.equals(file)) chat.events(Conversation.array(payload, "events"));
@@ -645,6 +712,14 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
 
     @Override public void sendFailed(String id) {
         complete(id, null, true);
+    }
+
+    // Timers also run out while the app is frozen. The result may still arrive on return.
+    private void expire(String id) {
+        Request request = waiting.get(id);
+        if (request == null) return;
+        if (!foreground || link.recovering()) main.postDelayed(request.timeout(), TIMEOUT_RECHECK_MS);
+        else sendFailed(id);
     }
 
     private void complete(String id, JSONObject result, boolean timeout) {
@@ -684,14 +759,18 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     }
 
     private void sendCommand(String file, JSONObject command, Consumer<JSONObject> callback, boolean inlineRead) {
+        if (link.recovering()) {
+            link.defer(() -> sendCommand(file, command, callback, inlineRead));
+            return;
+        }
         String id = UUID.randomUUID().toString();
-        if (!online || relay == null || !relay.send(obj("type", "command", "file", file,
+        if (!link.online() || relay == null || !relay.send(obj("type", "command", "file", file,
                 "command", command, "localId", id))) {
             if (!inlineRead) ui.toast("请等待电脑重新连接");
             callback.accept(null);
             return;
         }
-        Runnable timeout = () -> sendFailed(id);
+        Runnable timeout = () -> expire(id);
         waiting.put(id, new Request(callback, timeout, inlineRead));
         String type = command.optString("type");
         main.postDelayed(timeout, "command_details".equals(type) || "set_screen_mode".equals(type) ? 12000 : 45000);
@@ -742,7 +821,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
 
     void chooseProject(boolean create) {
         if (!canLeave()) return;
-        if (create && (!online || creating)) { ui.toast(creating ? "正在新建会话" : "尚未连接电脑"); return; }
+        if (create && (!link.usable() || creating)) { ui.toast(creating ? "正在新建会话" : "尚未连接电脑"); return; }
         Ui.Sheet sheet = ui.new Sheet(create ? "在哪个项目中开始？" : "筛选项目");
         JSONArray projects = Conversation.array(index, "projects");
         ArrayList<String> entries = new ArrayList<>();

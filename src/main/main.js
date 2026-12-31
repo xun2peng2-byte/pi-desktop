@@ -896,6 +896,7 @@ function initDeferredServices() {
   registerGeneralSettingsIpc({
     ipcMain, configStore, sendToRenderer, defaultCwd: defaultEmptyProjectCwd, activeSettings: activeGeneralSettings,
     openers: platformIpc.projectOpeners, dialog, BrowserWindow, getWindow: () => win,
+    onFullAccess: () => remoteControl.refreshPhones(),
   });
   const feedbackService = new FeedbackService({
     configStore,

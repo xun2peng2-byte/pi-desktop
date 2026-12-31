@@ -122,7 +122,7 @@ final class Inbox {
         empty.setGravity(Gravity.CENTER);
         empty.setLineSpacing(u.dp(6), 1);
         u.pad(empty, 28, 0);
-        empty.setOnClickListener(v -> { if (a.online) a.refresh(); else a.connect(); });
+        empty.setOnClickListener(v -> { if (a.usable()) a.refresh(); else a.connect(); });
         list = u.add(layout, new RecyclerView(a), M, 0, 1);
         manager = new LinearLayoutManager(a);
         list.setLayoutManager(manager);
@@ -138,7 +138,7 @@ final class Inbox {
         LinearLayout footer = u.add(layout, u.row(), M, W);
         u.pad(footer, 20, 10, 20, 14);
         action = u.add(footer, u.button("新建会话", true, () -> {
-            if (a.online) a.chooseProject(true);
+            if (a.usable()) a.chooseProject(true);
             else a.connect();
         }), 0, W, 1);
     }
@@ -161,10 +161,10 @@ final class Inbox {
 
     void render() {
         host.setText(a.selected.name);
-        dot.setBackground(u.shape(a.online ? u.accent : u.muted, 4, 0));
-        status.setText(a.connection);
+        dot.setBackground(u.shape(a.usable() ? u.accent : u.muted, 4, 0));
+        status.setText(a.connectionLabel());
         project.setText(a.project.isEmpty() ? "全部项目" : MainActivity.basename(a.project));
-        action.setText(a.online ? "＋  新建会话" : "重新连接");
+        action.setText(a.usable() ? "＋  新建会话" : "重新连接");
         if (source != a.index) {
             searchLabels.clear();
             source = a.index;
@@ -197,7 +197,7 @@ final class Inbox {
         }
         list.setVisibility(entries.isEmpty() ? View.GONE : View.VISIBLE);
         empty.setVisibility(entries.isEmpty() ? View.VISIBLE : View.GONE);
-        empty.setText(!a.online ? a.connection + "\n轻触重试或在顶部切换电脑"
+        empty.setText(!a.usable() ? a.connectionLabel() + "\n轻触重试或在顶部切换电脑"
                 : a.index == null ? "正在同步会话…"
                 : !needle.isEmpty() ? "没有匹配的会话" : "这里还没有会话\n新建一个，开始远程工作");
         adapter.submitList(entries);

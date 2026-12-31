@@ -104,7 +104,7 @@ final class ComposerMenu {
         row("photo", "上传照片", "", false, canAdd, () -> a.pickAttachments("photos"));
         row("document", "上传文件", data.fileUploads ? "" : "请更新电脑端 PI Desktop",
                 false, canAdd && data.fileUploads, () -> a.pickAttachments("files"));
-        String reason = !a.online || !data.ready ? "请等待电脑连接并同步会话" :
+        String reason = !a.usable() || !data.ready ? "请等待电脑连接并同步会话" :
                 !data.approvals.isEmpty() ? "请先处理审批请求" : !idle ? "请等待本轮操作完成" :
                         !data.planSupported ? "请更新电脑端 PI Desktop" : "";
         row("plan", "计划模式", reason, data.planMode, reason.isEmpty(), chat::togglePlan);

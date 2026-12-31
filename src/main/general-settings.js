@@ -28,7 +28,17 @@ function readGeneralSettings(config, defaultCwd) {
   };
 }
 
-function registerGeneralSettingsIpc({ ipcMain, configStore, defaultCwd, activeSettings, openers, dialog, BrowserWindow, getWindow, sendToRenderer,
+/** 桌面设置和已配对手机共用。独立保存，即使其他设置已失效，也能随时撤销授权。 */
+function saveFullAccess({ configStore, sendToRenderer }, { fullAccess, confirmed }) {
+  if (typeof fullAccess !== "boolean") throw new Error("请单独设置完全权限");
+  if (fullAccess && confirmed !== true) throw new Error("请先确认开启完全权限");
+  const config = configStore.read();
+  config.generalSettings = { ...config.generalSettings, fullAccess };
+  configStore.writeStrict(config);
+  sendToRenderer?.("pi:event", { type: "__full_access__", enabled: fullAccess });
+}
+
+function registerGeneralSettingsIpc({ ipcMain, configStore, defaultCwd, activeSettings, openers, dialog, BrowserWindow, getWindow, sendToRenderer, onFullAccess,
   platform = process.platform, createEnvironment = (options) => new AgentEnvironment(options) }) {
   const current = () => readGeneralSettings(configStore.read(), defaultCwd);
   const parent = (event) => BrowserWindow.fromWebContents(event.sender) || getWindow();
@@ -75,15 +85,10 @@ function registerGeneralSettingsIpc({ ipcMain, configStore, defaultCwd, activeSe
   ipcMain.handle("generalSettings:save", async (_event, patch) => {
     try {
       if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("无效设置");
-      // 权限开关独立保存。即使原工作目录或默认应用已失效，也能随时撤销授权。
       if (Object.hasOwn(patch, "fullAccess")) {
-        if (typeof patch.fullAccess !== "boolean" || Object.keys(patch).some(key => !["fullAccess", "confirmed"].includes(key)))
-          throw new Error("请单独设置完全权限");
-        if (patch.fullAccess && patch.confirmed !== true) throw new Error("请先确认开启完全权限");
-        const config = configStore.read();
-        config.generalSettings = { ...config.generalSettings, fullAccess: patch.fullAccess };
-        configStore.writeStrict(config);
-        sendToRenderer?.("pi:event", { type: "__full_access__", enabled: patch.fullAccess });
+        if (Object.keys(patch).some(key => !["fullAccess", "confirmed"].includes(key))) throw new Error("请单独设置完全权限");
+        saveFullAccess({ configStore, sendToRenderer }, patch);
+        onFullAccess?.();
         return { ok: true, ...snapshot() };
       }
       const previous = current();
@@ -131,4 +136,4 @@ function registerGeneralSettingsIpc({ ipcMain, configStore, defaultCwd, activeSe
   });
 }
 
-module.exports = { readGeneralSettings, registerGeneralSettingsIpc, INTELLIGENT_UI_MODES };
+module.exports = { readGeneralSettings, saveFullAccess, registerGeneralSettingsIpc, INTELLIGENT_UI_MODES };

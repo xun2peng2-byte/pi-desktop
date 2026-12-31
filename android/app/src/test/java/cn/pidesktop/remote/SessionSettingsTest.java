@@ -60,4 +60,19 @@ public class SessionSettingsTest {
         assertEquals("", conversation.issue);
         assertFalse(conversation.ready);
     }
+
+    @Test public void namesPermissionsInChineseAndTracksFullAccess() throws Exception {
+        Conversation conversation = new Conversation(new JSONObject().put("file", "sample"));
+        conversation.snapshot(snapshot(new JSONObject().put("backend", "codex").put("permissionMode", "workspace-write")));
+        assertEquals("默认权限", conversation.permissionLabel());
+        assertFalse(conversation.fullAccessSupported);
+        conversation.snapshot(snapshot(new JSONObject().put("backend", "codex").put("permissionMode", "danger-full-access")
+                .put("fullAccess", true)).put("fullAccessSupported", true));
+        assertTrue(conversation.fullAccessSupported);
+        assertEquals("完全权限", conversation.permissionLabel());
+        assertEquals("完全访问", Conversation.permissionLabel("danger-full-access", ""));
+        assertEquals("Custom", Conversation.permissionLabel("custom", "Custom"));
+        conversation.snapshot(snapshot(new JSONObject().put("backend", "pi")));
+        assertEquals("", conversation.permissionLabel());
+    }
 }

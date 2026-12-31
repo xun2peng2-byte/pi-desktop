@@ -6,6 +6,7 @@ const { errorText } = require("./error-text");
 const { forkUserMessage, sendCommand: sendAgentCommand } = require("./agent-ipc");
 const { ExternalMcpServer } = require("./external-mcp");
 const { RemoteControlManager } = require("./remote-control");
+const { saveFullAccess } = require("./general-settings");
 const { createRemoteFileReader } = require("./remote-files");
 
 function createRemoteServices({ app, ipcMain, configStore, credentialCodec, channelManager, emptyProjectCwd, sendToRenderer, dbManager, sshManager, browserManager, memoryService, visionBridge, imageGenerationBridge, piWorkerManager, nativeImage, powerMonitor, powerSaveBlocker, getProjects, listSessions, listedSession, shell, workspaceCheckpoints, getWindow }) {
@@ -42,6 +43,7 @@ function createRemoteServices({ app, ipcMain, configStore, credentialCodec, chan
     newSession: (cwd) => channelManager.newSession(cwd),
     createRemoteSession: (cwd) => channelManager.createRemoteSession(cwd),
     changeRemoteSetting: (...args) => channelManager.changeRemoteSetting(...args),
+    setFullAccess: (enabled, confirmed) => saveFullAccess({ configStore, sendToRenderer }, { fullAccess: enabled, confirmed }),
     composerTools: (file, refresh) => require("./remote-composer").readComposerTools(channelManager.pool, file, refresh),
     readOlderPage: (file, cursor) => channelManager.historyStore.readOlderPage(file, cursor),
     hostName: require("node:os").hostname(),

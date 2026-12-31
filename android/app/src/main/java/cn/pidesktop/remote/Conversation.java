@@ -92,7 +92,7 @@ final class Conversation {
     JSONObject model = new JSONObject(), providers = new JSONObject();
     String cwd, title, backend, effort = "", issue = "", activity = "";
     boolean running, ready, hasMore;
-    boolean fileUploads, fastMode, planMode, planSupported, composerTools;
+    boolean fileUploads, fastMode, planMode, planSupported, composerTools, fullAccess, fullAccessSupported;
     String permission = "";
     JSONArray acpModes = new JSONArray();
     JSONObject cursor;
@@ -143,6 +143,35 @@ final class Conversation {
         };
     }
 
+    /** Same names as the desktop. Unknown modes keep the name reported by the kernel. */
+    static String permissionLabel(String mode, String fallback) {
+        return switch (mode) {
+            case "read-only" -> "只读";
+            case "workspace-write", "default" -> "默认权限";
+            case "danger-full-access" -> "完全访问";
+            case "inherit" -> "跟随默认";
+            case "accept-edits" -> "自动编辑";
+            case "auto" -> "自动安全";
+            case "plan" -> "仅规划";
+            default -> fallback;
+        };
+    }
+
+    static String permissionHint(String mode) {
+        return switch (mode) {
+            case "read-only" -> "可查看文件，禁止写入和命令联网";
+            case "workspace-write" -> "可修改工作区文件，额外权限需确认";
+            case "danger-full-access" -> "本会话可联网、运行命令和修改项目外文件";
+            case "inherit" -> "使用电脑上 Antigravity 的默认权限";
+            case "accept-edits" -> "自动批准工作区文件编辑，命令按规则处理";
+            case "auto" -> "自动批准安全操作，不可逆操作前确认";
+            case "plan" -> "先规划方案，不直接改动文件";
+            default -> "";
+        };
+    }
+
+    String permissionLabel() { return fullAccess ? "完全权限" : permissionLabel(permission, permission); }
+
     void snapshot(JSONObject payload) {
         JSONObject bundle = payload.optJSONObject("bundle");
         JSONObject state = bundle == null ? null : bundle.optJSONObject("state");
@@ -159,6 +188,8 @@ final class Conversation {
         fastMode = state.optBoolean("fastMode");
         planMode = state.optBoolean("planMode");
         planSupported = payload.optBoolean("planModeSupported", state.has("planMode"));
+        fullAccess = state.optBoolean("fullAccess");
+        fullAccessSupported = payload.optBoolean("fullAccessSupported");
         composerTools = payload.optBoolean("composerTools");
         permission = state.optString("permissionMode", state.optString("acpMode"));
         acpModes = array(state, "acpModes");

@@ -111,7 +111,7 @@ final class Chat {
         placeholder.setLineSpacing(u.dp(6), 1);
         u.pad(placeholder, 24, 0);
         placeholder.setOnClickListener(v -> {
-            if (!a.online) a.connect();
+            if (!a.usable()) a.connect();
             else if (data.isPending()) a.createSession(data);
             else if (!data.ready) a.refresh();
             else inputFocus();
@@ -122,7 +122,7 @@ final class Chat {
 
         progress = u.add(layout, u.label("", 13, u.muted, false), M, 32);
         u.pad(progress, 21, 0);
-        progress.setOnClickListener(v -> { if (!a.online) a.connect(); else a.refresh(); });
+        progress.setOnClickListener(v -> { if (!a.usable()) a.connect(); else a.refresh(); });
         action = u.add(layout, u.text("", 14, u.warn, true), M, W);
         action.setBackground(u.ripple(u.warningSurface, 17, 0));
         action.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, u.glyph("right", u.warn, 17), null);
@@ -252,7 +252,7 @@ final class Chat {
     }
 
     private void loadTimeout() {
-        if (a.current(this) && a.online && !data.ready && data.issue.isEmpty()) {
+        if (a.current(this) && a.usable() && !data.ready && data.issue.isEmpty()) {
             data.issue = "加载超时，轻触重试";
             render(false);
         }
@@ -262,7 +262,7 @@ final class Chat {
     boolean busy() { return sending || processing || changing; }
 
     boolean available() {
-        return a.online && data.ready && !data.running && data.approvals.isEmpty() && !busy();
+        return a.usable() && data.ready && !data.running && data.approvals.isEmpty() && !busy();
     }
 
     void togglePlan() {
@@ -313,14 +313,14 @@ final class Chat {
     }
 
     private boolean canSend() {
-        return a.online && data.ready && !changing && !sending && !processing
+        return a.usable() && data.ready && !changing && !sending && !processing
                 && (TextUtils.getTrimmedLength(input.getText()) > 0 || !attachments.isEmpty()) && data.approvals.isEmpty()
                 && (draftState.tool == null || data.composerTools && !data.running)
                 && (!data.running || attachments.isEmpty());
     }
 
     private void controls() {
-        boolean allow = a.online && data.ready && !changing;
+        boolean allow = a.usable() && data.ready && !changing;
         u.enable(send, canSend());
         boolean idle = allow && !sending && !processing && !data.running;
         u.enable(attach, !sending && !processing);
@@ -340,12 +340,12 @@ final class Chat {
         stop.setVisibility(data.running && allow ? View.VISIBLE : View.GONE);
         send.setVisibility(data.running && input.length() == 0 ? View.GONE : View.VISIBLE);
         send.setContentDescription(data.running ? "补充指令" : "发送");
-        input.setHint(!a.online ? "等待电脑连接…" : !data.approvals.isEmpty() ? "请先处理上方的请求"
+        input.setHint(!a.usable() ? "等待电脑连接…" : !data.approvals.isEmpty() ? "请先处理上方的请求"
                 : data.running ? (isAcp() ? "中断生成并补充指令" : "补充指令") : "发送消息");
     }
 
     void render(boolean latest) {
-        if (composerMenu != null && (!a.online || !data.ready || data.running || !data.approvals.isEmpty()))
+        if (composerMenu != null && (!a.usable() || !data.ready || data.running || !data.approvals.isEmpty()))
             composerMenu.close();
         scheduled = false;
         statusChanged = false;
@@ -354,11 +354,11 @@ final class Chat {
         title.setText(data.title.isEmpty() ? "新会话" : data.title);
         project.setText(data.cwd.isEmpty() ? "无项目" : MainActivity.basename(data.cwd));
         host.setText(a.selected.name);
-        connection.setBackground(u.shape(a.online ? 0xff24ad68 : u.muted, 4, 0));
-        connection.setContentDescription(a.connection);
+        connection.setBackground(u.shape(a.usable() ? 0xff24ad68 : u.muted, 4, 0));
+        connection.setContentDescription(a.connectionLabel());
         boolean blank = data.rows.isEmpty() && !data.hasMore;
         placeholder.setVisibility(blank ? View.VISIBLE : View.GONE);
-        placeholder.setText(!a.online ? a.connection + "\n轻触重新连接"
+        placeholder.setText(!a.usable() ? a.connectionLabel() + "\n轻触重新连接"
                 : !data.issue.isEmpty() ? data.issue : data.isPending() ? "正在新建会话…\n可以先输入内容"
                 : !data.ready ? "正在同步会话…"
                 : data.running ? "正在处理…" : "想让电脑做些什么？");
@@ -366,19 +366,19 @@ final class Chat {
         transcript.update(latest);
         u.enable(older, data.ready && !fetching);
         older.setText(fetching ? "正在加载…" : "加载更早的消息");
-        String tip = !a.online ? a.connection : !data.issue.isEmpty() ? data.issue
+        String tip = !a.usable() ? a.connectionLabel() : !data.issue.isEmpty() ? data.issue
                 : draftState.tool != null && data.ready && !data.composerTools ? "请移除已选工具或更新电脑端"
                 : sending ? "正在发送…" : changing ? "正在切换…"
                 : data.running ? data.activity.isEmpty() ? "正在处理…" : data.activity : "";
         progress.setText(tip);
         progress.setVisibility(tip.isEmpty() || blank ? View.GONE : View.VISIBLE);
-        if (activePrompt != null && (!data.approvals.containsKey(promptId) || !a.online)) activePrompt.dialog.dismiss();
+        if (activePrompt != null && (!data.approvals.containsKey(promptId) || !a.usable())) activePrompt.dialog.dismiss();
         if (data.approvals.isEmpty()) action.setVisibility(View.GONE);
         else {
             action.setVisibility(View.VISIBLE);
             action.setText(a.getString(R.string.pending_approval,
                     data.approvals.values().iterator().next().optString("title", "需要你的回复")));
-            u.enable(action, a.online && data.ready);
+            u.enable(action, a.usable() && data.ready);
         }
         model.setText(data.modelLabel());
         effort.setText(levelLabel(data.effort));
@@ -418,7 +418,7 @@ final class Chat {
             upload = new AttachmentUpload(a, data.file, docs, transfer::setText, id -> {
                 upload = null;
                 if (id == null || !a.current(this) || data.running || !data.ready || !data.approvals.isEmpty()) {
-                    if (id != null && a.current(this) && a.online)
+                    if (id != null && a.current(this) && a.usable())
                         a.uploadCommand(data.file, obj("type", "upload_cancel", "uploadId", id), ignored -> {});
                     sending = false;
                     if (id != null) u.toast("会话已变化，附件未发送");
@@ -444,7 +444,7 @@ final class Chat {
                 submitted.forEach(Attachment::discard);
             }
             if (!a.current(this)) return;
-            if (result == null && uploadId != null && a.online)
+            if (result == null && uploadId != null && a.usable())
                 a.uploadCommand(data.file, obj("type", "upload_cancel", "uploadId", uploadId), ignored -> {});
             if (result != null) {
                 if (draft().trim().equals(text)) input.setText("");
@@ -481,16 +481,20 @@ final class Chat {
 
     private void options() {
         Ui.Sheet sheet = u.new Sheet(data.title.isEmpty() ? "会话选项" : data.title);
-        sheet.detail(a.selected.name + "  ·  " + a.connection + "\n" + data.cwd + "\n"
+        sheet.detail(a.selected.name + "  ·  " + a.connectionLabel() + "\n" + data.cwd + "\n"
                 + Conversation.kernel(data.backend) + "  ·  " + data.modelLabel());
-        sheet.item("重新同步", false, () -> { if (a.online) a.refresh(); else a.connect(); });
+        sheet.item("重新同步", false, () -> { if (a.usable()) a.refresh(); else a.connect(); });
         sheet.item(a.tools.powerLabel(), false, a.tools::power);
-        if (a.online && data.ready) {
+        if (a.usable() && data.ready) {
             sheet.item("协作任务与蜂群", false, this::agents);
             sheet.item("预览项目文件", false, this::pickFile);
+            // Full access can be revoked at any time, even while a task is running.
+            if (data.fullAccess || !data.running) {
+                String label = data.permissionLabel();
+                sheet.item(label.isEmpty() ? "权限" : "权限   ·   " + label, false, this::permissions);
+            }
             if (!data.running) {
                 if (data.planSupported) sheet.item(data.planMode ? "关闭计划模式" : "开启计划模式", false, this::togglePlan);
-                if (isCodex() || isAcp()) sheet.item("会话权限   ·   " + data.permission, false, this::permissions);
                 sheet.item("切换模型与内核", false, this::models);
                 if (data.levels.length() > 1) sheet.item("思考强度", false, this::levels);
             }
@@ -500,30 +504,61 @@ final class Chat {
     }
 
     private void permissions() {
-        Ui.Sheet sheet = u.new Sheet("会话权限");
+        Ui.Sheet sheet = u.new Sheet("权限");
+        if (data.fullAccess) {
+            sheet.detail("完全权限已开启，对这台电脑的所有项目生效。关闭后恢复各会话原来的权限。");
+            if (data.fullAccessSupported) sheet.item("关闭完全权限", false, () -> fullAccess(false));
+            else sheet.detail("请在电脑的「设置 → 工作环境」中关闭。");
+            sheet.show();
+            return;
+        }
         if (isCodex()) {
-            for (String mode : new String[]{"read-only", "workspace-write", "danger-full-access"})
-                sheet.item(mode, data.permission.equals(mode), () -> permission(mode));
-        } else {
+            for (String mode : new String[]{"read-only", "workspace-write", "danger-full-access"}) permissionItem(sheet, mode, mode);
+        } else if (isAcp()) {
             for (int i = 0; i < data.acpModes.length(); i++) {
                 JSONObject row = data.acpModes.optJSONObject(i);
-                if (row == null) continue;
-                String mode = row.optString("id");
-                sheet.item(row.optString("name", mode), data.permission.equals(mode), () -> permission(mode));
+                if (row != null) permissionItem(sheet, row.optString("id"), row.optString("name", row.optString("id")));
             }
         }
+        if (data.fullAccessSupported)
+            sheet.item("完全权限\n所有项目生效，不再逐次确认，包括高危操作", false, this::confirmFullAccess).setTextColor(u.danger);
+        else sheet.detail("更新电脑端 PI Desktop 后，可在这里开启完全权限。");
         sheet.show();
     }
 
-    private void permission(String mode) {
+    private void permissionItem(Ui.Sheet sheet, String mode, String name) {
+        String label = Conversation.permissionLabel(mode, name), hint = Conversation.permissionHint(mode);
+        sheet.item(hint.isEmpty() ? label : label + "\n" + hint, data.permission.equals(mode), () -> permission(mode, label));
+    }
+
+    private void permission(String mode, String label) {
         boolean elevated = "danger-full-access".equals(mode) || "auto".equals(mode);
         Runnable apply = () -> change(obj("type", isCodex() ? "set_codex_permission" : "set_acp_mode",
             "mode", mode, "confirmed", elevated));
         if (!elevated) { apply.run(); return; }
-        Ui.Sheet sheet = u.new Sheet("确认提高权限？");
+        Ui.Sheet sheet = u.new Sheet("切换为「" + label + "」？");
         sheet.detail("这个模式可能允许直接修改文件、执行命令和联网。");
-        sheet.item("确认切换为 " + mode, false, apply);
+        sheet.item("确认切换", false, apply);
         sheet.show();
+    }
+
+    private void confirmFullAccess() {
+        Ui.Sheet sheet = u.new Sheet("开启完全权限？");
+        sheet.detail("「" + a.selected.name + "」上所有项目的 AI 都可直接执行命令、联网、读写项目外文件、调用工具和修改数据库，高危操作也不再询问。");
+        sheet.detail("计划模式和数据源只读保护仍然有效。可随时在这里或电脑设置中关闭，关闭后恢复原设置。");
+        sheet.item("开启完全权限", false, () -> fullAccess(true)).setTextColor(u.danger);
+        sheet.item("取消", false, () -> {});
+        sheet.show();
+    }
+
+    private void fullAccess(boolean enabled) {
+        a.command(data.file, obj("type", "set_full_access", "enabled", enabled, "confirmed", enabled), result -> {
+            if (result == null || !a.current(this)) return;
+            data.fullAccess = enabled;
+            u.toast(enabled ? "已开启完全权限" : "已关闭完全权限，恢复原有设置");
+            // The desktop follows up with a snapshot holding the effective permission.
+            render(false);
+        });
     }
 
     private void agents() {

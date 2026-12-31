@@ -86,7 +86,7 @@ final class AttachmentUpload {
     void cancel() {
         if (cancelled) return;
         cancelled = true;
-        if (id != null && !id.isEmpty() && a.online)
+        if (id != null && !id.isEmpty() && a.usable())
             a.uploadCommand(session, obj("type", "upload_cancel", "uploadId", id), ignored -> {});
     }
 
