@@ -24,7 +24,7 @@ async function restoreLinks(staging, links) {
 }
 
 // 归档随只读安装包分发。按内容区分版本，防止升级时覆盖仍在工作的终端。
-async function prepareBash(appRoot, runtimeRoot) {
+async function prepareBash(appRoot, runtimeRoot, { systemTar = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") } = {}) {
   const runtime = path.join(appRoot, "runtime");
   const { bash } = JSON.parse(fs.readFileSync(path.join(runtime, "bundle.json"), "utf8"));
   if (!bash) return null;
@@ -41,37 +41,51 @@ async function prepareBash(appRoot, runtimeRoot) {
   await pipeline(input(), hash);
   if (hash.digest("hex") !== bash.sha256) throw new Error("内置 Git Bash 归档校验失败");
   fs.mkdirSync(parent, { recursive: true });
-  const staging = fs.mkdtempSync(path.join(parent, ".extract-"));
-  const incomplete = staging + ".incomplete";
-  let displaced = false;
+  const temp = fs.mkdtempSync(path.join(parent, ".extract-"));
+  let staging = path.join(temp, "system");
+  const incomplete = path.join(temp, "incomplete");
   try {
-    const systemTar = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
-    const decompress = createZstdDecompress({ chunkSize: 512 * 1024 });
+    const decompress = () => createZstdDecompress({ chunkSize: 512 * 1024 });
+    const finish = async () => {
+      if (bash.links) await restoreLinks(staging, bash.links);
+      if (!complete(staging)) throw new Error("内置 Git Bash 解压不完整");
+    };
+    let extracted = false;
     if (fs.existsSync(systemTar)) {
-      const tar = spawn(systemTar, ["-xf", "-", "-C", staging], { windowsHide: true, stdio: ["pipe", "ignore", "inherit"] });
-      const [[code]] = await Promise.all([once(tar, "close"), pipeline(input(), decompress, tar.stdin)]);
-      if (code !== 0) throw new Error("内置 Git Bash 解压失败");
-    } else {
-      // 精简系统可能没有 tar.exe。只解压已通过上方校验的随包归档。
+      try {
+        // cwd 由 Windows 以 Unicode 传递，避免旧版 tar 按本地代码页解析中文 -C 参数。
+        fs.mkdirSync(staging);
+        const tar = spawn(systemTar, ["-xf", "-"], { cwd: staging, windowsHide: true, stdio: ["pipe", "ignore", "inherit"] });
+        const [exit, write] = await Promise.allSettled([once(tar, "close"), pipeline(input(), decompress(), tar.stdin)]);
+        if (exit.status === "rejected") throw exit.reason;
+        if (write.status === "rejected") throw write.reason;
+        if (exit.value[0] !== 0) throw new Error("tar.exe 退出码 " + exit.value[0]);
+        await finish();
+        extracted = true;
+      } catch (error) {
+        console.warn("系统 tar 解压失败，正在改用内置工具：", error.message);
+      }
+    }
+    if (!extracted) {
+      // 缺少 tar、提前退出或只写入部分文件时，重新打开已校验的归档，在独立目录重试。
+      staging = path.join(temp, "bundled");
+      fs.mkdirSync(staging);
       const node = require("./node-runtime").nodeExeAt(path.join(runtime, "node"));
       const tar = require(path.join(path.dirname(node), "node_modules", "npm", "node_modules", "tar"));
-      await pipeline(input(), decompress, tar.x({ cwd: staging, strict: true }));
+      await pipeline(input(), decompress(), tar.x({ cwd: staging, strict: true }));
+      await finish();
     }
-    if (bash.links) await restoreLinks(staging, bash.links);
-    if (!complete(staging)) throw new Error("内置 Git Bash 解压失败");
     // 同一安装可能同时打开两次，只接纳完整解压的目录。
     if (!complete(target)) {
       if (fs.existsSync(target)) {
         fs.renameSync(target, incomplete);
-        displaced = true;
       }
       try { fs.renameSync(staging, target); }
       catch (error) { if (!complete(target)) throw error; }
     }
     return executable;
   } finally {
-    await fs.promises.rm(staging, { recursive: true, force: true });
-    if (displaced) await fs.promises.rm(incomplete, { recursive: true, force: true });
+    await fs.promises.rm(temp, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 

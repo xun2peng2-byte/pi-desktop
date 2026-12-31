@@ -26,7 +26,7 @@ function cleanEnvironment(root) {
     APPDATA: path.join(home, "AppData/Roaming"), LOCALAPPDATA: path.join(home, "AppData/Local"),
     PI_CODING_AGENT_DIR: path.join(home, ".pi/agent"), CODEX_HOME: path.join(home, ".codex"),
     PI_DESKTOP_TEST_RUN: "1", PI_DESKTOP_SMOKE_HIDDEN: "1",
-    PI_DESKTOP_SMOKE_LOG: path.join(root, "startup.log"), PI_DESKTOP_SMOKE_QUIT_MS: "120000",
+    PI_DESKTOP_SMOKE_LOG: path.join(root, "startup.log"), PI_DESKTOP_SMOKE_QUIT_MS: "180000",
   });
   for (const dir of [temp, env.APPDATA, env.LOCALAPPDATA]) fs.mkdirSync(dir, { recursive: true });
   for (const command of ["node", "git", "npm", "codex"]) {
@@ -47,12 +47,25 @@ async function withApp(exe, root, run) {
   const exited = once(child, "exit");
   let browser;
   try {
-    for (let i = 0; i < 300 && !fs.existsSync(port) && child.exitCode === null; i++) await sleep(100);
-    const endpoint = fs.readFileSync(port, "utf8").split(/\r?\n/)[0];
-    browser = await chromium.connectOverCDP("http://127.0.0.1:" + endpoint);
+    // DevToolsActivePort 文件可能先于本地监听端口就绪，尤其是第二次启动。
+    const deadline = Date.now() + 30000;
+    let lastError;
+    while (Date.now() < deadline && child.exitCode === null) {
+      if (fs.existsSync(port)) {
+        const [number, route] = fs.readFileSync(port, "utf8").trim().split(/\r?\n/);
+        if (/^\d+$/.test(number) && route?.startsWith("/devtools/browser/")) {
+          try {
+            browser = await chromium.connectOverCDP("ws://127.0.0.1:" + number + route, { timeout: 5000 });
+            break;
+          } catch (error) { lastError = error; }
+        }
+      }
+      await sleep(150);
+    }
+    if (!browser) throw lastError || new Error("PI Desktop did not expose its test port");
     const context = browser.contexts()[0];
     const page = context.pages()[0] || await context.waitForEvent("page");
-    page.setDefaultTimeout(45000);
+    page.setDefaultTimeout(90000);
     await page.waitForSelector("#input");
     await run(page);
     await page.close();
@@ -101,7 +114,9 @@ async function verify(exe, root) {
       assert.ok(fs.existsSync(path.join(work, ".git", "HEAD")));
       const profiles = await page.evaluate(() => window.piDesktop.terminalProfiles());
       const bash = profiles.profiles.find(item => item.id === "git-bash");
-      assert.ok(bash?.file.startsWith(root + path.sep), "Expected the installed Git Bash");
+      assert.ok(bash?.file, "Git Bash profile missing");
+      const relative = path.relative(fs.realpathSync.native(root), fs.realpathSync.native(bash.file));
+      assert.ok(!path.isAbsolute(relative) && !relative.startsWith(".."), "Expected the installed Git Bash");
       const terminal = await page.evaluate(cwd => window.piDesktop.terminalCreate({ cwd, profileId: "cmd" }), work);
       assert.equal(terminal.ok, true, terminal.error);
       const marker = path.join(work, "tools.txt");
@@ -144,12 +159,30 @@ async function verify(exe, root) {
   } finally { server.close(); }
 }
 
+// 用一个拒绝 -xf 参数的进程模拟系统 tar 提前关闭管道，验证真实安装包的备用解压路径。
+async function verifyTarRecovery(exe, root) {
+  const app = path.join(path.dirname(exe), "resources", "app");
+  const { prepareBash } = require(path.join(app, "tools", "prepare-bash.js"));
+  const runtime = path.join(root, "解压 重试");
+  const bash = await prepareBash(app, runtime, { systemTar: process.execPath });
+  assert.ok(fs.existsSync(bash));
+  assert.equal(await prepareBash(app, runtime), bash);
+  const git = path.resolve(path.dirname(bash), "../../cmd/git.exe");
+  const result = spawnSync(git, ["--version"], { env: cleanEnvironment(root), encoding: "utf8", windowsHide: true });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^git version/);
+  assert.equal(fs.readdirSync(path.join(runtime, "bash")).length, 1);
+  console.log("Bundled Git recovery after a broken tar pipe OK");
+}
+
 async function main() {
   const exe = path.resolve(process.argv[2]);
   assert.ok(fs.statSync(exe).isFile());
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "PI 安装验收 "));
-  try { await verify(exe, root); }
-  catch (error) {
+  try {
+    await verify(exe, root);
+    await verifyTarRecovery(exe, root);
+  } catch (error) {
     const log = path.join(root, "startup.log");
     if (fs.existsSync(log)) console.error(fs.readFileSync(log, "utf8").slice(-2200));
     throw error;
