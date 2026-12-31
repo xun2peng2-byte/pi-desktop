@@ -89,12 +89,12 @@ const DOWNLOAD_TIMEOUT_MS = 15 * 60 * 1000;
 const MAX_MANIFEST_BYTES = 128 * 1024;
 const SHA256 = /^[a-f0-9]{64}$/i;
 
-/** 取得最高正式版和已验签清单，先核对标签再读取其中的任一平台描述。 */
+/** 取得含本机所需附件的最高正式版（Mac 包晚于 Windows 补发）和已验签清单，先核对标签再读取其中的任一平台描述。 */
 async function signedRelease(token, options) {
   const transport = { timeout: CHECK_TIMEOUT_MS, fetchFn: options.fetchFn };
   const releases = await (await request(LIST, token, transport)).json();
   const release = releases.filter(r => !r.draft && !r.prerelease && /^v\d+\.\d+\.\d+$/.test(r.tag_name)
-    && r.assets?.some(a => a.name === "latest.json"))
+    && options.required.every(name => r.assets?.some(a => a.name === name)))
     .sort((a, b) => b.tag_name.localeCompare(a.tag_name, "en", { numeric: true }))[0];
   if (!release) throw new Error("没有可见的 GitHub 正式版。" + LOGIN_HELP);
   const metadata = release.assets.find(asset => asset.name === "latest.json");
@@ -147,8 +147,9 @@ function deltaBase(manifest) {
 /** 用注入的网络、密钥和平台信息选择更新，返回稳定的附件 API 地址，不暴露下载令牌。 */
 async function githubCandidate({ credential = getCredential, fetchFn = fetch, publicKey = GITHUB_PUBLIC_KEY,
   platform = process.platform, arch = process.arch } = {}) {
-  const { release, signed } = await signedRelease(await credential(), { fetchFn, publicKey });
   if (!["darwin", "win32"].includes(platform)) throw new Error("GitHub 不支持此平台更新");
+  const required = ["latest.json", ...(platform === "darwin" ? ["pi-desktop-mac-" + arch + ".dmg"] : [])];
+  const { release, signed } = await signedRelease(await credential(), { fetchFn, publicKey, required });
   const { manifest, base } = platform === "darwin" ? { manifest: macInstaller(signed, arch) } : windowsPackage(signed, arch);
   const file = release.assets.find(asset => asset.name === manifest.url);
   const packageUrl = assetUrl(file);

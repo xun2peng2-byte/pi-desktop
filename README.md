@@ -418,11 +418,11 @@ node tools/pack.js --update --update-url=https://你的服务器/update/<平台-
 
 ## GitHub 自动发布 Windows 和 macOS 安装包
 
-推送到 `xun2peng2-byte/pi-desktop` 的 `main` 分支后，`.github/workflows/windows-update.yml` 统一选择版本号，在 Windows x64、Apple 芯片 Mac 和 Intel Mac 上分别构建。Windows 用 Inno Setup 安装，macOS 挂载 DMG 并复制应用，检查处理器架构和应用签名。三个构建都通过 Pi RPC、实际启动和新建会话检查后才一起发布。也可以从 Actions 手动运行。连续推送时取消旧构建，只发布分支顶端的提交。
+推送到 `xun2peng2-byte/pi-desktop` 的 `main` 分支后，`.github/workflows/windows-update.yml` 统一选择版本号，在 Windows x64、Apple 芯片 Mac 和 Intel Mac 上分别构建。Windows 用 Inno Setup 安装，macOS 挂载 DMG 并复制应用，检查处理器架构和应用签名。每个构建都要通过 Pi RPC、实际启动和新建会话检查。发布分两批：Windows 通过后立即公开，两个 Mac 版都通过后再补充到同一个 Release，重签清单并标为 Latest。Mac 构建失败不影响 Windows，Mac 客户端会跳过没有 Mac 安装包的版本。也可以从 Actions 手动运行。连续推送时取消旧构建，只发布分支顶端的提交。
 
 工作流以 `package.json` 版本为下限，若已有同版或更高的 GitHub Release，则递增补丁号。版本只写入本次构建目录。GitHub 更新使用独立的 Ed25519 密钥，私钥由 Actions Secret `PI_GITHUB_UPDATE_SIGNING_KEY_PEM` 提供，公钥固定在 `src/main/github-updates.js`，不与静态站点混用。
 
-每次正式发布都会更新 GitHub 的 Latest 标记，三个安装包文件名固定，README 的下载链接会自动指向最新版本。跨平台签名清单 `latest.json` 中的 `installer`、`macos.arm64` 和 `macos.x64` 分别记录三个安装包的大小和 SHA-256。
+Mac 安装包补齐后更新 GitHub 的 Latest 标记，三个安装包文件名固定，README 的下载链接会自动指向最新版本。跨平台签名清单 `latest.json` 中的 `installer`、`macos.arm64` 和 `macos.x64` 分别记录三个安装包的大小和 SHA-256。
 
 ### Mac 客户端更新
 

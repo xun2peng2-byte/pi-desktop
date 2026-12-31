@@ -19,6 +19,7 @@ const read = (filename) => JSON.parse(fs.readFileSync(filename, "utf8"));
 const write = (filename, data) => fs.writeFileSync(filename, JSON.stringify(data, null, 2) + "\n");
 const gh = (...args) => execFileSync("gh", args, { encoding: "utf8", windowsHide: true, maxBuffer: 32 * 1024 * 1024 }).trim();
 const planFile = path.join(releaseDir, "plan.json");
+const manifestFile = path.join(dist, "latest.json");
 
 function nextVersion(minimum, tags) {
   if (!/^\d+\.\d+\.\d+$/.test(minimum)) throw new Error("Invalid package version");
@@ -100,35 +101,43 @@ async function describe(name) {
   return { url: name, sha256: hash.digest("hex"), size: fs.statSync(file).size };
 }
 
-async function sign() {
-  const version = releaseVersion();
-  const plan = read(planFile);
+function writeSigned(manifest) {
   const key = process.env.PI_GITHUB_UPDATE_SIGNING_KEY_PEM;
   delete process.env.PI_GITHUB_UPDATE_SIGNING_KEY_PEM;
   if (!key) throw new Error("Missing PI_GITHUB_UPDATE_SIGNING_KEY_PEM");
+  write(manifestFile, verifyManifest(signManifest(manifest, key), GITHUB_PUBLIC_KEY));
+}
+
+async function sign() {
+  const version = releaseVersion();
+  const plan = read(planFile);
   const delta = !plan.refresh && { ...await describe("patch-" + version + ".zip"), base: plan.base };
   const notes = execFileSync("git", ["log", "-1", "--format=%s"], { encoding: "utf8" }).trim().slice(0, 1000);
-  const manifest = signManifest({
+  writeSigned({
     version, platform: "win32", arch: "x64", packageType: "app-files", notes,
     publishedAt: new Date().toISOString(), runtimeKey: plan.key,
     ...await describe("app-" + version + ".zip"),
     installer: await describe(installerName),
-    macos: {
-      arm64: await describe(macInstallers.arm64),
-      x64: await describe(macInstallers.x64),
-    },
     ...(delta ? { delta } : {}),
-  }, key);
-  verifyManifest(manifest, GITHUB_PUBLIC_KEY);
-  write(path.join(dist, "latest.json"), manifest);
+  });
+}
+
+/** 第二批：在已公开的 Windows 清单上补充两个 Mac 安装包并重新签名。 */
+async function signMac() {
+  const manifest = verifyManifest(read(manifestFile), GITHUB_PUBLIC_KEY);
+  if (manifest.version !== releaseVersion()) throw new Error("Published manifest version mismatch");
+  writeSigned({ ...manifest, macos: {
+    arm64: await describe(macInstallers.arm64),
+    x64: await describe(macInstallers.x64),
+  } });
 }
 
 function releaseNotes(manifest) {
   const base = "https://github.com/xun2peng2-byte/pi-desktop/releases/download/v" + manifest.version + "/";
   return [
-    "**[Windows x64（EXE）](" + base + installerName + ")** · " +
+    "**[Windows x64（EXE）](" + base + installerName + ")**" + (manifest.macos ? " · " +
       "**[Mac · Apple 芯片（DMG）](" + base + macInstallers.arm64 + ")** · " +
-      "**[Mac · Intel（DMG）](" + base + macInstallers.x64 + ")**",
+      "**[Mac · Intel（DMG）](" + base + macInstallers.x64 + ")**" : " · Mac 版正在构建，完成后会补充到本页"),
     "Windows 双击后点「安装」。Mac 打开 DMG，将 PI Desktop 拖到「应用程序」。均已内置 Node.js 和 Pi。",
     "Mac 版使用临时签名，未经 Apple 公证，首次打开可能被系统拦截。请先确认下载来源，参阅 [Apple 说明](https://support.apple.com/zh-cn/102445)。",
     manifest.notes,
@@ -137,25 +146,30 @@ function releaseNotes(manifest) {
 }
 
 function installerFiles(manifest) {
-  const files = [manifest.installer, manifest.macos?.arm64, manifest.macos?.x64];
-  for (const [index, name] of [installerName, macInstallers.arm64, macInstallers.x64].entries()) {
+  const { installer, macos } = manifest;
+  const files = [installer, ...(macos ? [macos.arm64, macos.x64] : [])];
+  for (const [index, name] of [installerName, macInstallers.arm64, macInstallers.x64].slice(0, files.length).entries()) {
     if (files[index]?.url !== name) throw new Error("Missing installer: " + name);
   }
   return files;
 }
 
+async function checkFiles(files) {
+  for (const expected of files) {
+    const file = await describe(expected.url);
+    if (file.size !== expected.size || file.sha256 !== expected.sha256) throw new Error("Installer checksum mismatch: " + expected.url);
+  }
+}
+
+/** 第一批：公开 Windows 版。Latest 留给 Mac 补齐后再切换，避免固定下载链接失效。 */
 async function publish() {
   const sha = process.env.GITHUB_SHA;
   if (!/^[a-f0-9]{40}$/.test(sha) || process.env.GITHUB_REF !== "refs/heads/main") throw new Error("Only main can release");
   const latestCommit = () => gh("api", "repos/{owner}/{repo}/commits/main", "--jq", ".sha");
   if (latestCommit() !== sha) return console.log("Skipping superseded commit");
-  const file = path.join(dist, "latest.json");
-  const manifest = verifyManifest(read(file), GITHUB_PUBLIC_KEY);
+  const manifest = verifyManifest(read(manifestFile), GITHUB_PUBLIC_KEY);
   const installers = installerFiles(manifest);
-  for (const expected of installers) {
-    const file = await describe(expected.url);
-    if (file.size !== expected.size || file.sha256 !== expected.sha256) throw new Error("Installer checksum mismatch: " + expected.url);
-  }
+  await checkFiles(installers);
   const tag = "v" + manifest.version;
   // 上传途中被新推送取消的构建会留下同版本的残缺草稿，先删除，避免误公开。
   const releases = JSON.parse(gh("api", "--paginate", "--slurp", "repos/{owner}/{repo}/releases?per_page=100")).flat();
@@ -165,14 +179,28 @@ async function publish() {
   // 全部附件上传到草稿后再一并公开。
   gh("release", "create", tag, "--target", sha, "--title", "PI Desktop " + tag,
     "--notes=" + releaseNotes(manifest), "--draft", ...installers.map(item => path.join(dist, item.url)),
-    file, path.join(dist, manifest.url),
+    manifestFile, path.join(dist, manifest.url),
     ...(manifest.delta ? [path.join(dist, manifest.delta.url)] : []));
   if (latestCommit() !== sha) return console.log("Newer push found, keeping this build as a draft");
-  console.log(gh("release", "edit", tag, "--draft=false", "--latest=true"));
+  console.log(gh("release", "edit", tag, "--draft=false", "--latest=false"));
+  fs.appendFileSync(process.env.GITHUB_OUTPUT, "published=true\n");
+}
+
+/** 先传安装包再换清单，客户端不会读到指向缺失附件的清单。 */
+async function publishMac() {
+  const manifest = verifyManifest(read(manifestFile), GITHUB_PUBLIC_KEY);
+  const [, ...installers] = installerFiles(manifest);
+  if (!installers.length) throw new Error("Missing Mac installers");
+  await checkFiles(installers);
+  const tag = "v" + manifest.version;
+  gh("release", "upload", tag, "--clobber", ...installers.map(item => path.join(dist, item.url)));
+  gh("release", "upload", tag, "--clobber", manifestFile);
+  console.log(gh("release", "edit", tag, "--notes=" + releaseNotes(manifest), "--latest=true"));
 }
 
 if (require.main === module) {
-  const action = { plan: planRelease, version: prepareVersion, archive, installer, sign, publish }[process.argv[2]];
+  const action = { plan: planRelease, version: prepareVersion, archive, installer, sign, publish,
+    "sign-mac": signMac, "publish-mac": publishMac }[process.argv[2]];
   if (!action) throw new Error("Unknown release step");
   Promise.resolve().then(action).catch((error) => {
     console.error(error.message);

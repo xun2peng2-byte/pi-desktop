@@ -174,10 +174,13 @@ jobs:
           compression-level: 0
           retention-days: 1
 
+  # First batch: Windows goes public without waiting for a macOS runner.
   release:
-    needs: [plan, windows, macos]
+    needs: [plan, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
     permissions:
       contents: write
     env:
@@ -190,16 +193,44 @@ jobs:
         with:
           name: windows-${{ env.RELEASE_VERSION }}
           path: release
+      - name: Sign and verify manifest
+        run: node .github/scripts/desktop-release.js sign
+        env:
+          PI_GITHUB_UPDATE_SIGNING_KEY_PEM: ${{ secrets.PI_GITHUB_UPDATE_SIGNING_KEY_PEM }}
+      - name: Publish Windows release
+        id: publish
+        run: node .github/scripts/desktop-release.js publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # Second batch: add both DMGs to the same release, then mark it as Latest.
+  release-mac:
+    needs: [plan, release, macos]
+    if: needs.release.outputs.published == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: macos-*-${{ env.RELEASE_VERSION }}
           path: release/github
           merge-multiple: true
-      - name: Sign and verify manifest
-        run: node .github/scripts/desktop-release.js sign
+      - name: Fetch the published manifest
+        run: gh release download "v$RELEASE_VERSION" --pattern latest.json --dir release/github
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Add Mac installers and sign manifest
+        run: node .github/scripts/desktop-release.js sign-mac
         env:
           PI_GITHUB_UPDATE_SIGNING_KEY_PEM: ${{ secrets.PI_GITHUB_UPDATE_SIGNING_KEY_PEM }}
-      - name: Publish GitHub Release
-        run: node .github/scripts/desktop-release.js publish
+      - name: Publish Mac installers
+        run: node .github/scripts/desktop-release.js publish-mac
         env:
           GH_TOKEN: ${{ github.token }}

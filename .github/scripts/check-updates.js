@@ -261,6 +261,25 @@ test("两种 Mac 均按签名选择本机 DMG，公开发布不带凭据也不�
   }
 });
 
+test("Windows 先发布时 Windows 立即更新，Mac 停留在上一个含 Mac 包的版本", async () => {
+  const installer = { url: "pi-desktop-setup-win-x64.exe", size: 9, sha256: "ab".repeat(32) };
+  const dmg = { url: "pi-desktop-mac-arm64.dmg", size: 7, sha256: "cd".repeat(32) };
+  const make = (version, macos) => signManifest({ ...manifest, version, url: "app-" + version + ".zip", installer,
+    ...(macos ? { macos } : {}) }, privateKey);
+  const manifests = { 1: make("1.5.27", { arm64: dmg }), 2: make("1.5.28") };
+  const asset = (id, name, size) => ({ id, name, size, state: "uploaded" });
+  const releases = [
+    { tag_name: "v1.5.28", assets: [asset(2, "latest.json", 700), asset(20, "app-1.5.28.zip", 420)] },
+    { tag_name: "v1.5.27", assets: [asset(1, "latest.json", 700), asset(10, "app-1.5.27.zip", 420), asset(11, dmg.url, 7)] },
+  ];
+  const fetchFn = async url => Response.json(url.includes("?") ? releases : manifests[url.split("/").pop()]);
+  const check = (platform, arch) => githubCandidate({ platform, arch, publicKey, credential: () => null, fetchFn });
+  assert.equal((await check("win32", "x64")).manifest.version, "1.5.28");
+  assert.equal((await check("darwin", "arm64")).manifest.version, "1.5.27");
+  assert.deepEqual(installerFiles(manifests[2]), [installer]);
+  assert.doesNotMatch(releaseNotes(manifests[2]), /\.dmg/);
+});
+
 test("Mac 拒绝缺少、被篡改、架构错误或大小不符的安装包", async () => {
   const item = { url: "pi-desktop-mac-arm64.dmg", size: 700, sha256: "cd".repeat(32) };
   const signed = change => signManifest({ ...manifest, macos: { arm64: { ...item, ...change } } }, privateKey);
