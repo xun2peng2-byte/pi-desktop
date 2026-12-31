@@ -1,3 +1,4 @@
+// 连接桌面服务与远程控制，按操作注入所需的查询和命令。
 "use strict";
 
 const path = require("node:path");
@@ -34,6 +35,7 @@ function createRemoteServices({ app, ipcMain, configStore, credentialCodec, chan
     codec: credentialCodec,
     sendToRenderer,
     getSnapshot: () => channelManager.getActiveBundle(),
+    queryUsage: filters => channelManager.usageStore.query(filters),
     getNavigation: async () => ({ projects: getProjects(), sessions: await listSessions() }),
     listedSession,
     getPendingUi: () => channelManager.getActivePendingUi(),

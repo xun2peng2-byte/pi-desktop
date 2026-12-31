@@ -1,5 +1,7 @@
 "use strict";
 
+// Routes paired devices to desktop sessions and validates commands before forwarding them.
+
 const { randomBytes } = require("node:crypto");
 const {
   createPairingSecret,
@@ -11,6 +13,7 @@ const {
 const { RemoteSessionIndex } = require("./remote-sessions");
 const { RemoteDeviceRegistry, isDeviceId } = require("./remote-devices");
 const { RemoteDisplay } = require("./remote-display");
+const { readUsage } = require("./remote-usage");
 const { RemoteUploads } = require("./remote-uploads");
 const { CommandDetails } = require("./remote-debug");
 const { errorText } = require("./error-text");
@@ -27,6 +30,8 @@ const BATCH_WINDOW_MS = 30;
 // 会话清单合并窗口：状态抖动不至于每次都全量重发清单。
 const INDEX_WINDOW_MS = 250;
 const SESSION_ID_BYTES = 18;
+const MAX_USAGE_LOCAL_ID = 64;
+const MAX_PROMPT_IMAGES = 8;
 const MAX_PROMPT_CHARS = 64 * 1024;
 const MAX_SEEN_MESSAGE_IDS = 1024;
 // 断线续传窗口：保留最近 N 个已发布载荷，手机凭 lastSeq 补齐，超窗则全量快照。
@@ -212,7 +217,7 @@ function sessionCommand(command, pendingUi) {
     }
     const prompt = { type: command.type, message: command.message };
     if (Array.isArray(command.images) && command.images.length) {
-      if (command.type === "steer" || command.images.length > 8) throw new TypeError("本次操作不能附带这些图片");
+      if (command.images.length > MAX_PROMPT_IMAGES) throw new TypeError("本次操作不能附带这些图片");
       let size = 0;
       prompt.images = command.images.map((image) => {
         const mimeType = image?.mediaType || image?.mimeType;
@@ -263,6 +268,7 @@ class RemoteControlManager {
     this.changeRemoteSetting = options.changeRemoteSetting;
     this.composerTools = options.composerTools;
     this.readOlderPage = options.readOlderPage;
+    this.queryUsage = options.queryUsage;
     this.uploads = options.attachmentRoot ? new RemoteUploads(options.attachmentRoot) : null;
     this.hostName = options.hostName;
     this.power = options.powerMonitor;
@@ -408,6 +414,25 @@ class RemoteControlManager {
     this.screenRevision++;
     this.updatePower({ retry: enabled, wake: !enabled });
     this.powerChanged();
+  }
+
+  /** 仅向发起全局查询的已登记设备返回临时结果，扫描期间更换配对或撤销设备即丢弃。 */
+  async handleUsageCommand({ command, deviceId, localId, file }) {
+    const pairing = this.pairing;
+    const allowed = () => pairing && this.pairing === pairing && !this.expired() && this.deviceRegistry.allowed(deviceId);
+    if (!allowed()) return;
+    let response;
+    try {
+      if (file !== "") throw new TypeError("用量查询不能指定会话");
+      response = { success: true, data: await readUsage(this.queryUsage, command.range, this.now()) };
+    } catch (error) {
+      // 文件系统异常可能包含本机路径。保留桌面诊断信息，手机只收到公开错误。
+      this.onError(error);
+      response = { success: false, error: "无法读取用量，请检查电脑端的用量面板" };
+    }
+    if (!allowed()) return;
+    return this.deliver({ type: "command_result", ephemeral: true, deviceId,
+      localId: String(localId || "").slice(0, MAX_USAGE_LOCAL_ID), response });
   }
 
   handleScreenCommand({ command, deviceId, localId, file }) {
@@ -1019,6 +1044,7 @@ class RemoteControlManager {
       file,
       bundle: remoteBundle(bundle, this.commandDetails.history(file, bundle?.cwd)),
       fileUploads: !!this.uploads,
+      steerAttachments: true,
       composerTools: !!this.composerTools,
       planModeSupported: !!this.changeRemoteSetting,
       fullAccessSupported: !!this.setFullAccess,
@@ -1132,6 +1158,8 @@ class RemoteControlManager {
   async handlePayload(payload) {
     if (!payload || typeof payload !== "object") return undefined;
     if (payload.type === "hello_device") return this.handleDeviceHello(payload);
+    if (payload.type === "command" && payload.command?.type === "usage_summary")
+      return this.handleUsageCommand(payload);
     if (payload.type === "command" && ["upload_start", "upload_chunk", "upload_cancel"].includes(payload.command?.type))
       return this.handleUpload(payload);
     if (payload.type === "command" && payload.command?.type === "composer_tools") {
@@ -1259,7 +1287,7 @@ class RemoteControlManager {
         else command.composerInput = tool.input;
       }
       if (payload.command.uploadId != null) {
-        if (command.type !== "prompt" || !this.uploads || !this.deviceRegistry.allowed(payload.deviceId)
+        if (!["prompt", "steer"].includes(command.type) || !this.uploads || !this.deviceRegistry.allowed(payload.deviceId)
             || !this.deviceSubs.get(payload.deviceId)?.has(file)) throw new Error("请在原会话发送附件");
         const files = await this.uploads.take(payload.deviceId, file, payload.command.uploadId);
         if (this.pairing !== pairing || !this.deviceSubs.get(payload.deviceId)?.has(file)) return;

@@ -465,6 +465,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         ui.gap(sheet.body, 6);
         sheet.item("添加电脑", false, this::addComputer);
         if (selected != null) {
+            sheet.item("用量统计", false, tools::usage);
             sheet.item(tools.powerLabel(), false, tools::power);
             sheet.item(MessageService.active() ? "停止后台同步" : "开启后台同步和提醒", false, this::toggleBackground);
             sheet.item("重新连接", false, this::connect);
@@ -744,6 +745,11 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
 
     void command(String file, JSONObject command, Consumer<JSONObject> callback) {
         sendCommand(file, command, callback, false);
+    }
+
+    /** Read aggregate usage for this computer. The panel handles errors without resubscribing the chat. */
+    void queryUsage(String range, Consumer<JSONObject> callback) {
+        sendCommand("", obj("type", "usage_summary", "range", range), callback, true);
     }
 
     void fileCommand(JSONObject command, Consumer<JSONObject> callback) {

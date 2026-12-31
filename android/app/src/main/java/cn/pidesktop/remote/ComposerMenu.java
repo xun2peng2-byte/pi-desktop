@@ -42,6 +42,7 @@ final class ComposerMenu {
     /** The page that back returns to, or null on the first page. */
     private Runnable previous;
     private long closedAt;
+    private boolean homeIdle;
     private OnBackInvokedCallback backCallback;
     private final Runnable resize = this::position;
     private final View.OnLayoutChangeListener layout = (v,l,t,r,b,ol,ot,or,ob) -> position();
@@ -279,22 +280,46 @@ final class ComposerMenu {
         position();
     }
 
+    /** A streaming repaint must not dismiss the attachment menu or interrupt text composition. */
+    void sync() {
+        if (kind == Kind.ADD && previous == null && canPick()) {
+            if (homeIdle != chat.available()) home();
+            return;
+        }
+        if (!chat.available()) close();
+    }
+
+    /** Attachment selection is local and remains available while the model is working. */
+    private boolean canPick() {
+        return a.current(chat) && (chat.unstarted() || a.usable() && chat.data.ready && !chat.busy());
+    }
+
+    /** Recheck selection at tap time in case the session changed under the popup. */
+    private void picker(String icon, String name, String source) {
+        boolean enabled = canPick() && chat.draftState.attachments.size() < Attachment.MAX_COUNT
+                && (!source.equals("files") || chat.unstarted() || chat.data.fileUploads);
+        row(icon, name, false, enabled, () -> {
+            close();
+            if (canPick()) a.pickAttachments(source);
+            else ui.toast("会话状态已变化，请稍后重试");
+        });
+    }
+
+    /** Render attachment actions independently of settings that require an idle session. */
     private void home() {
         page(null);
         Conversation data = chat.data;
-        // Photos can be prepared before the session exists. The rest creates it first.
-        boolean fresh = chat.unstarted(), idle = fresh || chat.available();
-        boolean full = chat.draftState.attachments.size() >= Attachment.MAX_COUNT;
-        String reason = fresh ? full ? "附件已满 " + Attachment.MAX_COUNT + " 个" : "" : !a.usable() || !data.ready ? "请等待电脑连接并同步会话" :
-                !data.approvals.isEmpty() ? "请先处理审批请求" : !idle ? "请等待本轮操作完成" :
-                        full ? "附件已满 " + Attachment.MAX_COUNT + " 个" :
-                                !data.fileUploads || !data.planSupported || !data.composerTools ? "部分功能需更新电脑端" : "";
-        if (!reason.isEmpty()) hint(reason);
-        item("camera", "拍照", false, idle && !full, () -> a.pickAttachments("camera"));
-        item("photo", "照片", false, idle && !full, () -> a.pickAttachments("photos"));
-        item("document", "文件", false, idle && !full && (fresh || data.fileUploads), () -> a.pickAttachments("files"));
-        item("plan", "计划模式", data.planMode, fresh ? a.usable() : idle && data.planSupported, () -> chat.whenReady(chat::togglePlan));
-        LinearLayout more = row("plugin", "插件与技能", false, fresh ? a.usable() : idle && data.composerTools,
+        boolean fresh = chat.unstarted();
+        homeIdle = chat.available();
+        if (!canPick()) hint("请等待电脑连接并同步会话");
+        else if (chat.draftState.attachments.size() >= Attachment.MAX_COUNT) hint("附件已满 " + Attachment.MAX_COUNT + " 个");
+        else if (data.running && !data.steerAttachments) hint("当前电脑端需等本轮结束后才能发送附件");
+        else if (!fresh && (!data.fileUploads || !data.planSupported || !data.composerTools)) hint("部分功能需更新电脑端");
+        picker("camera", "拍照", "camera");
+        picker("photo", "照片", "photos");
+        picker("document", "文件", "files");
+        item("plan", "计划模式", data.planMode, fresh ? a.usable() : homeIdle && data.planSupported, () -> chat.whenReady(chat::togglePlan));
+        LinearLayout more = row("plugin", "插件与技能", false, fresh ? a.usable() : homeIdle && data.composerTools,
                 fresh ? () -> finish(() -> chat.whenReady(() -> chat.toggleMenu(Kind.TOOLS))) : this::tools);
         ui.add(more, ui.icon("right", ui.muted, 16), 20, 24);
         position();

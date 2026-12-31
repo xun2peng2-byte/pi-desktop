@@ -9,9 +9,7 @@ import android.content.ClipboardManager;
 import android.content.Intent;
 import android.graphics.Typeface;
 import android.os.Build;
-import android.text.SpannableString;
 import android.text.Spanned;
-import android.text.style.ForegroundColorSpan;
 import android.view.Gravity;
 import android.view.Menu;
 import android.view.MotionEvent;
@@ -29,14 +27,7 @@ import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
-import org.json.JSONArray;
-import org.json.JSONObject;
-
 import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
-import java.util.Locale;
-import java.util.Set;
 import java.util.List;
 
 import io.noties.markwon.AbstractMarkwonPlugin;
@@ -49,6 +40,7 @@ import io.noties.markwon.movement.MovementMethodPlugin;
 
 import static cn.pidesktop.remote.Ui.*;
 
+/** Binds transcript rows and follows new responses until the user scrolls or inspects a command. */
 final class Transcript extends RecyclerView.Adapter<Transcript.Cell> {
     private static final Object ACTIONS = new Object();
     private static final int MAX_RICH = 80000;
@@ -66,12 +58,12 @@ final class Transcript extends RecyclerView.Adapter<Transcript.Cell> {
     private List<Conversation.Row> items = new ArrayList<>();
     private int historyVersion = -1;
     private boolean following = true;
-    private final Set<String> expanded = new HashSet<>();
-    private final LinkedHashMap<String, JSONObject> details = new LinkedHashMap<>();
+    private final CommandPanel commands;
     private final Runnable scrollLatest = this::bottom;
 
     Transcript(Chat page, Ui ui, View older) {
         screen = page;
+        commands = new CommandPanel(page, ui, () -> following = false);
         u = ui;
         panel = new FrameLayout(u.a);
         speaker = new Speaker(u.a, () -> u.toast("系统没有可用的朗读服务"));
@@ -445,105 +437,6 @@ final class Transcript extends RecyclerView.Adapter<Transcript.Cell> {
             if (body.getChildCount() > 2) body.removeViews(2, body.getChildCount() - 2);
         }
 
-        private void commands(Conversation.Commands group) {
-            String key = group.steps().get(0).ref();
-            String title = group.label();
-            TextView button = u.add(body, u.label(title, 14, u.muted, false), W, 42);
-            int divider = title.indexOf(" · ");
-            if (group.failed() > 0 && divider > 0) {
-                SpannableString styled = new SpannableString(title);
-                styled.setSpan(new ForegroundColorSpan(u.danger), divider + 3, title.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                button.setText(styled);
-            }
-            button.setBackground(u.ripple(0, 12, 0));
-            button.setCompoundDrawablePadding(u.dp(7));
-            LinearLayout panel = u.add(body, u.col(), M, W);
-            boolean open = !key.isEmpty() && expanded.contains(key);
-            setExpanded(group, button, panel, open);
-            button.setOnClickListener(v -> {
-                boolean expand = panel.getVisibility() == View.GONE;
-                if (expand) {
-                    following = false;
-                    if (!key.isEmpty()) expanded.add(key);
-                } else expanded.remove(key);
-                setExpanded(group, button, panel, expand);
-            });
-        }
-
-        private void setExpanded(Conversation.Commands group, TextView button, LinearLayout panel, boolean expand) {
-            panel.setVisibility(expand ? View.VISIBLE : View.GONE);
-            button.setContentDescription(group.label() + (expand ? "，收起详情" : "，展开详情"));
-            button.setCompoundDrawablesRelativeWithIntrinsicBounds(u.glyph("command", u.muted, 16), null,
-                    u.glyph(expand ? "down" : "right", u.muted, 15), null);
-            if (!expand) { panel.removeAllViews(); return; }
-            JSONArray refs = new JSONArray();
-            for (Conversation.Step step : group.steps()) {
-                JSONObject entry = details.get(step.ref());
-                if (!step.ref().isEmpty() && (entry == null || entry.optInt("revision") < step.revision())) refs.put(step.ref());
-            }
-            if (refs.length() == 0) { paintSteps(group, panel, false); return; }
-            paintSteps(group, panel, true);
-            screen.commandDetails(refs, response -> {
-                if (bound == null || bound.commands != group || panel.getParent() != body
-                        || panel.getVisibility() != View.VISIBLE) return;
-                JSONObject data = response == null ? null : response.optJSONObject("data");
-                JSONArray entries = Conversation.array(data, "entries");
-                for (int i = 0; i < entries.length(); i++) {
-                    JSONObject item = entries.optJSONObject(i);
-                    if (item == null) continue;
-                    details.put(item.optString("ref"), item);
-                    if (details.size() > 128) details.remove(details.keySet().iterator().next());
-                }
-                paintSteps(group, panel, false);
-                if (data == null) {
-                    TextView retry = u.add(panel, u.label("详情暂不可用，点此重试", 14, u.accent, false), M, 44);
-                    retry.setOnClickListener(v -> setExpanded(group, button, panel, true));
-                }
-            });
-        }
-
-        private void paintSteps(Conversation.Commands group, LinearLayout panel, boolean loading) {
-            panel.removeAllViews();
-            if (group.steps().stream().allMatch(step -> step.ref().isEmpty())) {
-                group.kinds().forEach((name, count) -> u.add(panel, u.text(name + "　" + count + " 条", 14, u.muted, false), M, W));
-                return;
-            }
-            for (Conversation.Step step : group.steps()) {
-                JSONObject entry = details.get(step.ref());
-                LinearLayout box = u.add(panel, u.col(), M, W);
-                box.setBackground(u.shape(u.soft, 12, 0));
-                u.pad(box, 12, 11);
-                u.margin(box, 0, 0, 0, 7);
-                LinearLayout header = u.add(box, u.row(), M, W);
-                int color = step.failed() ? u.danger : step.running() ? u.accent : u.muted;
-                u.add(header, u.text(step.label(), 13, color, true), 0, W, 1);
-                String status = step.stopped() ? "已停止" : step.failed() ? "失败" : step.running() ? "运行中" : "完成";
-                if (entry != null && entry.has("elapsed")) {
-                    long ms = entry.optLong("elapsed");
-                    status += " · " + (ms >= 1000 ? String.format(Locale.ROOT, "%.1f 秒", ms / 1000.0) : ms + " ms");
-                }
-                u.add(header, u.label(status, 12, color, false), W, W);
-                if (entry == null) {
-                    code(box, loading ? "正在读取…" : "暂无详情", u.muted);
-                    continue;
-                }
-                String cmd = entry.optString("command"), output = entry.optString("output"), image = entry.optString("image");
-                if (!cmd.isEmpty() && image.isEmpty()) code(box, (step.operation() ? "" : "$ ") + cmd, u.ink);
-                if (!output.isEmpty() && image.isEmpty()) code(box, output, step.failed() ? color : u.muted);
-                if (!image.isEmpty()) {
-                    TextView view = u.add(box, u.label("查看截图", 14, u.accent, true), M, 44);
-                    view.setOnClickListener(v -> screen.files.open(image));
-                }
-            }
-        }
-
-        private void code(LinearLayout parent, String line, int color) {
-            TextView value = u.add(parent, u.text(line, 13, color, false), M, W);
-            value.setTypeface(Typeface.MONOSPACE);
-            value.setTextIsSelectable(true);
-            u.pad(value, 0, 6, 0, 0);
-        }
-
         void bind(Conversation.Row row) {
             clear();
             bound = row;
@@ -556,7 +449,7 @@ final class Transcript extends RecyclerView.Adapter<Transcript.Cell> {
             text.setTextColor(row.error ? u.danger : u.ink);
             text.setVisibility(!row.user || row.text.isEmpty() ? View.GONE : View.VISIBLE);
             blocks.setVisibility(row.user || row.text.isEmpty() ? View.GONE : View.VISIBLE);
-            if (row.commands != null) { text.setText(""); commands(row.commands); return; }
+            if (row.commands != null) { text.setText(""); commands.bind(body, row.commands); return; }
             for (String name : row.attachments) {
                 TextView file = u.add(body, u.label(name, 14, u.ink, true), W, 40);
                 file.setBackground(u.shape(u.bg, 12, u.line));

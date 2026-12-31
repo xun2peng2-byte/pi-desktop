@@ -9,16 +9,19 @@ import static cn.pidesktop.remote.Ui.M;
 import static cn.pidesktop.remote.Ui.W;
 import static cn.pidesktop.remote.Wire.obj;
 
-/** Power state belongs to the paired computer and survives leaving a chat. */
+/** Manages the paired computer’s power and usage sheets independently of the current chat. */
 final class RemoteTools {
     private final MainActivity a;
     private Ui.Sheet sheet;
+    private UsagePanel usage;
     private JSONObject screen;
     private boolean changing;
 
     RemoteTools(MainActivity activity) { a = activity; }
 
     void close() {
+        if (usage != null) usage.close();
+        usage = null;
         if (sheet != null) sheet.dialog.dismiss();
         sheet = null;
     }
@@ -46,6 +49,15 @@ final class RemoteTools {
 
     String powerLabel() {
         return screen != null && screen.optBoolean("enabled") ? "电脑电源  ·  熄屏在线已开启" : "电脑电源";
+    }
+
+    /** Open the current host's read-only report, releasing the panel on dismissal. */
+    void usage() {
+        if (!a.usable() || a.selected == null) { a.ui.toast("请先连接电脑"); return; }
+        close();
+        UsagePanel panel = new UsagePanel(a.ui, a.selected.name, a::queryUsage);
+        usage = panel;
+        panel.show(() -> { if (usage == panel) usage = null; });
     }
 
     void power() {

@@ -33,6 +33,7 @@ import java.util.function.Consumer;
 import static cn.pidesktop.remote.Ui.*;
 import static cn.pidesktop.remote.Wire.obj;
 
+/** Owns one conversation page, including the draft, event rendering and remote actions. */
 final class Chat {
     private static final int HEADER_FADE = 16, LOAD_TIMEOUT_MS = 20000;
     final LinearLayout layout;
@@ -56,7 +57,8 @@ final class Chat {
     private final ImageView send, stop, attach, shield, fast;
     private final Runnable repaint = this::paintEvents;
     private final Runnable loadTimeout = this::loadTimeout;
-    /** Runs once the session of a new page is ready. Dropped when creating it fails. */
+    private record Submission(String type, String text, long edit) {}
+    private long edit;
     private Runnable onReady;
     private boolean starting, sending, processing, changing, scheduled, fetching, wasReady, statusChanged;
     private Ui.Sheet activePrompt;
@@ -205,7 +207,7 @@ final class Chat {
         input.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            @Override public void afterTextChanged(Editable s) { draftState.text = s.toString(); controls(); }
+            @Override public void afterTextChanged(Editable s) { edit++; draftState.text = s.toString(); updateSend(); }
         });
         resize(a.getResources().getConfiguration());
         watchLoad();
@@ -378,18 +380,25 @@ final class Chat {
         else transcript.update(false);
     }
 
+    /** Drafting stays local. Only sending depends on approval and desktop capabilities. */
     private boolean canSend() {
         if (data.isPending()) return a.usable() && unstarted()
                 && (TextUtils.getTrimmedLength(input.getText()) > 0 || !attachments.isEmpty());
-        return a.usable() && data.ready && !changing && !starting && !sending && !processing
-                && (TextUtils.getTrimmedLength(input.getText()) > 0 || !attachments.isEmpty()) && data.approvals.isEmpty()
-                && (draftState.tool == null || data.composerTools && !data.running)
-                && (!data.running || attachments.isEmpty());
+        if (!a.usable() || busy()) return false;
+        if (draftState.tool != null && (!data.composerTools || data.running)) return false;
+        return ComposerActions.canSend(data, TextUtils.getTrimmedLength(input.getText()) > 0, !attachments.isEmpty());
+    }
+
+    /** A keystroke should only update the send button, leaving the IME and other controls alone. */
+    private void updateSend() {
+        u.enable(send, canSend());
+        boolean empty = input.length() == 0 && attachments.isEmpty();
+        send.setVisibility(data.running && empty ? View.GONE : View.VISIBLE);
     }
 
     private void controls() {
         boolean allow = a.usable() && data.ready && !changing;
-        u.enable(send, canSend());
+        updateSend();
         boolean idle = allow && !sending && !processing && !data.running;
         boolean fresh = a.usable() && unstarted();
         u.enable(attach, !busy());
@@ -415,10 +424,10 @@ final class Chat {
         u.enable(effort, idle);
         u.enable(fast, idle);
         stop.setVisibility(data.running && allow ? View.VISIBLE : View.GONE);
-        send.setVisibility(data.running && input.length() == 0 ? View.GONE : View.VISIBLE);
         send.setContentDescription(data.running ? "补充指令" : "发送");
-        input.setHint(!a.usable() ? "等待电脑连接…" : !data.approvals.isEmpty() ? "请先处理上方的请求"
-                : data.running ? (isAcp() ? "中断生成并补充指令" : "补充指令") : "发送消息");
+        String hint = !a.usable() ? "等待电脑连接…" : !data.approvals.isEmpty() ? "请先处理上方的请求"
+                : data.running ? (isAcp() ? "中断生成并补充指令" : "补充指令") : "发送消息";
+        if (!TextUtils.equals(input.getHint(), hint)) input.setHint(hint);
     }
 
     private String projectLabel() {
@@ -426,8 +435,11 @@ final class Chat {
     }
 
     void render(boolean latest) {
-        if (composerMenu != null && !unstarted() && (composerMenu.kind == ComposerMenu.Kind.PERMISSION ? !permissionAvailable()
-                : !a.usable() || !data.ready || data.running || !data.approvals.isEmpty())) composerMenu.close();
+        if (composerMenu != null && !unstarted() && composerMenu.showing()) {
+            if (composerMenu.kind == ComposerMenu.Kind.PERMISSION) {
+                if (!permissionAvailable()) composerMenu.close();
+            } else composerMenu.sync();
+        }
         scheduled = false;
         statusChanged = false;
         a.main.removeCallbacks(repaint);
@@ -450,10 +462,11 @@ final class Chat {
         older.setText(fetching ? "正在加载…" : "加载更早的消息");
         String tip = !a.usable() ? a.connectionLabel() : !data.issue.isEmpty() ? data.issue
                 : draftState.tool != null && data.ready && !data.composerTools ? "请移除已选工具或更新电脑端"
+                : data.running && !data.steerAttachments && !attachments.isEmpty() ? "当前电脑端需等本轮结束后才能发送附件"
                 : sending ? "正在发送…" : changing ? "正在切换…"
                 : data.running ? data.activity : "";
         progress.setText(tip);
-        progress.setVisibility(tip.isEmpty() || blank ? View.GONE : View.VISIBLE);
+        progress.setVisibility(tip.isEmpty() || (blank && attachments.isEmpty()) ? View.GONE : View.VISIBLE);
         if (activePrompt != null && (!data.approvals.containsKey(promptId) || !a.usable())) activePrompt.dialog.dismiss();
         if (data.approvals.isEmpty()) action.setVisibility(View.GONE);
         else {
@@ -477,6 +490,7 @@ final class Chat {
         controls();
     }
 
+    /** Freeze this edit before uploading so the acknowledgement cannot clear a newer draft. */
     private void submit() {
         if (!canSend()) return;
         if (data.isPending()) {
@@ -503,28 +517,31 @@ final class Chat {
         if (!docs.isEmpty() && !data.fileUploads) { u.toast("请先更新电脑端 PI Desktop"); return; }
         send.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
         sending = true;
-        if (docs.isEmpty()) sendPrompt(type, text, images, null);
+        Submission submission = new Submission(type, text, edit);
+        if (docs.isEmpty()) sendPrompt(submission, images, null);
         else {
             upload = new AttachmentUpload(a, data.file, docs, transfer::setText, id -> {
                 upload = null;
-                if (id == null || !a.current(this) || data.running || !data.ready || !data.approvals.isEmpty()) {
+                if (id == null || !a.current(this) || !ComposerActions.canFinishUpload(data, type)) {
                     if (id != null && a.current(this) && a.usable())
                         a.uploadCommand(data.file, obj("type", "upload_cancel", "uploadId", id), ignored -> {});
                     sending = false;
                     if (id != null) u.toast("会话已变化，附件未发送");
                     render(false);
-                } else sendPrompt(type, text, images, id);
+                } else sendPrompt(submission, images, id);
             });
             render(false);
             upload.start();
         }
     }
 
-    private void sendPrompt(String type, String text, JSONArray images, String uploadId) {
+    /** Send the selected turn action with its photos and optional single-use file batch. */
+    private void sendPrompt(Submission submission, JSONArray images, String uploadId) {
+        String text = submission.text();
         render(false);
         String body = text.isEmpty() ? (uploadId == null ? "[图片]" : "[附件]") : text;
         List<Attachment> submitted = new ArrayList<>(attachments);
-        JSONObject prompt = obj("type", type, "message", body, "images", images, "uploadId", uploadId,
+        JSONObject prompt = obj("type", submission.type(), "message", body, "images", images, "uploadId", uploadId,
                 "toolId", draftState.tool == null ? null : draftState.tool.id());
         a.command(data.file, prompt, result -> {
             sending = false;
@@ -537,7 +554,7 @@ final class Chat {
             if (result == null && uploadId != null && a.usable())
                 a.uploadCommand(data.file, obj("type", "upload_cancel", "uploadId", uploadId), ignored -> {});
             if (result != null) {
-                if (draft().trim().equals(text)) input.setText("");
+                if (edit == submission.edit()) input.setText("");
                 refreshCards();
             }
             render(false);
@@ -565,6 +582,7 @@ final class Chat {
         sheet.detail(a.selected.name + "  ·  " + a.connectionLabel() + "\n" + data.cwd + "\n"
                 + Conversation.kernel(data.backend) + "  ·  " + data.modelLabel());
         sheet.item("重新同步", false, () -> { if (a.usable()) a.refresh(); else a.connect(); });
+        sheet.item("用量统计", false, a.tools::usage);
         sheet.item(a.tools.powerLabel(), false, a.tools::power);
         if (a.usable() && data.ready) {
             sheet.item("协作任务与蜂群", false, this::agents);
@@ -770,7 +788,7 @@ final class Chat {
                 attachments.remove(item);
                 item.discard();
                 refreshCards();
-                controls();
+                render(false);
             }), 40, 44);
             remove.setImageDrawable(u.glyph("close", u.muted, 16));
             u.gap(cards, 7);
@@ -798,7 +816,8 @@ final class Chat {
                     processing = false;
                     attachments.addAll(added);
                     refreshCards();
-                    tray.post(() -> tray.fullScroll(View.FOCUS_RIGHT));
+                    // fullScroll can move focus from the editor to the remove button.
+                    tray.post(() -> tray.scrollTo(cards.getWidth(), 0));
                     render(false);
                 });
             } catch (Exception error) {

@@ -92,7 +92,7 @@ final class Conversation {
     JSONObject model = new JSONObject(), providers = new JSONObject();
     String cwd, title, backend, effort = "", issue = "", activity = "";
     boolean running, ready, hasMore, creating;
-    boolean fileUploads, fastMode, planMode, planSupported, composerTools, fullAccess, fullAccessSupported;
+    boolean fileUploads, steerAttachments, fastMode, planMode, planSupported, composerTools, fullAccess, fullAccessSupported;
     String permission = "";
     JSONArray acpModes = new JSONArray();
     JSONObject cursor;
@@ -191,6 +191,7 @@ final class Conversation {
         JSONObject current = state.optJSONObject("model");
         model = current == null ? new JSONObject() : current;
         fileUploads = payload.optBoolean("fileUploads");
+        steerAttachments = payload.optBoolean("steerAttachments");
         fastMode = state.optBoolean("fastMode");
         planMode = state.optBoolean("planMode");
         planSupported = payload.optBoolean("planModeSupported", state.has("planMode"));
