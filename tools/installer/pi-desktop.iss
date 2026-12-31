@@ -44,8 +44,10 @@ OutputBaseFilename=pi-desktop-setup-{#AppVersion}
 SetupIconFile=..\..\assets\icon.ico
 WizardStyle=modern
 WizardSizePercent=110
-; 压缩（lzma2 极限压缩对大体积 Electron 目录最划算，代价是编译稍慢）
-Compression=lzma2/ultra64
+; 压缩：分块并行，体积约增 4%，压缩耗时约为 ultra64 单线程的三分之一
+Compression=lzma2/max
+LZMANumBlockThreads=2
+LZMAUseSeparateProcess=yes
 SolidCompression=yes
 ; 卸载
 UninstallDisplayIcon={app}\{#AppExeName}

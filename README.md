@@ -291,7 +291,7 @@ PI Remote 安卓版 1.0.2 和配套网页可直接查看对话中的项目图片
 - 🎛️ 输入框右下角的「模型 + 推理等级」控件：弹层显示当前模型与思考强度，点任一行从右侧抽出抽屉式列表（模型按 provider 分组、可搜索；思考级别含自动档），列表与两行互不覆盖；未登录 Codex 账户时不显示 Fast 开关
 - ⚙️ 统一常规设置入口；用量、数据库、终端、通知中心、会话管理保留在顶栏直接打开
 - 🕐 输入框下方的运行指标行：`轮/步 · 输出 tok/s`、`会话 tokens · 缓存命中率`、`上下文占用`（占用环随百分比变色），悬停可看输入/输出/缓存读写明细、上下文总量与系统/工具/对话构成；没有数据时整行自动隐藏
-- ⬆️ 应用更新提示：启动与每 10 分钟自动检查（开发环境 `git fetch` main 分支 / 绿色版轮询更新服务器 latest.json），有更新时左栏底部工具区（会话 / Git / 数据库等视图都常驻）出现呼吸蓝点徽标与 toast，窗口不在前台时另推送系统通知；点击徽标打开更新弹窗（git：新提交列表 / 绿色版：版本号与更新说明），一键更新并自动重启；git 模式未提交改动自动 stash 暂存、更新后恢复（冲突时保留 stash 并明确提示）、失败自动回退 ORIG_HEAD，依赖清单有变化时先自动 `pnpm install` 再重启（避免更新后缺依赖启动即崩）；绿色版模式下载完整应用与运行时包，校验后退出，由辅助脚本备份、替换和验证文件并拉起新版本，失败时回滚
+- ⬆️ 应用更新提示：启动与每 5 分钟自动检查（开发环境 `git fetch` main 分支 / 绿色版轮询更新服务器 latest.json），有更新时左栏底部工具区（会话 / Git / 数据库等视图都常驻）出现呼吸蓝点徽标与 toast，窗口不在前台时另推送系统通知；点击徽标打开更新弹窗（git：新提交列表 / 绿色版：版本号与更新说明），一键更新并自动重启；git 模式未提交改动自动 stash 暂存、更新后恢复（冲突时保留 stash 并明确提示）、失败自动回退 ORIG_HEAD，依赖清单有变化时先自动 `pnpm install` 再重启（避免更新后缺依赖启动即崩）；绿色版模式下载完整应用与运行时包，校验后退出，由辅助脚本备份、替换和验证文件并拉起新版本，失败时回滚
 
 **自定义供应商与模型（models.json，全图形化编辑）**
 - 🔌 供应商表单：Base URL / API 类型（OpenAI Completions·Responses / Anthropic / Google）/ API Key / 自定义请求头 / 兼容模式，编辑时保留 oauth、modelOverrides 等未暴露字段
@@ -418,7 +418,7 @@ node tools/pack.js --update --update-url=https://你的服务器/update/<平台-
 
 ## GitHub 自动发布 Windows 和 macOS 安装包
 
-推送到 `xun2peng2-byte/pi-desktop` 的 `main` 分支后，`.github/workflows/windows-update.yml` 统一选择版本号，在 Windows x64、Apple 芯片 Mac 和 Intel Mac 上分别构建。Windows 用 Inno Setup 安装，macOS 挂载 DMG 并复制应用，检查处理器架构和应用签名。三个构建都通过 Pi RPC、实际启动和新建会话检查后才一起发布。也可以从 Actions 手动运行。连续推送时只发布仍在分支顶端的提交。
+推送到 `xun2peng2-byte/pi-desktop` 的 `main` 分支后，`.github/workflows/windows-update.yml` 统一选择版本号，在 Windows x64、Apple 芯片 Mac 和 Intel Mac 上分别构建。Windows 用 Inno Setup 安装，macOS 挂载 DMG 并复制应用，检查处理器架构和应用签名。三个构建都通过 Pi RPC、实际启动和新建会话检查后才一起发布。也可以从 Actions 手动运行。连续推送时取消旧构建，只发布分支顶端的提交。
 
 工作流以 `package.json` 版本为下限，若已有同版或更高的 GitHub Release，则递增补丁号。版本只写入本次构建目录。GitHub 更新使用独立的 Ed25519 密钥，私钥由 Actions Secret `PI_GITHUB_UPDATE_SIGNING_KEY_PEM` 提供，公钥固定在 `src/main/github-updates.js`，不与静态站点混用。
 
@@ -426,7 +426,7 @@ node tools/pack.js --update --update-url=https://你的服务器/update/<平台-
 
 ### Mac 客户端更新
 
-Mac 版默认从公开的 GitHub Releases 检查更新，无需 Git 或 GitHub 登录。应用启动约 8 秒后检查，之后每 10 分钟检查一次。发现新版本时会显示应用内提醒，窗口在后台时也会请求系统通知。可以在「关于」中手动检查。
+Mac 版默认从公开的 GitHub Releases 检查更新，无需 Git 或 GitHub 登录。应用启动约 8 秒后检查，之后每 5 分钟检查一次。发现新版本时会显示应用内提醒，窗口在后台时也会请求系统通知。可以在「关于」中手动检查。
 
 客户端先验证发布清单签名和版本标签，再按当前架构选择 Apple 芯片或 Intel 安装包。点击下载后，客户端会核对文件大小和 SHA-256，通过校验后打开「下载」中的 DMG。下载期间会话继续运行。请在任务结束后退出旧版，将磁盘映像中的 PI Desktop 拖入「应用程序」替换，再重新打开。GitHub 的发布清单签名和 Apple 的应用签名、公证是两套独立校验。
 
@@ -436,7 +436,7 @@ Mac 版默认从公开的 GitHub Releases 检查更新，无需 Git 或 GitHub �
 
 首次发布、运行时构建输入变化或手动选中 Actions 的 `refresh_runtime` 时会重建运行时基准。普通推送复用最近一次基准中已验签的 Pi、Node、SSH 和 Git Bash，另发累计增量包 `patch-<版本>.zip`。新版客户端优先下载增量包，在临时目录中校验并复用未变的文件。只有本机文件缺失或校验不匹配时，才需要读取缓存或下载对应的基准包。请保留基准发布及附件。旧版客户端仍可通过 Latest 获取完整更新包。
 
-私有仓库需要本机 Git 已保存有仓库读取权限的 GitHub 登录，也可通过 `PI_DESKTOP_GITHUB_TOKEN` 指定仅授予此仓库 Contents 读取权限的令牌。不要把令牌写入安装包或 `update.json`。客户端启动约 8 秒后检查，此后每 10 分钟检查一次，也可以从“关于”手动检查。用户确认“更新并重启”后才下载安装。
+私有仓库需要本机 Git 已保存有仓库读取权限的 GitHub 登录，也可通过 `PI_DESKTOP_GITHUB_TOKEN` 指定仅授予此仓库 Contents 读取权限的令牌。不要把令牌写入安装包或 `update.json`。客户端启动约 8 秒后检查，此后每 5 分钟检查一次，也可以从“关于”手动检查。用户确认“更新并重启”后才下载安装。
 
 老版客户端需要先安装一次带 GitHub 更新器的 Windows 包。新版本的 `resources/app/update.json` 指向 `https://api.github.com/repos/xun2peng2-byte/pi-desktop/releases/latest`。如曾设置 `PI_DESKTOP_UPDATE_URL`，环境变量会优先于包内配置。
 

@@ -157,6 +157,11 @@ async function publish() {
     if (file.size !== expected.size || file.sha256 !== expected.sha256) throw new Error("Installer checksum mismatch: " + expected.url);
   }
   const tag = "v" + manifest.version;
+  // 上传途中被新推送取消的构建会留下同版本的残缺草稿，先删除，避免误公开。
+  const releases = JSON.parse(gh("api", "--paginate", "--slurp", "repos/{owner}/{repo}/releases?per_page=100")).flat();
+  for (const stale of releases.filter(r => r.draft && r.tag_name === tag)) {
+    gh("api", "--method", "DELETE", "repos/{owner}/{repo}/releases/" + stale.id);
+  }
   // 全部附件上传到草稿后再一并公开。
   gh("release", "create", tag, "--target", sha, "--title", "PI Desktop " + tag,
     "--notes=" + releaseNotes(manifest), "--draft", ...installers.map(item => path.join(dist, item.url)),

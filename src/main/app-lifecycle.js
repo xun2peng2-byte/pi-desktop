@@ -52,10 +52,13 @@ function schedulePiMaintenance({ startupWarmup, piMaintenance, smokeLog }) {
   return () => { stopped = true; clearTimeout(timer); };
 }
 
+// 每次检查向 GitHub API 发 2 个请求，未登录时每个 IP 每小时限 60 个，不宜再缩短。
+const UPDATE_CHECK_INTERVAL_MS = 5 * 60 * 1000;
+
 function scheduleUpdateChecks(checkForUpdatesAndNotify) {
   const check = () => Promise.resolve().then(checkForUpdatesAndNotify).catch(error => console.warn(errorText(error)));
   const initial = setTimeout(check, 8000);
-  const recurring = setInterval(check, 10 * 60 * 1000);
+  const recurring = setInterval(check, UPDATE_CHECK_INTERVAL_MS);
   initial.unref?.();
   recurring.unref?.();
   return () => { clearTimeout(initial); clearInterval(recurring); };

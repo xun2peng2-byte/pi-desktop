@@ -11,7 +11,7 @@ on:
 
 concurrency:
   group: pi-desktop-windows-release
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -70,17 +70,9 @@ jobs:
       - name: Prepare and verify Pi runtime
         run: node -e "require('./tools/pi-runtime').ensureHealthyVendored().catch(e => { console.error(e.message); process.exitCode = 1 })"
       - name: Build native macOS app and drag-to-install disk image
-        run: node tools/pack.js --dmg --zip
+        run: node tools/pack.js --dmg
       - name: Mount DMG, copy, verify and start the installed app
         run: bash .github/scripts/check-macos.sh
-      # The personal update feed requires the original .app ZIP, including symlinks.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: site-update-${{ matrix.arch }}-${{ env.RELEASE_VERSION }}
-          path: release/pi-desktop-darwin-${{ matrix.arch }}.zip
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-${{ matrix.arch }}-${{ env.RELEASE_VERSION }}
@@ -141,6 +133,43 @@ jobs:
           path: |
             release/github/
             release/plan.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  # The personal update feed needs the .app as a ZIP, including symlinks. Built from the
+  # verified DMGs in parallel with the release so it never delays publishing.
+  site-update:
+    needs: [plan, macos]
+    runs-on: macos-26
+    timeout-minutes: 15
+    env:
+      RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: macos-*-${{ env.RELEASE_VERSION }}
+          path: release
+          merge-multiple: true
+      - name: Repack the verified apps as ZIP
+        run: |
+          for arch in arm64 x64; do
+            volume="$(mktemp -d "$RUNNER_TEMP/pi-volume.XXXXXX")"
+            hdiutil attach -readonly -nobrowse -mountpoint "$volume" "release/pi-desktop-mac-$arch.dmg"
+            ditto -c -k --sequesterRsrc --keepParent "$volume/PI Desktop.app" "release/pi-desktop-darwin-$arch.zip"
+            hdiutil detach "$volume"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site-update-arm64-${{ env.RELEASE_VERSION }}
+          path: release/pi-desktop-darwin-arm64.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site-update-x64-${{ env.RELEASE_VERSION }}
+          path: release/pi-desktop-darwin-x64.zip
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
