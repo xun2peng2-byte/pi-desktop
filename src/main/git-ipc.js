@@ -4,7 +4,7 @@ const { errorResult } = require("./ipc-result");
 const conflicts = require("./git-conflicts");
 const cloner = require("./git-clone");
 
-function registerGitIpc({ getProjects = () => [], automation, ipcMain, app, git, operations, packager, publisher, getCwd, contextCwds, dialog, BrowserWindow, getWindow }) {
+function registerGitIpc({ bashReady, getProjects = () => [], automation, ipcMain, app, git, operations, packager, publisher, getCwd, contextCwds, dialog, BrowserWindow, getWindow }) {
   ipcMain.handle("gitproj:setContext", (event, cwd) => {
     if (typeof cwd === "string" && cwd.trim()) contextCwds.set(event.sender.id, cwd.trim());
     else contextCwds.delete(event.sender.id);
@@ -13,6 +13,7 @@ function registerGitIpc({ getProjects = () => [], automation, ipcMain, app, git,
 
   const invoke = async (event, action, args = []) => {
     try {
+      if (bashReady) await bashReady;
       return await action(getCwd(event.sender), ...args);
     } catch (error) {
       return errorResult(error);
@@ -24,6 +25,7 @@ function registerGitIpc({ getProjects = () => [], automation, ipcMain, app, git,
   const invokeAtCwd = async (cwd, action, args = []) => {
     if (typeof cwd !== "string" || !cwd.trim()) return { ok: false, error: "无效项目目录" };
     try {
+      if (bashReady) await bashReady;
       return await action(cwd.trim(), ...args);
     } catch (error) {
       return errorResult(error);
@@ -98,9 +100,12 @@ function registerGitIpc({ getProjects = () => [], automation, ipcMain, app, git,
   };
   ipcMain.handle("gitproj:cloneDefaults", (_event, hintCwd) => wrap(() => cloner.defaults(hintCwd, app.getPath("home"))));
   ipcMain.handle("gitproj:cloneInspect", (_event, target) => wrap(() => cloner.inspectTarget(target)));
-  ipcMain.handle("gitproj:clone", (event, payload) => wrap(() => cloner.clone(payload, (progress) => {
-    if (!event.sender.isDestroyed()) event.sender.send("git:cloneEvent", progress);
-  })));
+  ipcMain.handle("gitproj:clone", (event, payload) => wrap(async () => {
+    if (bashReady) await bashReady;
+    return cloner.clone(payload, (progress) => {
+      if (!event.sender.isDestroyed()) event.sender.send("git:cloneEvent", progress);
+    });
+  }));
   ipcMain.handle("gitproj:cloneCancel", (_event, id) => wrap(() => cloner.cancel(id)));
   ipcMain.handle("gitproj:pickCloneDir", (event, defaultPath) => wrap(async () => {
     if (!dialog) return { ok: false, error: "当前环境不支持选择目录" };

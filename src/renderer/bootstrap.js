@@ -132,10 +132,10 @@ async function boot() {
   // 启动阶段发现的降级（例如 Pi 运行时补丁未生效）：主进程只能写日志，用户可见提示在这里补。
   for (const warning of info.startupWarnings || []) toast(warning, "error", 12000);
   const appearanceReady = loadStartupAppearance(info.appearance);
-  if (!info.piFound) {
+  if (!info.piFound && !info.packaged) {
     await appearanceReady;
     bootError(
-      "找不到 pi CLI。\n\n请先全局安装：\n  npm i -g @earendil-works/pi-coding-agent\n\n然后重新打开 PI Desktop。"
+      "缺少项目内的 Pi 组件。请在开发目录运行 pnpm start 重新准备运行环境。"
     );
     return;
   }
@@ -206,7 +206,9 @@ async function boot() {
 }
 
 boot().catch((error) => {
-  bootError(`启动失败：${errorText(error)}\n\n请重新打开 PI Desktop。`);
+  const help = "启动未完成。请关闭并重新打开 PI Desktop，若仍无法启动，请用最新安装包覆盖安装。";
+  if (els.boot.classList.contains("hidden")) showErrorToast(help, errorText(error));
+  else bootError(help);
 });
 
 // DEV_WORKBENCH_BEGIN

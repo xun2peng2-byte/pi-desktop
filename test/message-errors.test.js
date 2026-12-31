@@ -27,3 +27,12 @@ test("getAssistantErrorText falls back only when details are absent", () => {
   assert.equal(getAssistantErrorText({}), "未知错误");
   assert.equal(getAssistantErrorText(null), "未知错误");
 });
+
+test("没有密钥时给出设置入口，技术路径仅保存在详情中", () => {
+  const raw = "No API key found for the selected model. Use /login. See: D:\\PI Desktop\\docs\\models.md";
+  const result = require("../src/renderer/message-errors").presentation(raw);
+  assert.equal(result.action, "settings");
+  assert.match(result.text, /登录订阅账号/);
+  assert.doesNotMatch(result.text, /login|models.md/);
+  assert.equal(result.details, raw);
+});

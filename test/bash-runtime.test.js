@@ -118,3 +118,9 @@ test("bundler 只在生成了运行时后才报告就绪", () => {
     assert.ok(fs.existsSync(bundler.gitPath()));
   }
 });
+
+test("Windows 打包工具只补充进程 PATH，保留已安装工具的顺序", () => {
+  const env = { Path: "C:\\Windows;D:\\Git\\cmd" };
+  bashRuntime.appendToolPaths(env, ["d:\\git\\CMD", "D:\\软件 目录\\node", "D:\\软件 目录\\node"]);
+  assert.deepEqual(env, { Path: "C:\\Windows;D:\\Git\\cmd;D:\\软件 目录\\node" });
+});

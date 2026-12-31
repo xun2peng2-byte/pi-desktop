@@ -36,6 +36,7 @@ function registerExtensions(deps) {
 
 function registerGit(deps) {
   deps.registerGitIpc({
+    bashReady: deps.bashReady,
     ipcMain: deps.ipcMain,
     app: deps.app,
     git: deps.git,

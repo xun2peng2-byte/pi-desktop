@@ -2084,6 +2084,13 @@ async function submitComposer(owner, complementary, unlock) {
       return false;
     }
     if (!text && !atts.length) return false;
+    // 首次连接可能在用户按回车之后才完成。没有模型时不要创建失败的请求或暂停后续队列。
+    if (!compact && state.connected && state.models?.length === 0 && !state.isStreaming) {
+      if (staged) restoreSubmittedComposer();
+      toast("请先登录订阅账号或添加 API Key。消息已保留，连接后再按回车发送。", "info", 5000);
+      await window.openProviderManager({ page: "accounts" });
+      return false;
+    }
     const target = { cwd: state.cwd, file: state.activeFile, session: state.session };
     if (compact) {
       if (state.isStreaming || state.runPhase === "compacting") {

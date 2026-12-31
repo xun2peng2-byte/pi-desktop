@@ -16,11 +16,14 @@ MCowBQYDK2VwAyEAtaDZVwTjsBis2SZmvQtyvWXUngWCm3/EjD9Sny9qwN8=
 const LOGIN_HELP = "请确认有权读取此仓库，必要时设置 PI_DESKTOP_GITHUB_TOKEN。";
 const CDN = new Set(["https://release-assets.githubusercontent.com", "https://objects.githubusercontent.com"]);
 
-/** Mac 公开发布无需 Git 登录。Windows 保留既有私有仓库登录支持。 */
+/** 公开发布不依赖系统 Git。Windows 私有渠道仍可使用已有凭据。 */
 function getCredential() {
-  if (process.env.PI_DESKTOP_GITHUB_TOKEN?.trim()) return process.env.PI_DESKTOP_GITHUB_TOKEN.trim();
+  return process.env.PI_DESKTOP_GITHUB_TOKEN?.trim() || null;
+}
+
+function gitCredential() {
   if (process.platform === "darwin") return null;
-  return new Promise((resolve, reject) => {
+  return new Promise(resolve => {
     const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" };
     delete env.GIT_ASKPASS;
     delete env.SSH_ASKPASS;
@@ -29,11 +32,10 @@ function getCredential() {
       cwd: __dirname, env, windowsHide: true, timeout: 15000, maxBuffer: 65536, encoding: "utf8",
     }, (error, stdout) => {
       const token = !error && stdout.match(/^password=(.+)$/m)?.[1];
-      if (!token) reject(new Error(LOGIN_HELP));
-      else resolve(token);
+      resolve(token || null);
     });
-    child.stdin.on("error", () => { /* 进程退出由回调处理 */ });
-    child.stdin.end("url=https://github.com/" + REPOSITORY + ".git\n\n");
+    child.stdin?.on("error", () => { /* 进程退出由回调处理 */ });
+    child.stdin?.end("url=https://github.com/" + REPOSITORY + ".git\n\n");
   });
 }
 
@@ -62,19 +64,29 @@ async function request(url, token, { timeout, fetchFn }) {
     ...(token ? { Authorization: "Bearer " + token } : {}),
   };
   let response = await fetchFn(url, { headers, redirect: "manual", signal });
+  if (!token && [401, 403, 404].includes(response.status) && process.platform === "win32") {
+    const saved = await gitCredential();
+    if (saved) {
+      await response.body?.cancel();
+      return request(url, saved, { timeout, fetchFn });
+    }
+  }
   if (binary && response.status === 302) {
     const target = new URL(response.headers.get("location"));
     if (!CDN.has(target.origin) || target.username || target.password) throw new Error("GitHub 下载重定向地址无效");
     // CDN 地址自带临时签名。禁止携带仓库凭据，也不将临时地址交给渲染进程。
     response = await fetchFn(target.href, { redirect: "error", signal });
   }
-  return requireSuccess(response, binary);
+  return requireSuccess(response, binary, token);
 }
 
 /** 把 GitHub 的权限、配额和 HTTP 异常转换为更新对话框可读的错误。 */
-function requireSuccess(response, binary) {
+function requireSuccess(response, binary, token) {
   if (response.status === 403 && response.headers.get("x-ratelimit-remaining") === "0") {
-    throw new Error("GitHub 请求额度已用尽，请稍后重试或设置 PI_DESKTOP_GITHUB_TOKEN。");
+    throw new Error("此网络的 GitHub 更新检查次数已用完，请一小时后重试。可以继续使用当前版本。");
+  }
+  if (!token && [401, 403, 404].includes(response.status)) {
+    throw new Error("暂时无法访问 GitHub 发布页，请检查网络后重试。可以继续使用当前版本。");
   }
   if (response.status === 404 && !binary) {
     throw new Error("没有可见的 GitHub 正式版。" + LOGIN_HELP);

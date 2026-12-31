@@ -42,19 +42,33 @@ function createTerminalServices({ app, ipcMain, configStore, defaultEmptyProject
     bundledBashPath: bashRuntime.resolveBashRuntime({ appRoot: APP_ROOT }).bashPath,
     suggestMode: terminalSuggestMode,
   });
-  terminalManager.registerIpc(ipcMain);
+  if (app.isPackaged && process.platform === "win32") {
+    try {
+      const node = require("../../tools/node-runtime").nodeExeAt(path.join(APP_ROOT, "runtime", "node"));
+      if (fs.existsSync(node)) bashRuntime.appendToolPaths(process.env, [path.dirname(node)]);
+    } catch (error) {
+      // 元数据损坏时仍由启动自检处理，不能在窗口打开前终止主进程。
+      smokeLog(error.message);
+    }
+  }
   // 在 Pi 维护进程执行同步自检期间流式解压，不阻塞主线程或等待代理配置。
   const bashReady = app.isPackaged && process.platform === "win32"
     ? require("../../tools/prepare-bash").prepareBash(APP_ROOT, process.env.PI_DESKTOP_RUNTIME_ROOT)
       .then(file => {
-        if (file) terminalManager.setBundledBashPath(file);
-        if (file) smokeLog("startup Git Bash ready");
-      }, error => {
+        if (!file) return;
+        terminalManager.setBundledBashPath(file);
+        const { root } = bashRuntime.resolveBashRuntime({ appRoot: APP_ROOT, bundledBashPath: file });
+        const cmd = path.join(root, "cmd");
+        bashRuntime.appendToolPaths(process.env, [fs.existsSync(path.join(cmd, "git.exe")) ? cmd : path.join(root, "mingw64", "bin")]);
+        smokeLog("startup Git Bash ready");
+      }).catch(error => {
         smokeLog(error.message);
-        startup.startupWarnings.push(error.message);
-        sendToRenderer("pi:event", { type: "extension_ui_request", method: "notify", notifyType: "warning", message: error.message });
+        const message = "内置 Git 工具准备失败，部分项目操作可能不可用。请检查系统盘空间后重启，仍然失败可重新下载安装包覆盖安装。";
+        startup.startupWarnings.push(message);
+        sendToRenderer("pi:event", { type: "extension_ui_request", method: "notify", notifyType: "warning", message });
       })
     : null;
+  terminalManager.registerIpc(ipcMain, bashReady);
   const terminalSwarm = new TerminalSwarmService({
     terminalManager,
     antigravityService: antigravityAcp,

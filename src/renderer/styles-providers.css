@@ -55,6 +55,9 @@
 
 /* ---------------- 订阅账号 ---------------- */
 .prov-accounts { display: grid; gap: 12px; }
+.prov-optional { font-size: var(--fs-md); color: var(--text-dim); }
+.prov-optional summary, .prov-error summary { cursor: pointer; padding-block: 6px; }
+.prov-optional p { margin: 8px 0 12px; }
 .prov-account { border: 0.5px solid var(--border-strong); border-radius: var(--r-lg); background: var(--tint); overflow: hidden; }
 .prov-account[data-state="connected"] { background: transparent; }
 .prov-account-head { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; column-gap: 14px; padding: 16px; }

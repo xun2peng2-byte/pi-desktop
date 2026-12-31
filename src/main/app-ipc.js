@@ -114,6 +114,7 @@ function registerInitIpc({ ipcMain, app, getStartupRecoveryResult, getStartupWar
     } = resolveInitialCapabilities(config, modelsStore, antigravityAcp);
     return {
       piFound: !!cliPath,
+      packaged: !!app.isPackaged,
       cliPath,
       cwd: resolveStartupCwd(),
       emptyProjectCwd,

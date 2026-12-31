@@ -277,9 +277,14 @@ async function openProviderManager(options = {}) {
   if (options.page) pvState.page = options.page;
   pvState.ccs = null;
   setPanel('<div class="pv-loading"><span class="spinner"></span><span>正在读取配置…</span></div>');
-  await loadProviderData();
+  try {
+    await loadProviderData();
+  } catch (error) {
+    pvState.data = { error: errorText(error) };
+  }
   if (!pvState.page) pvState.page = defaultProviderPage();
   renderCurrentPage();
+  if (options.addProvider && pvState.page === "providers" && pvState.data && !pvState.data.error) renderAddView();
 }
 
 async function closeProviderManager() {
@@ -488,9 +493,17 @@ async function reloadProviderManager() {
 
 /** 保存、登录、删除之后统一处理：应用热重启返回的 bundle、刷新模型选择器，再重读配置。 */
 async function afterModelsChange(res, message, { hotRestart = true } = {}) {
-  if (res.bundle) applyConnectData(res.bundle);
+  const firstSetup = state.models?.length === 0;
+  if (res.bundle) {
+    // 第一次配置会重建空会话并更换文件名。只在同一目录的两个空会话间接续草稿。
+    const adoptDraft = firstSetup && !state.activeMsgCount && state.cwd === res.bundle.cwd
+      && !res.bundle.history?.total && !res.bundle.messages?.length;
+    applyConnectData(res.bundle, { adoptDraft });
+  }
   if (res.catalogWarning) {
     showErrorToast(message, res.catalogWarning);
+  } else if (firstSetup && state.models?.length) {
+    toast("模型已连接，可以返回对话发送消息。", "success", 3500);
   } else if (res.bundle) {
     toast(hotRestart && res.restarted ? `${message}，Pi 已热重启` : `${message}，模型列表已更新`, "info", 3500);
   } else {
@@ -541,20 +554,19 @@ function chatgptAccountCard() {
   const piActions = waiting ? waitingActions("chatgpt")
     : connected ? '<button class="btn prov-small" type="button" data-act="chatgpt-logout"' + disabled + '>退出 Pi 账号</button>'
       : '<button class="btn btn-send" type="button" data-act="chatgpt-login"' + disabled + '>' +
-        (saved.length ? "添加其他账号" : "授权 Pi") + '</button>';
+        (saved.length ? "添加其他账号" : "使用 ChatGPT 登录") + '</button>';
   const preferCodex = codex?.installed && !codex.connected && state.kernels?.mode !== "pi";
   const codexLogin = pvState.login === "codex" ? waitingActions("codex")
     : '<button class="btn btn-send" type="button" data-act="codex-login"' + disabled + '>使用 ChatGPT 登录 Codex</button>';
   const actions = preferCodex ? codexLogin : piActions;
   let body = "";
-  if (codex) {
+  if (codex?.installed) {
     const version = codex.version ? " · v" + esc(codex.version) : "";
     const detail = codex.connected
       ? (connected && !codex.sameAccount ? "与 Pi 登录的账号不同。自动模式会分开列出两个账号的模型。"
         : "已用 ChatGPT 登录，自动模式优先使用 Codex。") + "可用 " + codex.models.length + " 个模型。"
       : esc(codex.error || "连接官方 CLI 后，可用 Codex 执行订阅模型。");
-    const action = !codex.installed ? '<button class="btn prov-small" type="button" data-act="codex-install">安装指引 ↗</button>'
-      : codex.connected || preferCodex ? '<button class="btn prov-small" type="button" data-act="codex-refresh"' + disabled + '>重新检测</button>' : codexLogin;
+    const action = codex.connected || preferCodex ? '<button class="btn prov-small" type="button" data-act="codex-refresh"' + disabled + '>重新检测</button>' : codexLogin;
     body += accountOption("Codex 内核" + version, detail, action);
     if (preferCodex) body += accountOption("Pi 内核", "需要内置扩展时，可使用独立的 Pi 订阅授权。", piActions);
   }
@@ -582,7 +594,7 @@ function chatgptAccountCard() {
     ? "Pi 的订阅授权和 Codex CLI 的登录独立管理。退出 Pi 不会退出 Codex。"
     : saved.length ? "选择之前的账号继续使用，也可以添加其他账号。"
       : codex?.connected ? "已连接官方 Codex。需要 Pi 扩展时，可另外授权 Pi 使用套餐。"
-        : "用 ChatGPT 登录 Codex，或单独授权 Pi 使用你的订阅。";
+        : "点击登录后，在浏览器完成授权，再回到这里。使用内置 Pi 无需另装 Codex。";
   return accountCard({ id: "chatgpt", state: connected || codex?.connected ? "connected" : "idle", logo: logoTile("chatgpt", ICONS.chat),
     title: "ChatGPT", pill: connected || codex?.connected ? pill("ok", codex?.connected ? "Codex 已连接" : "Pi 已登录") : "", desc, actions, body });
 }
@@ -721,7 +733,7 @@ function googleAccountCard() {
     ? `可用模型：${esc(models.slice(0, 6).join("、"))}${models.length > 6 ? ` 等 ${models.length} 个` : ""}`
     : "已连接官方 Antigravity ACP 运行时";
   const desc = !installed
-    ? "通过 Google 官方 Antigravity CLI（agy acp）接入，支持 Google AI Pro / Ultra 订阅额度。请先安装官方 CLI，再回到此处登录。"
+    ? "仅使用 Antigravity 时才需要安装。其他登录方式和 API Key 可以直接使用。"
     : failed && !connected
       ? esc(acp.error || "Antigravity ACP 状态探测失败")
       : connected
@@ -729,7 +741,7 @@ function googleAccountCard() {
         : `已检测到 ${esc(versionText)} · 通过官方 ACP 登录使用 Google AI Pro / Ultra 订阅，凭据完全由官方客户端托管`;
 
   const cardPill = !installed
-    ? pill("", "未安装 agy")
+    ? pill("", "可选")
     : connected
       ? pill("ok", "已连接 · 官方 ACP")
       : failed
@@ -769,8 +781,13 @@ function goAccountCard() {
 }
 
 function renderAccountsPage() {
-  const body = pageHead("订阅账号", "自动模式优先用 Codex 和 Google Antigravity。登录分别由各自的官方客户端管理，可以在聊天框的模型菜单中固定内核。") +
-    `<div class="prov-accounts">${chatgptAccountCard()}${googleAccountCard()}${googleUltraAccountCard()}${goAccountCard()}</div>`;
+  const optionalCodex = pvState.data.codex?.installed ? "" :
+    '<p>想使用独立的 Codex 内核？<button class="prov-link" type="button" data-act="codex-install">查看安装说明 ↗</button> <button class="prov-link" type="button" data-act="codex-refresh">重新检测</button></p>';
+  const agyInstalled = pvState.data.antigravityAcp?.installed;
+  const optional = optionalCodex || !agyInstalled
+    ? '<details class="prov-optional"><summary>其他可选工具（无需安装即可聊天）</summary>' + optionalCodex + (agyInstalled ? "" : googleAccountCard()) + '</details>' : "";
+  const body = pageHead("订阅账号", "选择已有订阅的服务，在浏览器中完成登录。如果服务商给了你密钥，请选择左侧的「API 供应商」。") +
+    '<div class="prov-accounts">' + chatgptAccountCard() + (agyInstalled ? googleAccountCard() : "") + googleUltraAccountCard() + goAccountCard() + optional + '</div>';
   const panel = setPanel(body);
   panel.onclick = onAccountsClick;
   const goKey = panel.querySelector("#go-key");
@@ -839,7 +856,12 @@ async function runAccountLogin(kind, call, options = {}) {
   pvState.login = null;
   if (!res || !res.ok) {
     const message = (res && res.error) || "登录失败";
-    if (!/取消|cancel|abort/i.test(message)) showErrorToast(`${label} 登录失败`, res && res.detail ? `${message}\n${res.detail}` : message);
+    if (!/取消|cancel/i.test(message)) {
+      const help = /fetch failed|network|timeout|超时|econn|enotfound|abort/i.test(message)
+        ? "请检查网络并重新登录。若浏览器已完成授权，请确认它和 PI Desktop 在同一台电脑上。"
+        : "请在浏览器完成授权，并确认账号有可用的模型权限。也可以改用 API Key。";
+      showErrorToast(label + " 登录未完成。" + help, res?.detail ? message + "\n" + res.detail : message);
+    }
     rerenderAccountsIfVisible();
     return;
   }
@@ -1508,7 +1530,7 @@ function renderAddResult() {
   const a = pvState.add;
   if (a.busy) return '<div class="pv-loading"><span class="spinner"></span><span>正在连接接口并识别模型…</span></div>';
   if (a.error) {
-    return `<div class="prov-error" role="alert">${esc(a.error)}<div class="prov-error-actions">` +
+    return `<div class="prov-error" role="alert">${esc(a.error)}${a.detail ? `<details><summary>查看详情</summary>${esc(a.detail)}</details>` : ""}<div class="prov-error-actions">` +
       `<button class="btn prov-small" type="button" data-act="detect">重试</button><button class="btn prov-small" type="button" data-act="manual">改为手动配置</button></div></div>`;
   }
   if (!a.result) return "";
@@ -1583,11 +1605,19 @@ async function detectAddProvider() {
   }
   Object.assign(a, { busy: true, error: "", result: null });
   drawAddView();
-  const res = await api.detectProvider({ baseUrl: a.baseUrl, apiKey: a.apiKey });
+  let res;
+  try { res = await api.detectProvider({ baseUrl: a.baseUrl, apiKey: a.apiKey }); }
+  catch (error) { res = { ok: false, error: errorText(error) }; }
   if (pvState.add !== a) return;
   a.busy = false;
   if (!res || !res.ok) {
-    a.error = `${(res && res.error) || "识别失败"}。请检查地址和 Key；接口不提供模型列表时可以改为手动配置。`;
+    const reason = res?.error || "";
+    if (/401|403|权限|无效的.*key/i.test(reason)) a.error = "服务商拒绝了密钥。请重新复制完整的 API Key，确认它和接口地址来自同一家服务商。";
+    else if (/429|rate.?limit/i.test(reason)) a.error = "请求太频繁，请稍后重试，或到服务商网站查看可用额度。";
+    else if (/404|405|模型列表/.test(reason)) a.error = "没有找到模型列表。请检查接口地址是否需要以 /v1 结尾。如果服务商只提供模型名称，请点「手动配置」。";
+    else if (/network|fetch failed|econn|enotfound|timeout|超时|网络/i.test(reason)) a.error = "无法连接服务。请检查接口地址和网络。使用本地模型时，请先启动本地服务。";
+    else a.error = "无法识别接口。请核对服务商提供的接口地址，或改用手动配置。";
+    a.detail = a.apiKey ? reason.replaceAll(a.apiKey, "••••") : reason;
     drawAddView();
     return;
   }
@@ -1619,7 +1649,11 @@ async function saveDetectedProvider(button) {
   if (a.name.trim()) config.name = a.name.trim();
   if (a.apiKey) config.apiKey = a.apiKey;
   button.disabled = true;
-  const res = await api.saveProviderFamily(id, { [id]: config });
+  const firstSetup = state.connected && state.models?.length === 0;
+  const originalCwd = state.cwd;
+  let res;
+  try { res = await api.saveProviderFamily(id, { [id]: config }); }
+  catch (error) { res = { ok: false, error: errorText(error) }; }
   if (!res || !res.ok) {
     button.disabled = false;
     showErrorToast((res && res.error) || "保存失败", res && res.detail);
@@ -1628,6 +1662,10 @@ async function saveDetectedProvider(button) {
   pvState.add = null;
   pvState.page = "providers";
   await afterModelsChange(res, `已添加「${config.name || id}」`);
+  if (firstSetup && state.cwd === originalCwd && state.models?.some(model => model.provider === id)
+      && pvState.page === "providers" && !pvState.add && !pvDraft) {
+    await closeProviderManager();
+  }
 }
 
 // ---------------------------------------------------------------------------

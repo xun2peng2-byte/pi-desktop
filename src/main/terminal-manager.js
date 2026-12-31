@@ -447,20 +447,22 @@ class TerminalManager {
     };
   }
 
-  registerIpc(ipcMain) {
+  registerIpc(ipcMain, toolsReady = null) {
     // 异步预热 Windows 注册表 PATH 缓存，避免首次新建终端或键入校验时主线程阻塞
     if (this.platform === "win32" && this.env === process.env) {
       this.refreshWindowsRegistryPathsAsync().catch(() => {});
     }
     ipcMain.handle("terminal:create", async (event, payload) => {
       try {
-        await this.ensureWindowsRegistryPathsAsync();
+        await Promise.all([this.ensureWindowsRegistryPathsAsync(), toolsReady]);
         return { ok: true, ...this.create(event.sender, payload) };
       } catch (error) {
         return { ok: false, error: errorText(error) };
       }
     });
-    ipcMain.handle("terminal:profiles", () => this.result(() => this.listProfiles()));
+    ipcMain.handle("terminal:profiles", () => toolsReady
+      ? toolsReady.then(() => this.result(() => this.listProfiles()))
+      : this.result(() => this.listProfiles()));
     // 每次按键一条消息：单向发送，不为每个字符往返一次 Promise；会话已结束等失败直接忽略。
     ipcMain.on("terminal:write", (event, id, data) => { this.result(() => this.write(event.sender, id, data)); });
     // 渲染层消费终端数据后的轻量背压回执，用于高吞吐流控（pause/resume）

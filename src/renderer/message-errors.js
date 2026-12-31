@@ -14,6 +14,9 @@
 
   function explain(value) {
     const raw = getAssistantErrorText({ errorMessage: value });
+    if (/no api key found|missing api key|no model selected/i.test(raw)) {
+      return { text: "请先登录订阅账号或填写服务商提供的 API Key，然后重新发送。", action: "settings", label: "连接模型" };
+    }
     if (/\b(?:429|rate.?limit|too many requests|quota exceeded)\b/i.test(raw)) {
       return { text: `请求过于频繁，请稍后继续。\n${raw}`, action: "continue", label: "继续" };
     }

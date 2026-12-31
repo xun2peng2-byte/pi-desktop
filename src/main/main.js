@@ -850,6 +850,7 @@ function initDeferredServices() {
   worktreeServiceRef = worktreeService;
   registerWorktreeIpc({ ipcMain, service: worktreeService, store: worktreeStore });
   const platformIpc = registerPlatformIpc({
+    bashReady,
     automation,
     piServices,
     filePreview,

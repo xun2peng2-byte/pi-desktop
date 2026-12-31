@@ -1223,6 +1223,14 @@ pi-chat-image .message-image-trigger:hover { transform: none; box-shadow: var(--
 .chat-empty b { color: var(--text); font-weight: 550; }
 .empty-model-setup { display: flex; flex-direction: column; align-items: center; gap: 12px; margin-top: 12px; color: var(--text-dim); }
 
+.empty-model-setup p { margin: 0; }
+.empty-model-actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+.empty-model-setup small { font-size: var(--fs-sm); line-height: 1.6; }
+@media (max-height: 580px) {
+  .empty-model-setup small { display: none; }
+  .chat-surface.is-empty::after { height: 0; }
+}
+
 /* widget / 队列 */
 .widget-area { max-width: var(--content-w); margin: 4px auto 0; width: calc(100% - 48px); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--bg-panel); padding: 10px 14px; font-family: var(--mono); font-size: var(--fs-sm); color: var(--text-dim); white-space: pre-wrap; }
 

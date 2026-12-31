@@ -121,11 +121,13 @@ jobs:
       - name: Install and start PI Desktop on a clean runner
         run: |
           $setup = Join-Path $env:PI_DESKTOP_RELEASE_DIR 'github\pi-desktop-setup-win-x64.exe'
-          $destination = Join-Path $env:RUNNER_TEMP 'PI Desktop'
+          $destination = Join-Path $env:RUNNER_TEMP '试装 PI Desktop'
           $process = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT', '/CURRENTUSER', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', "/DIR=`"$destination`"" -WindowStyle Hidden -PassThru -Wait
           if ($process.ExitCode -ne 0) { throw "Setup failed ($($process.ExitCode))" }
           $installed = Get-Content -Raw -LiteralPath "$destination\resources\app\package.json" | ConvertFrom-Json
           if ($installed.version -ne (Get-Content -Raw package.json | ConvertFrom-Json).version) { throw 'Installed version mismatch' }
+          node .github/scripts/windows-first-run.js "$destination\pi-desktop.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tools/perf-smoke.js "--app=$destination\pi-desktop.exe"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

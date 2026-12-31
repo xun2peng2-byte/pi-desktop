@@ -97,8 +97,8 @@ WelcomeLabel2=这将在你的计算机上安装 [name/ver]。%n%n建议你在继
 ClickNext=单击“下一步”继续，或单击“取消”退出安装程序。
 WizardSelectDir=安装 [name]
 SelectDirDesc=选择安装位置
-SelectDirLabel3=单击“安装”即可开始安装 [name]。
-SelectDirBrowseLabel=如需更改安装位置，请单击“浏览”。
+SelectDirLabel3=已包含运行环境，无需另装 Node.js 或 Git。安装后登录模型账号或填写 API Key 即可聊天。
+SelectDirBrowseLabel=建议保留默认位置，单击“安装”即可。
 DiskSpaceMBLabel=至少需要 [mb] MB 的可用磁盘空间。
 WizardSelectTasks=自定义安装
 SelectTasksDesc=快捷方式和开机启动
@@ -113,7 +113,7 @@ StatusExtractFiles=正在释放文件...
 StatusCreateIcons=正在创建快捷方式...
 StatusRunProgram=正在启动...
 FinishedHeadingLabel=[name] 安装向导完成
-FinishedLabel=已在你的计算机上完成 [name] 的安装。%n%n单击“完成”退出安装程序。
+FinishedLabel=已安装 [name]。%n%n打开后可以登录订阅账号，或使用模型服务商提供的 API Key。不需要先添加项目。
 ExitSetupTitle=退出安装程序
 ExitSetupMessage=安装尚未完成。如果你现在退出，程序将不会安装。%n%n你可以稍后再次运行安装程序完成安装。%n%n是否退出安装程序？
 ErrorCreatingDir=无法创建目录“%1”
@@ -134,9 +134,9 @@ Name: "startupicon"; Description: "开机自动启动"; GroupDescription: "附�
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "userData\*"
 
 [Icons]
-Name: "{autoprograms}\{#AppDisplayName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\resources\app\assets\icon.ico"
-Name: "{autodesktop}\{#AppDisplayName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\resources\app\assets\icon.ico"; Tasks: desktopicon
-Name: "{userstartup}\{#AppDisplayName}"; Filename: "{app}\{#AppExeName}"; Tasks: startupicon
+Name: "{autoprograms}\{#AppDisplayName}"; Check: not WizardNoIcons; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\resources\app\assets\icon.ico"
+Name: "{autodesktop}\{#AppDisplayName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\resources\app\assets\icon.ico"; Tasks: desktopicon; Check: not WizardNoIcons
+Name: "{userstartup}\{#AppDisplayName}"; Filename: "{app}\{#AppExeName}"; Tasks: startupicon; Check: not WizardNoIcons
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "立即启动 {#AppDisplayName}"; Flags: nowait postinstall skipifsilent

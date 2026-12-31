@@ -69,21 +69,35 @@ function renderEmptyState() {
   updateChatScrollButton();
 }
 
-/** 已连接但一个可用模型都没有：空会话首页直接给出「连接模型」入口，配好后自动消失。 */
+/** 空会话按连接状态提供重试或首次模型配置，准备好后自动隐藏。 */
 function syncModelSetup() {
   const empty = els.chat.firstElementChild;
   if (!empty || !empty.classList.contains("chat-empty")) return;
   const existing = empty.querySelector(".empty-model-setup");
-  const needed = state.connected && state.models?.length === 0;
+  const failed = !state.connected && !state.projectConnecting && !state.sessionPreparing;
+  const needed = failed || (state.connected && state.models?.length === 0);
   if (!needed) {
     if (existing) existing.remove();
     return;
   }
-  if (existing) return;
+  if (existing?.dataset.mode === (failed ? "retry" : "setup")) return;
+  existing?.remove();
   const setup = document.createElement("div");
   setup.className = "empty-model-setup";
-  setup.innerHTML = '<p>还没有可用的模型，连接后即可开始对话。</p><button class="btn btn-send" type="button">连接模型</button>';
-  setup.querySelector("button").addEventListener("click", () => window.openProviderManager());
+  setup.dataset.mode = failed ? "retry" : "setup";
+  if (failed) {
+    setup.innerHTML = '<p>请确认项目文件夹仍可打开，然后重试。如果内置组件损坏，请用安装包覆盖安装。</p><button type="button" class="btn btn-send">重新连接</button>';
+    setup.querySelector("button").addEventListener("click", () => connectTo(state.cwd));
+  } else {
+    setup.innerHTML = '<p>连接模型后就能聊天，无需安装开发工具或添加项目。</p>' +
+      '<div class="empty-model-actions"><button type="button" class="btn btn-send" data-setup="accounts">登录订阅账号</button>' +
+      '<button type="button" class="btn" data-setup="providers">使用 API Key</button></div>' +
+      '<small>已有 ChatGPT 或 Google 订阅可选择登录。API Key 由模型服务商提供。</small>';
+    setup.addEventListener("click", event => {
+      const page = event.target.closest("[data-setup]")?.dataset.setup;
+      if (page) window.openProviderManager({ page, addProvider: page === "providers" });
+    });
+  }
   empty.appendChild(setup);
 }
 

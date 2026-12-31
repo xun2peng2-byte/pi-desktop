@@ -303,9 +303,12 @@ async function connectTo(cwd, startupSessions = null) {
 
   // 可见状态在当前帧完成，冷启动与首屏聚合全部留在后台。
   renderProjectPending(cwd, seq);
+  if (!isProjectSwitch && !state.models?.length) setStatusEntry("boot", "正在准备内置工具，首次打开可能需要一点时间…");
 
   const operation = (async () => {
-    const res = await api.connect(cwd);
+    let res;
+    try { res = await api.connect(cwd); }
+    catch (error) { res = { ok: false, error: errorText(error) }; }
     clearConnDotTimer();
     if (seq !== projectConnectSeq || cwd !== state.cwd) return false;
     setStatusEntry("boot", null);
@@ -316,7 +319,12 @@ async function connectTo(cwd, startupSessions = null) {
       rebuildChat();
       setConnDot("disconnected");
       if (!(res && (res.stale || res.cancelled))) {
-        toast(`会话内核启动失败：${res && res.error}`, "error", 12000);
+        const detail = res?.error || "未收到启动结果";
+        const help = /ENOSPC|空间不足/i.test(detail) ? "磁盘可用空间不足，请清理空间后重新打开 PI Desktop。"
+          : /EPERM|EACCES|拒绝访问/i.test(detail) ? "无法读写工作目录。请在左侧添加有读写权限的文件夹后重试。"
+          : /内置|运行时|pi cli|node\.exe/i.test(detail) ? "内置组件启动失败，请重启 PI Desktop。如仍失败，请用最新安装包覆盖安装。"
+          : "暂时无法打开会话，请检查项目文件夹并重新连接。";
+        showErrorToast(help, detail);
       }
       return false;
     }

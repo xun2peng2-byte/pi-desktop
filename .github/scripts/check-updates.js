@@ -291,3 +291,13 @@ test("Mac 拒绝缺少、被篡改、架构错误或大小不符的安装包", a
   await assert.rejects(select(signed({ sha256: "" })), /摘要/);
   await assert.rejects(select(signed({ url: "pi-desktop-mac-x64.dmg" })), /缺少/);
 });
+
+test("Windows checks a public signed release without Git or a token", async t => {
+  const { options, headers } = fixture();
+  const original = process.env.PI_DESKTOP_GITHUB_TOKEN;
+  delete process.env.PI_DESKTOP_GITHUB_TOKEN;
+  t.after(() => { if (original !== undefined) process.env.PI_DESKTOP_GITHUB_TOKEN = original; });
+  const status = await githubCandidate({ ...options, credential: undefined });
+  assert.equal(status.manifest.version, "1.5.27");
+  assert.ok(headers.every(header => !("Authorization" in header)));
+});

@@ -45,12 +45,20 @@ async function prepareBash(appRoot, runtimeRoot) {
   const incomplete = staging + ".incomplete";
   let displaced = false;
   try {
-    const tar = spawn(path.join(process.env.SystemRoot, "System32", "tar.exe"), ["-xf", "-", "-C", staging],
-      { windowsHide: true, stdio: ["pipe", "ignore", "inherit"] });
-    const [[code]] = await Promise.all([once(tar, "close"),
-      pipeline(input(), createZstdDecompress({ chunkSize: 512 * 1024 }), tar.stdin)]);
-    if (code === 0 && bash.links) await restoreLinks(staging, bash.links);
-    if (code !== 0 || !complete(staging)) throw new Error("内置 Git Bash 解压失败");
+    const systemTar = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
+    const decompress = createZstdDecompress({ chunkSize: 512 * 1024 });
+    if (fs.existsSync(systemTar)) {
+      const tar = spawn(systemTar, ["-xf", "-", "-C", staging], { windowsHide: true, stdio: ["pipe", "ignore", "inherit"] });
+      const [[code]] = await Promise.all([once(tar, "close"), pipeline(input(), decompress, tar.stdin)]);
+      if (code !== 0) throw new Error("内置 Git Bash 解压失败");
+    } else {
+      // 精简系统可能没有 tar.exe。只解压已通过上方校验的随包归档。
+      const node = require("./node-runtime").nodeExeAt(path.join(runtime, "node"));
+      const tar = require(path.join(path.dirname(node), "node_modules", "npm", "node_modules", "tar"));
+      await pipeline(input(), decompress, tar.x({ cwd: staging, strict: true }));
+    }
+    if (bash.links) await restoreLinks(staging, bash.links);
+    if (!complete(staging)) throw new Error("内置 Git Bash 解压失败");
     // 同一安装可能同时打开两次，只接纳完整解压的目录。
     if (!complete(target)) {
       if (fs.existsSync(target)) {

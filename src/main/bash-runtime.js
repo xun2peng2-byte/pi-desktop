@@ -79,4 +79,14 @@ function environment(options = {}) {
   };
 }
 
-module.exports = { environment, platformDirName, resolveBashRuntime };
+// 只追加到应用进程，保留已有开发环境的优先级。不要把 MSYS 的 find、sort 等覆盖到系统命令上。
+function appendToolPaths(env, directories) {
+  const key = pathKeyOf(env);
+  const entries = String(env[key] || "").split(";").filter(Boolean);
+  for (const dir of directories) {
+    if (dir && !entries.some(entry => samePath(entry, dir, "win32"))) entries.push(dir);
+  }
+  env[key] = entries.join(";");
+}
+
+module.exports = { appendToolPaths, environment, platformDirName, resolveBashRuntime };
