@@ -165,6 +165,10 @@ class RemoteSessionIndex {
         mtime: 0,
       });
     }
+    // A speculative start is not a conversation, even when a kernel wrote its header to disk.
+    for (const [file, channel] of loaded) {
+      if (channel.prepared && !channel.busy && !channel.pendingUi) known.delete(file);
+    }
     const items = [...known.values()].map((session) => {
       const entry = this.entries.get(session.file);
       const channel = loaded.get(session.file);

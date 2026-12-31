@@ -20,6 +20,7 @@ final class HostStore extends HostRoster {
     private static final String ALIAS = "pi.remote.hosts.v1";
     private final SharedPreferences prefs;
     private boolean loadFailed;
+    private int revision;
 
     HostStore(Context context) {
         prefs = context.getSharedPreferences("remote", Context.MODE_PRIVATE);
@@ -43,6 +44,7 @@ final class HostStore extends HostRoster {
     void reset() throws Exception {
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
+        revision++;
         ks.deleteEntry(ALIAS);
         prefs.edit().remove("pcs").apply();
         loadFailed = false;
@@ -62,15 +64,37 @@ final class HostStore extends HostRoster {
         return generator.generateKey();
     }
 
+    /** Encrypt an immutable roster snapshot. Metadata refreshes may only use an existing key. */
+    private String encrypt(String value, boolean create) throws Exception {
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, key(create));
+        byte[] data = cipher.doFinal(Wire.utf8(value));
+        return Wire.obj("iv", Wire.encode(cipher.getIV()), "value", Wire.encode(data)).toString();
+    }
+
+    /** Keep keystore and disk writes off the input path. A newer roster edit always wins. */
+    void saveMetadata(android.os.Handler main) {
+        int request = ++revision;
+        String before = prefs.getString("pcs", null);
+        try {
+            String value = snapshot().toString();
+            java.util.concurrent.ForkJoinPool.commonPool().execute(() -> {
+                try {
+                    String encrypted = encrypt(value, false);
+                    main.post(() -> {
+                        if (request == revision && java.util.Objects.equals(before, prefs.getString("pcs", null)))
+                            prefs.edit().putString("pcs", encrypted).apply();
+                    });
+                } catch (Exception error) { android.util.Log.w("PI Remote", "Cannot encrypt startup data", error); }
+            });
+        } catch (Exception error) { android.util.Log.w("PI Remote", "Cannot snapshot startup data", error); }
+    }
+
+    /** Commit explicit pairing edits synchronously so callers can roll them back on failure. */
     @Override void save() throws Exception {
         if (loadFailed) throw new IllegalStateException();
-        String next = null;
-        if (!hosts.isEmpty()) {
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.ENCRYPT_MODE, key(true));
-            byte[] data = cipher.doFinal(Wire.utf8(snapshot().toString()));
-            next = Wire.obj("iv", Wire.encode(cipher.getIV()), "value", Wire.encode(data)).toString();
-        }
+        revision++;
+        String next = hosts.isEmpty() ? null : encrypt(snapshot().toString(), true);
         String previous = prefs.getString("pcs", null);
         if (!prefs.edit().putString("pcs", next).commit()) {
             prefs.edit().putString("pcs", previous).apply();

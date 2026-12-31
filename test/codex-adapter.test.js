@@ -220,3 +220,19 @@ test("Codex interrupted prompts, process exit and malformed input settle without
   await stop;
   assert.equal((await client.sendCommand({ type: "get_state" })).success, false);
 });
+
+test("mobile prewarm shares one transport and waits for a prompt to create a thread", async t => {
+  const { client, server, kernel, requests, cmd, settled } = await fixture(t);
+  let starts = 0, verifies = 0;
+  server.start = async () => { starts++; };
+  kernel.verify = async () => { verifies++; return { linked: false }; };
+  await Promise.all([client.prepareServer(), client.prepareServer()]);
+  assert.equal(starts, 1);
+  assert.equal(requests.length, 0);
+  assert.equal(verifies, 0);
+  await cmd("prompt", { message: "send" });
+  assert.equal(starts, 1);
+  assert.equal(verifies, 1);
+  assert.equal(requests.filter(r => r.method === "thread/start").length, 1);
+  await settled();
+});

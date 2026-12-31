@@ -19,6 +19,7 @@ import java.util.concurrent.TimeUnit;
 
 import static cn.pidesktop.remote.Ui.*;
 
+/** Coordinates update checks and installation. Only background installs require idle input. */
 final class AppUpdates {
     static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private static WeakReference<MainActivity> active = new WeakReference<>(null);
@@ -126,6 +127,7 @@ final class AppUpdates {
         refresh();
     }
 
+    /** Opens the update sheet and lets the user start installation after granting permission. */
     void show() {
         Ui ui = a.ui;
         Ui.Sheet sheet = ui.new Sheet("应用更新");
@@ -138,7 +140,6 @@ final class AppUpdates {
         status = sheet.detail("");
         primary = ui.add(sheet.body, ui.button("", true, () -> {
             if (ready(a) == null) run(true, false);
-            else if (a.hasPendingInput()) ui.toast("请先发送或清空草稿和附件，更新会重启应用");
             else if (!a.getPackageManager().canRequestPackageInstalls()) settings(true);
             else run(false, true);
         }), M, W);
@@ -232,7 +233,7 @@ final class AppUpdates {
         boolean auto = automatic(a);
         String detail = release == null ? (message.isEmpty() ? "可随时检查新版本" : message)
                 : "新版本 " + release.version() + "  ·  " + (release.size() + 1023) / 1024 + " KB  ·  已验证\n"
-                + release.notes() + "\n安装会关闭应用，已有配对会保留。";
+                + release.notes() + "\n安装会关闭应用，未发送的内容会丢失，已有配对会保留。";
         status.setText(busy ? message : detail);
         primary.setText(release == null ? "检查更新" : allowed ? "立即更新" : "允许安装并更新");
         a.ui.enable(primary, !busy);

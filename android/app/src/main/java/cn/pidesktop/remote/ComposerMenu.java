@@ -27,7 +27,7 @@ import static cn.pidesktop.remote.Ui.W;
  * any text being composed stay as they are. Plugins and skills load on their own page.
  */
 final class ComposerMenu {
-    enum Kind { ADD, TOOLS, PROJECT, PERMISSION, MODEL, EFFORT }
+    enum Kind { ADD, PROJECT, PERMISSION, MODEL, EFFORT }
     private static final int WIDTH = 232, WIDE = 272, MAX_HEIGHT = 300, MIN_HEIGHT = 108, REOPEN_GUARD_MS = 300;
     /** From Android 16 on, back arrives as a callback. Older versions send it as a key. */
     static final boolean BACK_CALLBACK = Build.VERSION.SDK_INT >= 36;
@@ -123,19 +123,28 @@ final class ComposerMenu {
 
     void open() {
         chat.layout.addOnLayoutChangeListener(layout);
-        switch (kind) {
-            case PERMISSION -> permissions();
-            case MODEL -> models();
-            case EFFORT -> levels();
-            case TOOLS -> tools();
-            case PROJECT -> projects();
-            default -> home();
-        }
+        showPage();
         // With gesture back, the keyboard would otherwise take the event before the menu.
         if (BACK_CALLBACK && popup.isShowing()) {
             backCallback = this::back;
             a.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     OnBackInvokedDispatcher.PRIORITY_OVERLAY, backCallback);
+        }
+    }
+
+    /** Fill in first-paint menus without closing them or resetting a confirmation page. */
+    void refresh() {
+        if (kind == Kind.ADD && previous != null) tools();
+        else if (previous == null) showPage();
+    }
+
+    private void showPage() {
+        switch (kind) {
+            case PERMISSION -> permissions();
+            case MODEL -> models();
+            case EFFORT -> levels();
+            case PROJECT -> projects();
+            default -> home();
         }
     }
 
@@ -159,6 +168,11 @@ final class ComposerMenu {
     private void permissions() {
         page(null);
         Conversation data = chat.data;
+        if (!data.ready) {
+            hint(data.issue.isEmpty() ? "会话权限由电脑确认" : data.issue);
+            position();
+            return;
+        }
         if (data.fullAccess) {
             hint("完全权限已开启，对这台电脑的所有项目生效。");
             if (data.fullAccessSupported)
@@ -242,7 +256,9 @@ final class ComposerMenu {
                 if (active == current && seen.add(model.optString("provider") + "/" + model.optString("id"))) model(model, active);
             }
         }
-        hint(seen.isEmpty() ? "请先在电脑端登录模型服务。" : "切换到其他内核会在同一项目新建会话，原会话保留。");
+        if (!seen.isEmpty()) hint("切换到其他内核会在同一项目新建会话，原会话保留。");
+        else if (!data.issue.isEmpty()) hint(data.issue);
+        else hint(data.ready ? "请先在电脑端登录模型服务。" : a.connectionLabel());
         position();
     }
 
@@ -319,8 +335,7 @@ final class ComposerMenu {
         picker("photo", "照片", "photos");
         picker("document", "文件", "files");
         item("plan", "计划模式", data.planMode, fresh ? a.usable() : homeIdle && data.planSupported, () -> chat.whenReady(chat::togglePlan));
-        LinearLayout more = row("plugin", "插件与技能", false, fresh ? a.usable() : homeIdle && data.composerTools,
-                fresh ? () -> finish(() -> chat.whenReady(() -> chat.toggleMenu(Kind.TOOLS))) : this::tools);
+        LinearLayout more = row("plugin", "插件与技能", false, fresh ? a.usable() : homeIdle && data.composerTools, this::tools);
         ui.add(more, ui.icon("right", ui.muted, 16), 20, 24);
         position();
     }
@@ -328,11 +343,11 @@ final class ComposerMenu {
     private void projects() {
         page(null);
         List<String> entries = a.projects();
-        entries.add(0, "");
+        if (entries.isEmpty()) hint(a.usable() ? "请在电脑上打开项目" : a.connectionLabel());
         for (String path : entries) {
             boolean active = path.equals(chat.data.cwd);
-            choice(path.isEmpty() ? "电脑当前项目" : MainActivity.basename(path), path, active, active ? ui.accent : ui.ink,
-                    () -> finish(() -> chat.setProject(path)));
+            choice(MainActivity.basename(path), path, active, active ? ui.accent : ui.ink,
+                    () -> finish(() -> a.startup.choose(chat, path)));
         }
         position();
     }
@@ -340,9 +355,10 @@ final class ComposerMenu {
     private void tools() {
         page(this::home);
         row("back", "插件与技能", false, true, this::home);
-        TextView state = hint("正在读取…");
+        TextView state = hint(chat.data.issue.isEmpty() ? "正在读取…" : chat.data.issue);
         position();
-        a.composerTools(chat.data.file, result -> {
+        if (!chat.data.ready) return;
+        chat.catalog(result -> {
             if (!popup.isShowing() || !state.isAttachedToWindow() || !a.current(chat)) return;
             JSONArray choices = Conversation.array(result == null ? null : result.optJSONObject("data"), "tools");
             if (result == null || !result.optBoolean("success")) state.setText("加载失败，请返回后重试");

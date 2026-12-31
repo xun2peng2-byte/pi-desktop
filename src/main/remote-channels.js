@@ -76,6 +76,8 @@ function createRemoteChannels({
     const channel = pool.get(file);
     idleTarget(channel, file);
     if (!allowed()) throw new Error("设备授权已撤销");
+    // A user-modified draft must never be handed out as a fresh composer.
+    channel.preparedFor = null;
     if (["set_plan_mode", "set_codex_permission", "set_acp_mode"].includes(command.type)) {
       const setting = require("./desktop-policy").settingRequest(command, channel.backend);
       if (setting.type === "set_plan_mode") {

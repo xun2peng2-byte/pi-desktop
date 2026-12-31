@@ -264,6 +264,9 @@ class RemoteControlManager {
     this.switchSession = options.switchSession;
     this.newSession = options.newSession || null;
     this.createRemoteSession = options.createRemoteSession;
+    this.getProjects = options.getProjects;
+    this.composerDefaults = options.composerDefaults;
+    this.prepareRemoteSession = options.prepareRemoteSession;
     this.setFullAccess = options.setFullAccess;
     this.changeRemoteSetting = options.changeRemoteSetting;
     this.composerTools = options.composerTools;
@@ -1039,7 +1042,12 @@ class RemoteControlManager {
     } catch (failure) {
       error = messageOf(failure);
     }
-    return this.publish({
+    return this.publish(this.snapshotPayload(file, bundle, error));
+  }
+
+  /** Serialize only the mobile view, including the same capabilities for new and existing sessions. */
+  snapshotPayload(file, bundle, error = "") {
+    return {
       type: "session_snapshot",
       file,
       bundle: remoteBundle(bundle, this.commandDetails.history(file, bundle?.cwd)),
@@ -1050,20 +1058,25 @@ class RemoteControlManager {
       fullAccessSupported: !!this.setFullAccess,
       interactions: this.sessionPending(file),
       error,
-    });
+    };
   }
 
-  async subscribe(deviceId, file) {
-    if (!file) throw new TypeError("远程会话标识无效");
-    await this.checkSession(file);
+  /** Register a validated session before the client receives its snapshot. */
+  watch(deviceId, file) {
     const key = deviceId || "mobile";
-    const set = this.deviceSubs.get(key) || new Set();
+    const set = new Set(this.deviceSubs.get(key));
     if (!set.has(file)) {
       while (set.size >= MAX_WATCHED_SESSIONS) set.delete(set.values().next().value);
       set.add(file);
     }
     this.deviceSubs.set(key, set);
     this.emitStatus();
+  }
+
+  async subscribe(deviceId, file) {
+    if (!file) throw new TypeError("远程会话标识无效");
+    await this.checkSession(file);
+    this.watch(deviceId, file);
     await this.sendSessionSnapshot(file);
     this.scheduleIndex();
     return undefined;
@@ -1099,6 +1112,7 @@ class RemoteControlManager {
       screen: this.screenStatus(),
       hostName: this.hostName,
       protocol: 2,
+      ...(payload.composer === true && this.prepareRemoteSession && { composer: { projects: this.getProjects(), ...this.composerDefaults() } }),
       device: seen.device,
     });
   }
@@ -1198,6 +1212,8 @@ class RemoteControlManager {
       return this.handleScreenCommand(payload);
     }
     if (this.deviceBlocked(payload)) return undefined;
+    if (payload.type === "command" && payload.command?.type === "prepare_session")
+      return this.prepareComposer(payload);
     if (payload.type === "request_snapshot") return this.sendSnapshot();
     if (payload.type === "request_index") return this.publishIndex();
     if (payload.type === "subscribe") return this.subscribeSafely(payload);
@@ -1221,6 +1237,33 @@ class RemoteControlManager {
     } catch (error) {
       return await this.publish({ type: "command_result", localId, response: { success: false, error: messageOf(error) } });
     }
+  }
+
+  /** Prepare a listed project without scanning history. Recheck pairing and project after the async launch. */
+  async prepareComposer({ deviceId, command, localId }) {
+    const pairing = this.pairing;
+    const allowed = () => pairing && pairing === this.pairing && this.deviceRegistry.allowed(deviceId);
+    if (!allowed()) return;
+    // A new subscription, project choice or disconnect invalidates this pending page.
+    const page = new Set(this.deviceSubs.get(deviceId));
+    this.deviceSubs.set(deviceId, page);
+    let response;
+    try {
+      const { cwd } = command;
+      if (typeof cwd !== "string" || !cwd || !this.getProjects().includes(cwd))
+        throw new Error("远程项目不在桌面项目列表中");
+      const { file, backend, bundle } = await this.prepareRemoteSession(deviceId, cwd, command.interactive === true);
+      if (!allowed() || this.deviceSubs.get(deviceId) !== page) return;
+      if (!this.getProjects().includes(cwd)) throw new Error("项目已从电脑移除");
+      const snapshot = this.snapshotPayload(file, bundle);
+      this.watch(deviceId, file);
+      response = { success: true, data: { file, cwd, backend, snapshot } };
+    } catch (error) {
+      response = { success: false, error: messageOf(error) };
+    }
+    if (!allowed()) return;
+    return this.deliver({ type: "command_result", deviceId, ephemeral: true,
+      localId: String(localId || "").slice(0, 64), response });
   }
 
   async handleUpload({ deviceId, file, command, localId }) {

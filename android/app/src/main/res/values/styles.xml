@@ -2,6 +2,7 @@
 <resources>
     <string name="app_name">PI Remote</string>
     <string name="update_ready">新版本 %1$s 已就绪　·　查看更新 ›</string>
+    <string name="sending_first">发送中…\n%1$s</string>
     <string name="pending_approval">待确认　%1$s</string>
     <string name="usage_updated">%1$s　·　%2$s 更新</string>
     <string name="usage_bucket">%1$s　·　%2$s Token</string>

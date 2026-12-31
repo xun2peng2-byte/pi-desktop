@@ -91,7 +91,8 @@ final class Conversation {
     JSONArray models = new JSONArray(), levels = new JSONArray();
     JSONObject model = new JSONObject(), providers = new JSONObject();
     String cwd, title, backend, effort = "", issue = "", activity = "";
-    boolean running, ready, hasMore, creating;
+    boolean running, ready, hasMore;
+    StartPage start;
     boolean fileUploads, steerAttachments, fastMode, planMode, planSupported, composerTools, fullAccess, fullAccessSupported;
     String permission = "";
     JSONArray acpModes = new JSONArray();
@@ -108,10 +109,14 @@ final class Conversation {
         running = summary.optBoolean("running");
     }
 
-    /** A new page. The desktop creates its session when it is first needed. */
+    /** The draft keeps its local key until an action commits the prepared session. */
     static Conversation pending(String cwd) {
-        return new Conversation(Wire.obj("file", PENDING + java.util.UUID.randomUUID(), "cwd", cwd));
+        Conversation page = new Conversation(Wire.obj("file", PENDING + java.util.UUID.randomUUID(), "cwd", cwd));
+        page.start = new StartPage(page.file);
+        return page;
     }
+
+    String draftKey() { return start == null ? file : start.draftKey; }
 
     boolean isPending() { return isPending(file); }
     static boolean isPending(String file) { return file.startsWith(PENDING); }

@@ -42,6 +42,7 @@ final class Chat {
     private final Ui u;
     private final MainActivity a;
     private final Transcript transcript;
+    private final FirstMessage firstMessage;
     private final LinearLayout header, composeLine, tools;
     private final TextView title, project, host, placeholder, progress, action, model, effort, older, transfer;
     final Drafts.Draft draftState;
@@ -59,8 +60,7 @@ final class Chat {
     private final Runnable loadTimeout = this::loadTimeout;
     private record Submission(String type, String text, long edit) {}
     private long edit;
-    private Runnable onReady;
-    private boolean starting, sending, processing, changing, scheduled, fetching, wasReady, statusChanged;
+    private boolean sending, processing, changing, scheduled, fetching, wasReady, statusChanged;
     private Ui.Sheet activePrompt;
     private String promptId = "";
 
@@ -125,11 +125,13 @@ final class Chat {
         u.pad(placeholder, 24, 0);
         placeholder.setOnClickListener(v -> {
             if (!a.usable()) a.connect();
+            else if (data.start != null && !data.issue.isEmpty()) a.startup.retry(this);
             else if (!data.ready && !data.isPending()) a.refresh();
             else inputFocus();
         });
         transcript = new Transcript(this, u, older);
         messages.addView(transcript.panel, new FrameLayout.LayoutParams(M, M));
+        firstMessage = new FirstMessage(u, messages);
         messages.addView(header, new FrameLayout.LayoutParams(M, W));
 
         progress = u.add(layout, u.label("", 13, u.muted, false), M, 32);
@@ -232,6 +234,7 @@ final class Chat {
         project.setMaxWidth(u.dp(Math.max(42, Math.min(190, (config.screenWidthDp - 246) / 2))));
         header.setLayoutParams(new FrameLayout.LayoutParams(M, u.dp(height + HEADER_FADE)));
         transcript.headerHeight(height + HEADER_FADE / 2);
+        firstMessage.resize(height);
         files.resize();
         composeLine.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         input.setLayoutParams(new LinearLayout.LayoutParams(wide ? 0 : M, W, wide ? 1 : 0));
@@ -284,33 +287,38 @@ final class Chat {
     private void loadTimeout() {
         if (!a.current(this) || data.ready) return;
         if (a.usable() && data.issue.isEmpty()) data.issue = "加载超时，轻触重试";
-        startFailed();
+        if (data.start != null) a.startup.fail(this, data.issue);
+        else render(false);
     }
 
-    /** The page has no session on the computer yet. */
-    boolean unstarted() { return data.isPending() && !data.creating && !busy(); }
+    void cancelLoad() { a.main.removeCallbacks(loadTimeout); }
 
-    /** Runs the action now, or creates the session first. */
+    /** A failed or abandoned preparation must leave the editable draft intact. */
+    void cancelFirstMessage() { firstMessage.finish(input, false); }
+
+    /** A speculative start does not block local input, attachment selection or navigation. */
+    boolean unstarted() { return data.start != null && !busy(); }
+
+    /** Defer only explicit changes or sends, never opening a menu. */
     void whenReady(Runnable action) {
-        if (!data.isPending()) { action.run(); return; }
-        if (data.creating || !a.createSession(data)) return;
-        // Creating fails at once when the connection is gone.
-        if (data.creating) onReady = action;
-        render(false);
+        if (data.start == null || data.ready) { action.run(); return; }
+        if (busy()) return;
+        if (!a.usable()) { u.toast("请等待电脑连接"); return; }
+        data.start.enqueue(action);
+        if (!data.issue.isEmpty()) a.startup.retry(this);
+        else a.startup.prepare(this);
+        controls();
     }
 
-    /** Input stays on the page. Nothing is sent later without the user. */
-    void startFailed() {
-        starting = false;
-        onReady = null;
-        render(false);
+    /** Redraw an open popup in place without requesting focus. */
+    void refreshMenu() {
+        if (composerMenu != null && composerMenu.showing()) composerMenu.refresh();
     }
 
-    void setProject(String path) {
-        if (!unstarted()) return;
-        data.cwd = path;
-        a.rememberProject(path);
-        render(false);
+    /** Share the background plugin catalog with the menu for an uncommitted page. */
+    void catalog(Consumer<JSONObject> callback) {
+        if (data.start == null) a.composerTools(data.file, callback);
+        else data.start.catalog(done -> a.composerTools(data.file, done), callback);
     }
 
     void badge() { badge.setVisibility(a.badge() ? View.VISIBLE : View.GONE); }
@@ -323,7 +331,7 @@ final class Chat {
     }
 
     String draft() { return input.getText().toString(); }
-    boolean busy() { return starting || sending || processing || changing; }
+    boolean busy() { return sending || processing || changing || data.start != null && data.start.waiting(); }
 
     boolean available() {
         return a.usable() && data.ready && !data.running && data.approvals.isEmpty() && !busy();
@@ -347,13 +355,14 @@ final class Chat {
 
     void snapshot(JSONObject payload) {
         data.snapshot(payload);
-        a.main.removeCallbacks(loadTimeout);
+        cancelLoad();
+        if (data.start != null && !data.ready) {
+            a.startup.fail(this, data.issue);
+            return;
+        }
+        if (data.start != null) a.startup.ready(this);
         render(!wasReady);
         wasReady = data.ready;
-        if (!data.ready) { startFailed(); return; }
-        Runnable next = onReady;
-        onReady = null;
-        if (next != null) next.run();
     }
 
     void events(JSONArray events) {
@@ -382,7 +391,7 @@ final class Chat {
 
     /** Drafting stays local. Only sending depends on approval and desktop capabilities. */
     private boolean canSend() {
-        if (data.isPending()) return a.usable() && unstarted()
+        if (data.start != null && !data.ready) return a.usable() && unstarted()
                 && (TextUtils.getTrimmedLength(input.getText()) > 0 || !attachments.isEmpty());
         if (!a.usable() || busy()) return false;
         if (draftState.tool != null && (!data.composerTools || data.running)) return false;
@@ -399,10 +408,10 @@ final class Chat {
     private void controls() {
         boolean allow = a.usable() && data.ready && !changing;
         updateSend();
-        boolean idle = allow && !sending && !processing && !data.running;
-        boolean fresh = a.usable() && unstarted();
+        boolean idle = allow && !busy() && !data.running;
+        boolean fresh = unstarted();
         u.enable(attach, !busy());
-        projectChip.setVisibility(data.isPending() ? View.VISIBLE : View.GONE);
+        projectChip.setVisibility(data.start != null ? View.VISIBLE : View.GONE);
         projectChip.setText(projectLabel());
         projectChip.setContentDescription("项目 " + projectLabel());
         u.enable(projectChip, unstarted());
@@ -421,17 +430,22 @@ final class Chat {
             u.enable(toolChip, !busy());
         }
         u.enable(model, fresh || idle && data.models.length() > 0);
-        u.enable(effort, idle);
-        u.enable(fast, idle);
+        u.enable(effort, idle || fresh);
+        u.enable(fast, idle || fresh);
         stop.setVisibility(data.running && allow ? View.VISIBLE : View.GONE);
         send.setContentDescription(data.running ? "补充指令" : "发送");
-        String hint = !a.usable() ? "等待电脑连接…" : !data.approvals.isEmpty() ? "请先处理上方的请求"
+        String hint = !a.usable() && !connecting() ? "等待电脑连接…" : !data.approvals.isEmpty() ? "请先处理上方的请求"
                 : data.running ? (isAcp() ? "中断生成并补充指令" : "补充指令") : "发送消息";
         if (!TextUtils.equals(input.getHint(), hint)) input.setHint(hint);
     }
 
+    /** Keep a stable editor during the handshake. A real offline or authentication error is still visible. */
+    private boolean connecting() {
+        return data.start != null && a.connecting();
+    }
+
     private String projectLabel() {
-        return !data.cwd.isEmpty() ? MainActivity.basename(data.cwd) : data.isPending() ? "电脑当前项目" : "无项目";
+        return !data.cwd.isEmpty() ? MainActivity.basename(data.cwd) : data.start != null ? "选择项目" : "无项目";
     }
 
     void render(boolean latest) {
@@ -450,10 +464,11 @@ final class Chat {
         connection.setBackground(u.shape(a.usable() ? 0xff24ad68 : u.muted, 4, 0));
         connection.setContentDescription(a.connectionLabel());
         boolean blank = data.rows.isEmpty() && !data.hasMore;
-        placeholder.setVisibility(blank ? View.VISIBLE : View.GONE);
-        placeholder.setText(!a.usable() ? a.connectionLabel() + "\n轻触重新连接"
-                : !data.issue.isEmpty() ? data.issue : data.creating ? "正在新建会话…"
-                : data.isPending() ? "想让电脑做些什么？"
+        boolean receipt = firstMessage.show(blank);
+        placeholder.setVisibility(blank && !receipt ? View.VISIBLE : View.GONE);
+        placeholder.setText(!a.usable() && !connecting() ? a.connectionLabel() + "\n轻触重新连接"
+                : !data.issue.isEmpty() ? data.issue
+                : data.start != null ? "想让电脑做些什么？"
                 : !data.ready ? "正在同步会话…"
                 : data.running ? "正在处理…" : "想让电脑做些什么？");
         transcript.panel.setVisibility(blank ? View.GONE : View.VISIBLE);
@@ -476,7 +491,7 @@ final class Chat {
             u.enable(action, a.usable() && data.ready);
         }
         badge();
-        model.setText(data.isPending() ? "默认模型" : data.modelLabel());
+        model.setText(data.modelLabel());
         effort.setText(levelLabel(data.effort));
         effort.setVisibility(data.levels.length() > 1 ? View.VISIBLE : View.GONE);
         fast.setVisibility((isCodex() || isAcp()) && !data.running ? View.VISIBLE : View.GONE);
@@ -493,20 +508,36 @@ final class Chat {
     /** Freeze this edit before uploading so the acknowledgement cannot clear a newer draft. */
     private void submit() {
         if (!canSend()) return;
-        if (data.isPending()) {
-            whenReady(() -> { starting = false; submit(); });
-            starting = data.creating;
-            controls();
-            return;
-        }
         String text = draft().trim();
+        long submittedEdit = edit;
+        send.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        if (data.start != null) firstMessage.begin(input);
+        whenReady(() -> submitReady(text, submittedEdit));
+        render(false);
+    }
+
+    /** Send only the edit the user submitted, even if the runtime finished after more typing. */
+    private void submitReady(String text, long submittedEdit) {
+        if (data.start != null && !available()) { rejectFirst("会话已变化，消息未发送"); return; }
+        if (draftState.tool != null && !data.composerTools) { rejectFirst("当前会话不支持所选工具"); return; }
         if (draftState.tool == null && attachments.isEmpty() && (isCodex() || isAcp()) && text.matches("(?i)/fast( +(on|off|status))?")) {
             String op = text.toLowerCase(java.util.Locale.ROOT);
             if (op.endsWith("status")) u.toast(speedLabel());
             else setFast(op.endsWith("on") || !op.endsWith("off") && !data.fastMode);
-            input.setText("");
+            firstMessage.finish(input, true);
+            if (edit == submittedEdit) input.setText("");
             return;
         }
+        sendContent(text, submittedEdit);
+    }
+
+    private void rejectFirst(String reason) {
+        cancelFirstMessage();
+        u.toast(reason);
+    }
+
+    /** Bind the draft before upload so attachments and replies belong to the same file. */
+    private void sendContent(String text, long submittedEdit) {
         String type = data.running ? "steer" : draftState.tool != null ? "prompt_with_tool" : "prompt";
         JSONArray images = new JSONArray();
         List<Attachment> docs = new ArrayList<>();
@@ -514,10 +545,10 @@ final class Chat {
             if (item.file() != null) docs.add(item);
             else images.put(obj("mediaType", "image/jpeg", "data", item.image()));
         }
-        if (!docs.isEmpty() && !data.fileUploads) { u.toast("请先更新电脑端 PI Desktop"); return; }
-        send.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        if (!docs.isEmpty() && !data.fileUploads) { rejectFirst("请先更新电脑端 PI Desktop"); return; }
+        a.claim(data);
         sending = true;
-        Submission submission = new Submission(type, text, edit);
+        Submission submission = new Submission(type, text, submittedEdit);
         if (docs.isEmpty()) sendPrompt(submission, images, null);
         else {
             upload = new AttachmentUpload(a, data.file, docs, transfer::setText, id -> {
@@ -526,6 +557,7 @@ final class Chat {
                     if (id != null && a.current(this) && a.usable())
                         a.uploadCommand(data.file, obj("type", "upload_cancel", "uploadId", id), ignored -> {});
                     sending = false;
+                    cancelFirstMessage();
                     if (id != null) u.toast("会话已变化，附件未发送");
                     render(false);
                 } else sendPrompt(submission, images, id);
@@ -551,6 +583,7 @@ final class Chat {
                 submitted.forEach(Attachment::discard);
             }
             if (!a.current(this)) return;
+            firstMessage.finish(input, result != null);
             if (result == null && uploadId != null && a.usable())
                 a.uploadCommand(data.file, obj("type", "upload_cancel", "uploadId", uploadId), ignored -> {});
             if (result != null) {
@@ -653,8 +686,16 @@ final class Chat {
             result -> { if (result != null && a.current(this)) u.toast("已发送"); });
     }
 
+    /** A cached model choice is validated against the live session before applying it. */
     void change(JSONObject cmd) {
-        if (changing || data.running || sending || processing) return;
+        whenReady(() -> applyChange(cmd));
+    }
+
+    /** Commit the selected change once. The desktop publishes the updated snapshot before acknowledging. */
+    private void applyChange(JSONObject cmd) {
+        if (!available()) { u.toast("会话状态已变化，设置未修改"); return; }
+        boolean first = data.start != null;
+        a.claim(data);
         changing = true;
         render(false);
         a.command(data.file, cmd, result -> {
@@ -663,7 +704,8 @@ final class Chat {
             JSONObject applied = result == null ? null : result.optJSONObject("data");
             if (applied != null && !applied.optString("file").isEmpty()
                     && !data.file.equals(applied.optString("file"))) {
-                a.open(applied);
+                if (first) a.retarget(data, applied);
+                else a.open(applied);
                 return;
             }
             if (applied != null && applied.has("planMode")) {
@@ -671,7 +713,7 @@ final class Chat {
             } else if (applied != null && applied.has("fastMode")) {
                 data.fastMode = applied.optBoolean("fastMode");
                 u.toast(isAcp() ? "已更新快速思考" : data.fastMode ? "已开启 Fast，可能更快消耗额度" : "已切换到标准速度");
-            } else if (result != null) a.refresh();
+            }
             render(false);
         });
     }
@@ -750,10 +792,6 @@ final class Chat {
     }
 
     void toggleMenu(ComposerMenu.Kind kind) {
-        if (data.isPending() && kind != ComposerMenu.Kind.ADD && kind != ComposerMenu.Kind.PROJECT) {
-            whenReady(() -> toggleMenu(kind));
-            return;
-        }
         if (composerMenu != null) {
             boolean same = composerMenu.kind == kind && (composerMenu.showing() || composerMenu.justClosed());
             composerMenu.close();
@@ -784,7 +822,7 @@ final class Chat {
             label.setEllipsize(TextUtils.TruncateAt.MIDDLE);
             u.add(meta, u.label(RemoteFile.sizeLabel(item.size()), 12, u.muted, false), W, W);
             ImageView remove = u.add(card, u.action("close", "移除 " + item.name(), () -> {
-                if (sending || processing) return;
+                if (busy()) return;
                 attachments.remove(item);
                 item.discard();
                 refreshCards();
@@ -800,6 +838,7 @@ final class Chat {
         upload.cancel();
         upload = null;
         sending = false;
+        cancelFirstMessage();
         render(false);
         u.toast("上传已取消，附件已保留");
     }

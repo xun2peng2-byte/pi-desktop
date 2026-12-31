@@ -244,3 +244,54 @@ test("abort freezes output, while failed and locally handled prompts release res
   manager.setMaintenanceActive(false);
   await assert.rejects(manager.connectProject(root, "other"), /会话已切换/);
 });
+
+test("phone prepares one isolated empty channel and uses its actual model on the first turn", async t => {
+  const { manager, root, states, selections } = harness(t, {
+    getLastSelectedModel: () => ({ provider: "fixture", modelId: "second" }),
+    getLastSelectedThinkingLevel: () => "high",
+  });
+  const desktop = await manager.connectProject(root);
+  const initial = manager.composerDefaults();
+  assert.equal(initial.model.id, "second");
+  assert.equal(initial.effort, "high");
+  assert.equal(states.size, 1, "reading the menu must not launch a new kernel");
+  const prepare = () => manager.prepareRemoteSession("phone", root);
+  const [first, second] = await Promise.all([prepare(), prepare()]);
+  assert.equal(first.file, second.file);
+  assert.equal((await prepare()).file, first.file);
+  assert.equal(states.size, 2);
+  assert.equal(first.bundle.state.model.id, "second");
+  assert.equal(first.bundle.state.thinkingLevel, "high");
+  assert.equal(manager.channelStates().find(c => c.file === first.file).prepared, true);
+  assert.ok((await manager.sendToSession(first.file, { type: "prompt", message: "first tap" })).success);
+  assert.equal(states.size, 2);
+  assert.equal(manager.channelStates().find(c => c.file === first.file).prepared, false);
+  assert.notEqual((await prepare()).file, first.file);
+  assert.equal(manager.activeChannel().sessionFile, desktop.state.sessionFile);
+  assert.deepEqual(selections, []);
+});
+
+test("switching workspaces releases only untouched starts from the same phone", async t => {
+  const { manager, root } = harness(t);
+  const a = await manager.prepareRemoteSession("a", root);
+  const b = await manager.prepareRemoteSession("b", root);
+  assert.notEqual(a.file, b.file);
+  const next = await manager.prepareRemoteSession("a", path.join(root, "next"));
+  assert.equal(manager.pool.has(a.file), false);
+  assert.ok(manager.pool.has(b.file));
+  assert.equal(next.bundle.cwd, path.join(root, "next"));
+  await manager.changeRemoteSetting(next.file, { type: "set_thinking_level", level: "high" });
+  assert.notEqual((await manager.prepareRemoteSession("a", next.cwd)).file, next.file);
+  assert.ok(manager.pool.has(next.file));
+});
+
+test("background mobile preparation cannot evict a channel to make room", async t => {
+  const { manager, root } = harness(t, { maxChannels: 2 });
+  const active = await manager.connectProject(root);
+  const idle = await manager.createRemoteSession(root);
+  await assert.rejects(manager.prepareRemoteSession("a", root), /已满/);
+  assert.ok(manager.pool.has(idle.file));
+  const retry = await manager.prepareRemoteSession("a", root, true);
+  assert.ok(manager.pool.has(retry.file));
+  assert.equal(manager.activeChannel().sessionFile, active.state.sessionFile);
+});

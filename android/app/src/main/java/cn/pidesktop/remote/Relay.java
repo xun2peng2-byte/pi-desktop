@@ -57,7 +57,7 @@ final class Relay {
     private long lastSeq;
     private volatile long relaySeq;
     private int attempts;
-    private boolean online, closed, greeting;
+    private boolean online, closed, greeting, opening;
 
     Relay(Wire.Host computer, Listener listener) {
         this.host = computer;
@@ -69,11 +69,13 @@ final class Relay {
         if (closed) return;
         detach();
         lastSeq = 0;
+        opening = true;
         listener.interrupted("正在连接");
         try {
             Request request = new Request.Builder().url(host.relay).build();
             socket = CLIENT.newWebSocket(request, new Callbacks());
         } catch (IllegalArgumentException badEndpoint) {
+            opening = false;
             listener.status("中继地址无效，请重新扫码", false);
         }
     }
@@ -82,6 +84,7 @@ final class Relay {
         WebSocket old = socket;
         socket = null;
         online = false;
+        opening = false;
         greeting = false;
         main.removeCallbacks(retry);
         main.removeCallbacks(sync);
@@ -133,6 +136,7 @@ final class Relay {
     }
 
     private void peer(boolean connected) {
+        opening = false;
         if (!connected) {
             online = false;
             greeting = false;
@@ -141,11 +145,14 @@ final class Relay {
         } else if (!online && !greeting) {
             greeting = true;
             listener.interrupted("正在验证设备");
-            write(obj("type", "hello_device", "name", Build.MODEL,
+            write(obj("type", "hello_device", "composer", true, "name", Build.MODEL,
                     "platform", "Android " + Build.VERSION.RELEASE));
             main.postDelayed(authTimeout, 15000);
         }
     }
+
+    /** True only while opening or authenticating the initial socket. */
+    boolean connecting() { return !online && (greeting || opening); }
 
     boolean send(JSONObject message) {
         if (!online || socket == null || closed) return false;

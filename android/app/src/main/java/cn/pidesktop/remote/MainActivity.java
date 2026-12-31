@@ -38,7 +38,6 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.net.URI;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -49,6 +48,7 @@ import static cn.pidesktop.remote.Ui.M;
 import static cn.pidesktop.remote.Ui.W;
 import static cn.pidesktop.remote.Wire.obj;
 
+/** Hosts one paired connection and routes its responses to the current editor. */
 public final class MainActivity extends ComponentActivity implements Relay.Listener {
     final Handler main = new Handler(Looper.getMainLooper());
     private record Request(Consumer<JSONObject> callback, Runnable timeout, boolean inlineRead) {}
@@ -70,7 +70,8 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     final ActivityResultLauncher<Intent> installAccess = registerForActivityResult(
             new ActivityResultContracts.StartActivityForResult(), result -> updates.permissionReturned());
     private static final int TIMEOUT_RECHECK_MS = 5000;
-    private boolean stopped, foreground, creating, resumeTyping;
+    private boolean stopped, foreground, resumeTyping;
+    final ComposerStartup startup = new ComposerStartup(this);
     private final Link link = new Link();
     private final Runnable recoveryTimeout = this::recoveryTimeout;
     private final Runnable suspend = this::suspendIfNeeded;
@@ -207,10 +208,12 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
             if (chat != null) {
                 Conversation data = chat.data;
                 leaveChat();
-                chat = new Chat(this, data, drafts.forSession(selected, data.file));
+                if (data.start != null) data.start.reset(data.start.chosen());
+                chat = new Chat(this, data, drafts.forSession(selected, data.draftKey()));
                 replace(chat.layout);
                 chat.render(true);
                 sidebar();
+                startup.prepare(chat);
                 refresh();
             } else welcome();
         } else {
@@ -419,13 +422,13 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         index = null;
         link.reset();
         main.removeCallbacks(recoveryTimeout);
-        creating = false;
         connection = "未连接";
         selected = host;
+        startup.select(host);
         if (host == null) { welcome(); return; }
         nav.close();
         sidebar();
-        newChat(host.project);
+        newChat();
         connect();
     }
 
@@ -598,6 +601,8 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     /** Usable includes a short automatic recovery, when commands wait instead of failing. */
     boolean usable() { return link.usable(); }
 
+    boolean connecting() { return relay == null || relay.connecting(); }
+
     String connectionLabel() { return link.recovering() ? "已连接" : connection; }
 
     @Override public void interrupted(String label) {
@@ -636,7 +641,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     @Override public void status(String label, boolean ready) {
         if (ready && !link.online() && selected != null) {
             selected.lastConnected = System.currentTimeMillis();
-            try { store.save(); } catch (Exception e) { ui.toast("无法保存上次连接时间"); }
+            store.saveMetadata(main);
         }
         connection = label;
         if (ready) link.connected();
@@ -645,6 +650,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
             link.lost();
             tools.reset();
             if (chat != null) chat.data.ready = false;
+            startup.disconnected(chat);
         }
         MessageService.connection(ready);
         renderConnection();
@@ -667,7 +673,11 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     @Override public void receive(JSONObject payload) {
         String file = payload.optString("file");
         switch (payload.optString("type")) {
-            case "device_ready", "screen_state" -> tools.update(payload.optJSONObject("screen"));
+            case "device_ready" -> {
+                tools.update(payload.optJSONObject("screen"));
+                startup.connected(payload.optJSONObject("composer"));
+            }
+            case "screen_state" -> tools.update(payload.optJSONObject("screen"));
             case "agent_status", "automation_result" -> {
                 String notice = payload.optString("alert", payload.optString("title") + " " + payload.optString("status"));
                 if (!notice.trim().isEmpty()) {
@@ -681,10 +691,10 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
             case "session_index" -> {
                 index = payload.optJSONObject("index");
                 if (inbox != null) inbox.render();
+                startup.index(index);
                 if (chat != null) {
-                    if (chat.data.isPending() && !chat.data.creating && !listed(chat.data.cwd)) chat.data.cwd = "";
                     chat.badge();
-                    if (chat.data.isPending()) { chat.render(false); return; }
+                    if (chat.data.start != null) return;
                     JSONArray sessions = Conversation.array(index, "sessions");
                     for (int i = 0; i < sessions.length(); i++) {
                         JSONObject v = sessions.optJSONObject(i);
@@ -794,46 +804,60 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
             return request.inlineRead();
         });
         String file = chat.data.file;
-        drafts.prune(selected, file);
-        if (relay != null && !chat.data.isPending()) relay.send(obj("type", "unsubscribe", "file", file));
+        drafts.prune(selected, chat.data.draftKey());
+        if (!chat.data.isPending()) subscription(file, false);
         chat.dispose();
         chat = null;
     }
 
-    /** Starts on an empty page. Nothing is created on the computer yet. */
-    void newChat(String cwd) {
-        if (chat != null && chat.data.isPending() && !chat.data.creating) return;
+    /** Build a local page immediately. Background preparation never changes the desktop selection. */
+    private void newChat() {
+        if (chat != null && chat.data.start != null) return;
         if (!canLeave()) return;
-        Conversation data = Conversation.pending(listed(cwd) ? cwd : "");
+        Conversation data = startup.page();
         leaveChat();
-        // Reuse input left behind on an earlier new page.
         drafts.resume(selected, data.file);
         show(data);
+        startup.prepare(chat);
     }
 
     void newChatFromHere() {
         nav.close();
-        newChat(chat == null ? selected.project : chat.data.cwd);
+        newChat();
         if (chat != null) chat.inputFocus();
     }
 
-    /** The computer only accepts projects from its own list. Unknown until the index arrives. */
-    private boolean listed(String cwd) { return index == null || projects().contains(cwd); }
+    List<String> projects() { return startup.projects(); }
 
-    List<String> projects() {
-        JSONArray list = Conversation.array(index, "projects");
-        ArrayList<String> entries = new ArrayList<>();
-        for (int i = 0; i < list.length(); i++) {
-            String path = list.optString(i);
-            if (!path.isEmpty() && !entries.contains(path)) entries.add(path);
-        }
-        return entries;
+    Chat currentChat() { return chat; }
+
+    /** Cache only this pairing's composer display metadata, outside the input path. */
+    void cacheComposer(JSONObject value) {
+        selected.composer = value;
+        store.saveMetadata(main);
     }
 
-    void rememberProject(String cwd) {
-        if (selected.project.equals(cwd)) return;
-        selected.project = cwd;
-        try { store.save(); } catch (Exception e) { android.util.Log.w("PI Remote", "Default project not saved", e); }
+    /** Keep the draft local until the user commits to the prepared session. */
+    void claim(Conversation data) {
+        if (data.start == null) return;
+        drafts.move(selected, data.draftKey(), data.file);
+        data.start = null;
+    }
+
+    /** Move the same editor and draft to a newly selected kernel before subscribing to it. */
+    void retarget(Conversation data, JSONObject summary) {
+        subscription(data.file, false);
+        drafts.move(selected, data.file, summary.optString("file"));
+        data.created(summary);
+        data.ready = false;
+        chat.watchLoad();
+        subscription(data.file, true);
+        chat.render(false);
+    }
+
+    /** Send a subscription change for an actual desktop file. */
+    void subscription(String file, boolean subscribe) {
+        if (relay != null) relay.send(obj("type", subscribe ? "subscribe" : "unsubscribe", "file", file));
     }
 
     /** Something outside the open page is waiting for the user. */
@@ -857,13 +881,12 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         nav.close();
         Conversation data = new Conversation(summary);
         show(data);
-        if (relay != null) relay.send(obj("type", "subscribe", "file", data.file));
+        subscription(data.file, true);
     }
 
     private void show(Conversation data) {
         leaveChat();
-        if (!data.cwd.isEmpty()) rememberProject(data.cwd);
-        chat = new Chat(this, data, drafts.forSession(selected, data.file));
+        chat = new Chat(this, data, drafts.forSession(selected, data.draftKey()));
         replace(chat.layout);
         chat.render(true);
         inbox.render();
@@ -882,35 +905,6 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
             });
         }
         sheet.show();
-    }
-
-    boolean createSession(Conversation data) {
-        if (creating) { ui.toast("正在新建另一个会话，请稍候"); return false; }
-        creating = data.creating = true;
-        data.issue = "";
-        command("", obj("type", "new_session", "cwd", data.cwd), result -> {
-            creating = data.creating = false;
-            JSONObject summary = result == null ? null : result.optJSONObject("data");
-            if (summary == null || summary.optString("file").isEmpty()) {
-                data.issue = "新建未完成，请重试\n如果侧栏中已出现新会话，请直接打开";
-                if (showing(data)) chat.startFailed();
-            } else sessionCreated(data, summary);
-        });
-        return true;
-    }
-
-    private boolean showing(Conversation data) { return chat != null && chat.data == data; }
-
-    // Input entered while waiting follows the session, even if the user already left the page.
-    private void sessionCreated(Conversation data, JSONObject summary) {
-        String pending = data.file;
-        data.created(summary);
-        drafts.move(selected, pending, data.file);
-        if (!showing(data)) return;
-        chat.watchLoad();
-        chat.render(false);
-        // If offline, the reconnect refresh subscribes instead.
-        if (relay != null) relay.send(obj("type", "subscribe", "file", data.file));
     }
 
     void pickAttachments(String kind) {

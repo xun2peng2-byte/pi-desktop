@@ -7,6 +7,7 @@ const { BUILTIN_PROVIDER_NAMES, createChannelBundleBuilder } = require("./channe
 const { createChannelRuntime } = require("./channel-runtime");
 const { createChannelSpares } = require("./channel-spare");
 const { createChannelNavigation } = require("./channel-navigation");
+const { composerDefaults, createRemoteStart } = require("./remote-start");
 const { createRemoteChannels } = require("./remote-channels");
 const { resolveAntigravityModelPricing } = require("./antigravity-acp-client");
 const { CodexAdapter } = require("./codex-adapter");
@@ -400,7 +401,7 @@ function createChannelManager(deps) {
     backend = null,
     initialModelId = null,
     resumeSessionFile = null,
-    remoteOnly = false,
+    remoteOnly = false, preparedFor = null, startPreferences = null,
   } = {}) {
     await getRuntimeReady();
     if (state.maintenanceActive) throw new Error("Pi 正在更新，暂时不能启动新频道");
@@ -436,7 +437,7 @@ function createChannelManager(deps) {
       : isCodex ? new CodexAdapter({ sessionsRoot: getSessionsRoot(), codexKernel, artifactBridge, desktop }) : new PiRpcClient();
     const channel = {
       client,
-      remoteOnly,
+      remoteOnly, preparedFor, startPreferences,
       backend: targetBackend,
       cwd,
       sessionFile: null,
@@ -605,7 +606,8 @@ function createChannelManager(deps) {
     for (const victim of idle) {
       const expired = now() - victim.lastActive >= IDLE_CHANNEL_TTL_MS;
       const overCapacity = channelCount() > targetSize;
-      if (victim.remoteOnly && victim.freshEmpty && !overCapacity && !expired) continue;
+      if (victim.remoteOnly && victim.freshEmpty && !overCapacity &&
+          (!expired || (victim.preparedFor && deps.isRemoteWatched?.(victim.sessionFile)))) continue;
       const overIdleBudget = retainedIdle > MAX_IDLE_CHANNELS;
       if (!expired && (expiredOnly || (!overCapacity && !overIdleBudget))) continue;
       if (disposeChannel(victim, expired ? "expired idle" : "reaped")) retainedIdle -= 1;
@@ -891,6 +893,7 @@ function createChannelManager(deps) {
         cwd: channel.cwd || "",
         backend: channel.backend || "pi",
         remoteDraft: !!channel.remoteOnly,
+        prepared: !!channel.preparedFor && channel.remoteOnly && channel.freshEmpty,
         busy: isChannelBusy(channel),
         pendingUi: !!(channel.pendingUi && channel.pendingUi.size),
         dead: !!channel.dead,
@@ -969,6 +972,9 @@ function createChannelManager(deps) {
     },
     mountSessionHeadless: navigation.mountSessionHeadless,
     ...remoteChannels,
+    composerDefaults: () => composerDefaults({ kernels, listPiModels, getLastSelectedThinkingLevel }),
+    prepareRemoteSession: createRemoteStart({ pool, state, kernels, getPreferredBackend, getLastSelectedThinkingLevel,
+      spawnChannel, disposeChannel, channelBundle, isChannelBusy, now }),
     getSessionBundle,
     getSessionPendingUi,
     channelStates,

@@ -43,6 +43,12 @@ function createRemoteServices({ app, ipcMain, configStore, credentialCodec, chan
     switchProject: (cwd) => channelManager.connectProject(cwd),
     switchSession: (file) => channelManager.switchToSession(file),
     newSession: (cwd) => channelManager.newSession(cwd),
+    getProjects,
+    composerDefaults: () => {
+      const defaults = channelManager.composerDefaults();
+      return { ...defaults, levels: defaults.levels ?? configStore.getLastThinkingLevels() };
+    },
+    prepareRemoteSession: channelManager.prepareRemoteSession,
     createRemoteSession: (cwd) => channelManager.createRemoteSession(cwd),
     changeRemoteSetting: (...args) => channelManager.changeRemoteSetting(...args),
     setFullAccess: (enabled, confirmed) => saveFullAccess({ configStore, sendToRenderer }, { fullAccess: enabled, confirmed }),

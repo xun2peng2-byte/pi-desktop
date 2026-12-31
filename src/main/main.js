@@ -685,6 +685,7 @@ function initDeferredServices() {
     getRpcEnvironment,
     getExternalEnvironment: () => systemProxy.environment(),
     getRuntimeReady: () => startup.agentBridgesReady,
+    isRemoteWatched: file => remoteControl.isWatched(file),
     onChannelEvent: (payload) => {
       if (remoteControl) remoteControl.forwardChannelEvent(payload);
       if (automation && ["agent_end", "tool_execution_start", "tool_execution_end"].includes(payload.event?.type)) automation.onEvent(payload);

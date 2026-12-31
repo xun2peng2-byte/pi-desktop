@@ -104,6 +104,7 @@ class CodexAdapter extends EventEmitter {
     clearTimeout(this.compactTimer);
     const server = this.server;
     this.server = null;
+    this.serverReady = null;
     this.attached = false;
     server?.stop();
   }
@@ -136,7 +137,8 @@ class CodexAdapter extends EventEmitter {
     return true;
   }
 
-  async connect() {
+  /** Open only the shared transport for a mobile composer. This creates no thread and uses no turn. */
+  async prepareServer() {
     const session = this.session;
     if (session.writeError) throw new Error("本地会话保存失败，请检查存储路径。");
     if (!this.server) {
@@ -158,9 +160,21 @@ class CodexAdapter extends EventEmitter {
         if (this.compacting) this.endCompact("Codex 进程意外退出。");
         this.emit("stderr", "Codex app-server exited: " + info.code);
       });
-      try { await server.start(); }
-      catch (error) { this.disconnect(); throw error; }
+      this.serverReady = server.start();
     }
+    const current = this.server;
+    try { await this.serverReady; }
+    catch (error) {
+      if (this.server === current) this.disconnect();
+      throw error;
+    }
+    if (this.server !== current) throw new Error("Codex 连接已关闭。");
+  }
+
+  /** Verify live identity on every use. Only a real action may start or resume a thread. */
+  async connect() {
+    const session = this.session;
+    await this.prepareServer();
     const identity = await this.kernel.verify(this.server, session.accountKey);
     if (session.linked && !identity.linked) throw new Error("ChatGPT 订阅账号已切换或退出，请新建会话。");
     if (!this.kernel.snapshot().models.some(m => m.id === session.modelId)) {
