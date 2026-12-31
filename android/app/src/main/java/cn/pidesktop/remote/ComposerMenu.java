@@ -15,6 +15,9 @@ import android.window.OnBackInvokedDispatcher;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.util.HashSet;
+import java.util.Set;
+
 import static cn.pidesktop.remote.Ui.M;
 import static cn.pidesktop.remote.Ui.W;
 
@@ -23,7 +26,8 @@ import static cn.pidesktop.remote.Ui.W;
  * any text being composed stay as they are. Plugins and skills load on their own page.
  */
 final class ComposerMenu {
-    private static final int WIDTH = 232, PERMISSION_WIDTH = 272, MAX_HEIGHT = 300, MIN_HEIGHT = 108, REOPEN_GUARD_MS = 300;
+    enum Kind { ADD, PERMISSION, MODEL, EFFORT }
+    private static final int WIDTH = 232, WIDE = 272, MAX_HEIGHT = 300, MIN_HEIGHT = 108, REOPEN_GUARD_MS = 300;
     /** From Android 16 on, back arrives as a callback. Older versions send it as a key. */
     static final boolean BACK_CALLBACK = Build.VERSION.SDK_INT >= 36;
     private final MainActivity a;
@@ -33,7 +37,7 @@ final class ComposerMenu {
     private final PopupWindow popup;
     private final LinearLayout body;
     private final ScrollView scroll;
-    final boolean permission;
+    final Kind kind;
     /** The page that back returns to, or null on the first page. */
     private Runnable previous;
     private long closedAt;
@@ -41,8 +45,8 @@ final class ComposerMenu {
     private final Runnable resize = this::position;
     private final View.OnLayoutChangeListener layout = (v,l,t,r,b,ol,ot,or,ob) -> position();
 
-    ComposerMenu(MainActivity activity, Chat owner, View anchor, boolean permission) {
-        this.permission = permission;
+    ComposerMenu(MainActivity activity, Chat owner, View anchor, Kind kind) {
+        this.kind = kind;
         a = activity;
         chat = owner;
         ui = a.ui;
@@ -74,7 +78,7 @@ final class ComposerMenu {
         int[] xy = new int[2];
         anchor.getLocationOnScreen(xy);
         int gap = ui.dp(8);
-        int width = Math.min(ui.dp(permission ? PERMISSION_WIDTH : WIDTH), frame.width() - 2 * gap);
+        int width = Math.min(ui.dp(kind == Kind.PERMISSION || kind == Kind.MODEL ? WIDE : WIDTH), frame.width() - 2 * gap);
         // In landscape the menu may cover the composer, but it never closes the keyboard.
         int available = Math.max(ui.dp(MIN_HEIGHT), Math.min(ui.dp(MAX_HEIGHT), xy[1] - frame.top - 2 * gap));
         scroll.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
@@ -117,8 +121,12 @@ final class ComposerMenu {
 
     void open() {
         chat.layout.addOnLayoutChangeListener(layout);
-        if (permission) permissions();
-        else home();
+        switch (kind) {
+            case PERMISSION -> permissions();
+            case MODEL -> models();
+            case EFFORT -> levels();
+            default -> home();
+        }
         // With gesture back, the keyboard would otherwise take the event before the menu.
         if (BACK_CALLBACK && popup.isShowing()) {
             backCallback = this::back;
@@ -210,6 +218,62 @@ final class ComposerMenu {
         if (active) ui.add(row, ui.icon("check", ui.accent, 16), 20, 24);
         row.setSelected(active);
         row.setOnClickListener(v -> tap.run());
+    }
+
+    private void models() {
+        page(null);
+        Conversation data = chat.data;
+        if (chat.isCodex() || chat.isAcp()) {
+            LinearLayout speed = row("fast", chat.speedLabel(), false, data.model.optBoolean("fastAvailable"), this::speeds);
+            ui.add(speed, ui.icon("right", ui.muted, 16), 20, 24);
+        }
+        String provider = data.model.optString("provider"), id = data.model.optString("id");
+        Set<String> seen = new HashSet<>();
+        // The current model comes first, so it is visible without scrolling.
+        for (boolean current : new boolean[]{true, false}) {
+            for (int i = 0; i < data.models.length(); i++) {
+                JSONObject model = data.models.optJSONObject(i);
+                if (model == null || model.optString("id").isEmpty() || model.optString("provider").isEmpty()) continue;
+                boolean active = provider.equals(model.optString("provider")) && id.equals(model.optString("id"));
+                if (active == current && seen.add(model.optString("provider") + "/" + model.optString("id"))) model(model, active);
+            }
+        }
+        hint(seen.isEmpty() ? "请先在电脑端登录模型服务。" : "切换到其他内核会在同一项目新建会话，原会话保留。");
+        position();
+    }
+
+    private void model(JSONObject model, boolean active) {
+        String provider = model.optString("provider"), id = model.optString("id");
+        String source = switch (provider) {
+            case "codex-app-server" -> "Codex";
+            case "antigravity-acp" -> "Google";
+            default -> chat.data.providers.optString(provider, provider);
+        };
+        choice(model.optString("name", id), source, active, active ? ui.accent : ui.ink, () -> finish(() -> {
+            if (!active) chat.change(Wire.obj("type", "set_model", "provider", provider, "modelId", id));
+        }));
+    }
+
+    private void speeds() {
+        page(this::models);
+        row("back", "速度", false, true, this::models);
+        boolean fast = chat.data.fastMode;
+        choice("标准", "", !fast, fast ? ui.ink : ui.accent, () -> finish(() -> chat.setFast(false)));
+        choice("Fast", chat.isAcp() ? "使用最低思考强度，关闭后恢复" : "可能更快消耗订阅额度", fast,
+                fast ? ui.accent : ui.ink, () -> finish(() -> chat.setFast(true)));
+        position();
+    }
+
+    private void levels() {
+        page(null);
+        for (int i = 0; i < chat.data.levels.length(); i++) {
+            String level = chat.data.levels.optString(i);
+            boolean active = level.equals(chat.data.effort);
+            choice(Chat.levelLabel(level), "", active, active ? ui.accent : ui.ink, () -> finish(() -> {
+                if (!active) chat.change(Wire.obj("type", "set_thinking_level", "level", level));
+            }));
+        }
+        position();
     }
 
     private void home() {

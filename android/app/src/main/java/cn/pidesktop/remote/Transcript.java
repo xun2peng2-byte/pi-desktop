@@ -1,13 +1,24 @@
 package cn.pidesktop.remote;
 
+import android.animation.ObjectAnimator;
+import android.animation.PropertyValuesHolder;
+import android.animation.ValueAnimator;
+import android.annotation.SuppressLint;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Intent;
 import android.graphics.Typeface;
+import android.os.Build;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
 import android.view.Gravity;
+import android.view.Menu;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -27,15 +38,20 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Set;
 import java.util.List;
-import java.util.concurrent.Future;
 
 import io.noties.markwon.AbstractMarkwonPlugin;
 import io.noties.markwon.Markwon;
 import io.noties.markwon.MarkwonConfiguration;
+import io.noties.markwon.ext.tables.TableAwareMovementMethod;
+import io.noties.markwon.ext.tables.TablePlugin;
+import io.noties.markwon.ext.tables.TableTheme;
+import io.noties.markwon.movement.MovementMethodPlugin;
 
 import static cn.pidesktop.remote.Ui.*;
 
 final class Transcript extends RecyclerView.Adapter<Transcript.Cell> {
+    private static final Object ACTIONS = new Object();
+    private static final int MAX_RICH = 80000;
     final FrameLayout panel;
     private final RecyclerView list;
     private final ImageView jump;
@@ -44,6 +60,9 @@ final class Transcript extends RecyclerView.Adapter<Transcript.Cell> {
     private Markwon markdown;
     private final LinearLayoutManager layout;
     private final HistoryHeader historyHeader;
+    private final Pending pending = new Pending();
+    private final Speaker speaker;
+    private boolean running;
     private List<Conversation.Row> items = new ArrayList<>();
     private int historyVersion = -1;
     private boolean following = true;
@@ -55,6 +74,7 @@ final class Transcript extends RecyclerView.Adapter<Transcript.Cell> {
         screen = page;
         u = ui;
         panel = new FrameLayout(u.a);
+        speaker = new Speaker(u.a, () -> u.toast("系统没有可用的朗读服务"));
         list = new RecyclerView(ui.a);
         layout = new LinearLayoutManager(ui.a);
         list.setLayoutManager(layout);
@@ -62,7 +82,7 @@ final class Transcript extends RecyclerView.Adapter<Transcript.Cell> {
         list.setClipToPadding(false);
         u.pad(list, 0, 8, 0, 12);
         historyHeader = new HistoryHeader(older);
-        list.setAdapter(new ConcatAdapter(historyHeader, this));
+        list.setAdapter(new ConcatAdapter(historyHeader, this, pending));
         panel.addView(list, new FrameLayout.LayoutParams(M, M));
         jump = u.action("arrow", "回到最新消息", () -> {
             list.stopScroll();
@@ -119,10 +139,90 @@ final class Transcript extends RecyclerView.Adapter<Transcript.Cell> {
         @Override public void onBindViewHolder(RecyclerView.ViewHolder holder, int index) {}
     }
 
+    /** A pulsing dot below the last message while no text is arriving. */
+    private final class Pending extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
+        private boolean visible;
+        void show(boolean enabled) {
+            if (visible == enabled) return;
+            visible = enabled;
+            if (visible) notifyItemInserted(0);
+            else notifyItemRemoved(0);
+            if (visible && following) scheduleBottom();
+        }
+        @Override public int getItemCount() { return visible ? 1 : 0; }
+        @Override public RecyclerView.ViewHolder onCreateViewHolder(ViewGroup parent, int type) {
+            FrameLayout row = new FrameLayout(u.a);
+            row.setLayoutParams(new RecyclerView.LayoutParams(M, u.dp(34)));
+            row.setContentDescription("正在处理");
+            View dot = new View(u.a);
+            dot.setBackground(u.shape(u.ink, 6, 0));
+            FrameLayout.LayoutParams place = new FrameLayout.LayoutParams(u.dp(12), u.dp(12), Gravity.CENTER_VERTICAL);
+            place.setMarginStart(u.dp(20));
+            row.addView(dot, place);
+            ObjectAnimator pulse = ObjectAnimator.ofPropertyValuesHolder(dot,
+                    PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, .6f), PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, .6f),
+                    PropertyValuesHolder.ofFloat(View.ALPHA, 1f, .4f));
+            pulse.setDuration(650);
+            pulse.setRepeatCount(ValueAnimator.INFINITE);
+            pulse.setRepeatMode(ValueAnimator.REVERSE);
+            dot.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                @Override public void onViewAttachedToWindow(View v) { pulse.start(); }
+                @Override public void onViewDetachedFromWindow(View v) { pulse.cancel(); }
+            });
+            return new RecyclerView.ViewHolder(row) {};
+        }
+        @Override public void onBindViewHolder(RecyclerView.ViewHolder holder, int index) {}
+    }
+
     void update(boolean latest) {
         Conversation data = screen.data;
         historyHeader.show(data.hasMore);
         if (latest) following = true;
+        int before = items.size();
+        paint(data, latest);
+        if (running != data.running || before != items.size()) {
+            running = data.running;
+            if (!items.isEmpty()) notifyItemRangeChanged(0, items.size(), ACTIONS);
+            if (following) scheduleBottom();
+        }
+        Conversation.Row last = items.isEmpty() ? null : items.get(items.size() - 1);
+        pending.show(running && last != null && (last.user
+                || last.commands != null && last.commands.steps().stream().noneMatch(Conversation.Step::running)));
+    }
+
+    /** Only the last text of a finished turn carries the action buttons. */
+    private boolean finalAnswer(int position) {
+        Conversation.Row row = items.get(position);
+        if (row.user || row.commands != null || row.text.isEmpty()) return false;
+        for (int i = position + 1; i < items.size(); i++) {
+            if (items.get(i).user) return true;
+            if (items.get(i).commands == null) return false;
+        }
+        return !running;
+    }
+
+    private void copy(String value) {
+        u.a.getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("PI Remote", value));
+        // Newer versions show their own confirmation.
+        if (Build.VERSION.SDK_INT < 33) u.toast("已复制");
+    }
+
+    private void share(String value) {
+        u.a.startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, value), null));
+    }
+
+    private void speak(String value) { speaker.toggle(renderer().toMarkdown(value).toString()); }
+
+    private void select(String value) {
+        Ui.Sheet sheet = u.new Sheet("选择文字");
+        TextView content = sheet.detail(value);
+        content.setTextColor(u.ink);
+        content.setTextIsSelectable(true);
+        sheet.show();
+    }
+
+    private void paint(Conversation data, boolean latest) {
         if (historyVersion != data.historyVersion) {
             historyVersion = data.historyVersion;
             replaceHistory(new ArrayList<>(data.rows));
@@ -166,15 +266,17 @@ final class Transcript extends RecyclerView.Adapter<Transcript.Cell> {
 
     private void bottom() {
         if (!following || items.isEmpty()) return;
-        list.scrollToPosition(items.size() - 1 + historyHeader.getItemCount());
+        list.scrollToPosition(lastPosition());
         // RecyclerView lays out the target after the animation callback. Measure
         // just before drawing so one tall reply lands on its last line.
         OneShotPreDrawListener.add(list, this::alignBottom);
     }
 
+    private int lastPosition() { return items.size() - 1 + historyHeader.getItemCount() + pending.getItemCount(); }
+
     private void alignBottom() {
         if (!following || items.isEmpty()) return;
-        View last = layout.findViewByPosition(items.size() - 1 + historyHeader.getItemCount());
+        View last = layout.findViewByPosition(lastPosition());
         if (last != null) list.scrollBy(0, Math.max(0, last.getBottom() - list.getHeight() + list.getPaddingBottom()));
         jump.setVisibility(View.GONE);
     }
@@ -182,6 +284,7 @@ final class Transcript extends RecyclerView.Adapter<Transcript.Cell> {
     void dispose() {
         list.removeCallbacks(scrollLatest);
         list.setAdapter(null);
+        speaker.close();
     }
 
     private Markwon renderer() {
@@ -189,13 +292,23 @@ final class Transcript extends RecyclerView.Adapter<Transcript.Cell> {
             @Override public void configureConfiguration(MarkwonConfiguration.Builder builder) {
                 builder.linkResolver((view, link) -> screen.link(link));
             }
-        }).build();
+        }).usePlugin(TablePlugin.create(TableTheme.buildWithDefaults(u.a)
+                .tableBorderColor(u.line).tableBorderWidth(u.dp(1)).tableCellPadding(u.dp(8))
+                .tableHeaderRowBackgroundColor(u.soft).tableOddRowBackgroundColor(0).build()))
+                .usePlugin(MovementMethodPlugin.create(TableAwareMovementMethod.create())).build();
         return markdown;
     }
 
     @Override public int getItemCount() { return items.size(); }
     @Override public Cell onCreateViewHolder(ViewGroup parent, int type) { return new Cell(u.col()); }
-    @Override public void onBindViewHolder(Cell cell, int position) { cell.bind(items.get(position)); }
+    @Override public void onBindViewHolder(Cell cell, int position) {
+        cell.bind(items.get(position));
+        cell.actions.setVisibility(finalAnswer(position) ? View.VISIBLE : View.GONE);
+    }
+    @Override public void onBindViewHolder(Cell cell, int position, List<Object> payloads) {
+        if (payloads.isEmpty() || payloads.stream().anyMatch(change -> change != ACTIONS)) onBindViewHolder(cell, position);
+        else cell.actions.setVisibility(finalAnswer(position) ? View.VISIBLE : View.GONE);
+    }
     @Override public void onViewRecycled(Cell cell) {
         cell.clear();
     }
@@ -203,23 +316,132 @@ final class Transcript extends RecyclerView.Adapter<Transcript.Cell> {
     final class Cell extends RecyclerView.ViewHolder {
         final LinearLayout body;
         final TextView text;
+        final LinearLayout actions;
+        private final LinearLayout blocks;
+        private final List<MarkdownBlocks.Block> shown = new ArrayList<>();
         Conversation.Row bound;
-        private Future<?> format;
+        private boolean menuOpened;
         Cell(LinearLayout root) {
             super(root);
             root.setLayoutParams(new RecyclerView.LayoutParams(M, W));
             u.pad(root, 19, 9);
             body = u.add(root, u.col(), W, W);
-            text = u.add(body, u.text("", 16, u.ink, false), W, W);
-            text.setTextIsSelectable(true);
-            text.setLinkTextColor(u.accent);
-            text.setLineSpacing(u.dp(4), 1.07f);
+            text = u.add(body, prose(), W, W);
+            blocks = u.add(body, u.col(), M, W);
+            actions = u.add(root, u.row(), W, 40);
+            u.margin(actions, -10, 0, 0, 0);
+            button("copy", "复制", () -> copy(bound.text));
+            button("speak", "朗读或停止", () -> speak(bound.text));
+            button("share", "分享", () -> share(bound.text));
+        }
+
+        private void button(String icon, String hint, Runnable tap) {
+            ImageView view = u.add(actions, u.action(icon, hint, tap), 40, 40);
+            view.setImageDrawable(u.glyph(icon, u.muted, 18));
+        }
+
+        private TextView prose() {
+            TextView view = u.text("", 16, u.ink, false);
+            view.setLinkTextColor(u.accent);
+            view.setLineSpacing(u.dp(4), 1.07f);
+            messageMenu(view);
+            return view;
+        }
+
+        /** The system context menu opens at the finger and leaves the keyboard alone. */
+        @SuppressLint("ClickableViewAccessibility")
+        private void messageMenu(View view) {
+            view.setOnCreateContextMenuListener((menu, v, info) -> {
+                if (bound == null || bound.text.isEmpty()) return;
+                menuOpened = true;
+                String value = bound.text;
+                menuItem(menu, "复制", () -> copy(value));
+                menuItem(menu, "选择文字", () -> select(value));
+                if (!bound.user) menuItem(menu, "朗读或停止", () -> speak(value));
+                menuItem(menu, "分享", () -> share(value));
+            });
+            // Lifting the finger after a long press must not also open the link below it.
+            view.setOnTouchListener((v, event) -> {
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) menuOpened = false;
+                if (event.getActionMasked() != MotionEvent.ACTION_UP || !menuOpened) return false;
+                v.setPressed(false);
+                return true;
+            });
+        }
+
+        private void menuItem(Menu menu, String title, Runnable tap) {
+            menu.add(title).setOnMenuItemClickListener(item -> { tap.run(); return true; });
+        }
+
+        /** Finished blocks keep their views while the rest of the reply is streaming. */
+        private void showBlocks(Conversation.Row row) {
+            List<MarkdownBlocks.Block> next = row.text.length() > MAX_RICH
+                    ? List.of(new MarkdownBlocks.Block(false, "", row.text)) : MarkdownBlocks.split(row.text);
+            for (int i = 0; i < next.size(); i++) {
+                MarkdownBlocks.Block block = next.get(i);
+                MarkdownBlocks.Block old = i < shown.size() ? shown.get(i) : null;
+                if (block.equals(old)) continue;
+                if (old != null && (old.code() != block.code() || !old.language().equals(block.language()))) {
+                    trim(i);
+                    old = null;
+                }
+                View view = old != null ? blocks.getChildAt(i) : block.code() ? codeBlock(i, block.language()) : prose();
+                if (old == null) {
+                    u.add(blocks, view, M, W);
+                    if (i > 0) u.margin(view, 0, 10, 0, 0);
+                    shown.add(block);
+                } else shown.set(i, block);
+                if (block.code()) ((TextView) view.findViewWithTag("code")).setText(block.text());
+                else markdown((TextView) view, block, i, row.error);
+            }
+            trim(next.size());
+        }
+
+        private void trim(int count) {
+            while (shown.size() > count) {
+                shown.remove(shown.size() - 1);
+                blocks.removeViewAt(shown.size());
+            }
+        }
+
+        private void markdown(TextView view, MarkdownBlocks.Block block, int index, boolean error) {
+            view.setTextColor(error ? u.danger : u.ink);
+            String source = block.text();
+            if (source.length() > MAX_RICH) { view.setText(source); return; }
+            Markwon parser = renderer();
+            if (source.length() < 3200) { parser.setMarkdown(view, source); return; }
+            view.setText(source);
+            Photos.IO.execute(() -> {
+                Spanned rich = parser.toMarkdown(source);
+                view.post(() -> {
+                    if (index >= shown.size() || shown.get(index) != block || blocks.getChildAt(index) != view) return;
+                    parser.setParsedMarkdown(view, rich);
+                    if (following) scheduleBottom();
+                });
+            });
+        }
+
+        private View codeBlock(int index, String language) {
+            LinearLayout box = u.col();
+            box.setBackground(u.shape(u.soft, 14, 0));
+            LinearLayout header = u.add(box, u.row(), M, 40);
+            u.pad(header, 14, 0, 2, 0);
+            u.add(header, u.label(language.isEmpty() ? "代码" : language, 12, u.muted, false), 0, W, 1);
+            ImageView copy = u.add(header, u.action("copy", "复制代码", () -> copy(shown.get(index).text())), 40, 40);
+            copy.setImageDrawable(u.glyph("copy", u.muted, 16));
+            HorizontalScrollView scroll = u.add(box, new HorizontalScrollView(u.a), M, W);
+            scroll.setHorizontalScrollBarEnabled(false);
+            TextView code = u.text("", 13, u.ink, false);
+            code.setTag("code");
+            code.setTypeface(Typeface.MONOSPACE);
+            u.pad(code, 14, 0, 14, 14);
+            messageMenu(code);
+            scroll.addView(code, new FrameLayout.LayoutParams(W, W));
+            return box;
         }
         void clear() {
-            if (format != null) format.cancel(false);
-            format = null;
             bound = null;
-            if (body.getChildCount() > 1) body.removeViews(1, body.getChildCount() - 1);
+            if (body.getChildCount() > 2) body.removeViews(2, body.getChildCount() - 2);
         }
 
         private void commands(Conversation.Commands group) {
@@ -328,10 +550,11 @@ final class Transcript extends RecyclerView.Adapter<Transcript.Cell> {
             root.setGravity(row.user ? Gravity.END : Gravity.START);
             u.pad(root, row.user ? 59 : 19, 9, 19, 9);
             body.setBackground(row.user ? u.shape(u.soft, 20, 0) : null);
-            body.getLayoutParams().width = row.commands != null || !row.user && !row.pictures.isEmpty() ? M : W;
+            body.getLayoutParams().width = row.user ? W : M;
             u.pad(body, row.user ? 15 : 0, row.user ? 11 : 2);
             text.setTextColor(row.error ? u.danger : u.ink);
-            text.setVisibility(row.text.isEmpty() ? View.GONE : View.VISIBLE);
+            text.setVisibility(!row.user || row.text.isEmpty() ? View.GONE : View.VISIBLE);
+            blocks.setVisibility(row.user || row.text.isEmpty() ? View.GONE : View.VISIBLE);
             if (row.commands != null) { text.setText(""); commands(row.commands); return; }
             for (String name : row.attachments) {
                 TextView file = u.add(body, u.label(name, 14, u.ink, true), W, 40);
@@ -341,27 +564,15 @@ final class Transcript extends RecyclerView.Adapter<Transcript.Cell> {
                 file.setCompoundDrawablePadding(u.dp(7));
                 file.setTooltipText(name);
                 u.pad(file, 10, 0);
-                if (body.getChildCount() > 2 || !row.text.isEmpty()) u.margin(file, 0, 6, 0, 0);
+                if (body.getChildCount() > 3 || !row.text.isEmpty()) u.margin(file, 0, 6, 0, 0);
             }
             for (Conversation.Picture picture : row.pictures) {
                 screen.files.attach(body, picture, row.user, () -> {
                     if (following) scheduleBottom();
                 });
             }
-            if (row.user || row.text.length() > 80000) text.setText(row.text);
-            else if (row.text.length() < 3200) renderer().setMarkdown(text, row.text);
-            else {
-                text.setText(row.text);
-                Markwon parser = renderer();
-                format = Photos.IO.submit(() -> {
-                    Spanned rich = parser.toMarkdown(row.text);
-                    text.post(() -> {
-                        if (bound != row) return;
-                        parser.setParsedMarkdown(text, rich);
-                        if (following) scheduleBottom();
-                    });
-                });
-            }
+            if (row.user) text.setText(row.text);
+            else showBlocks(row);
         }
     }
 }

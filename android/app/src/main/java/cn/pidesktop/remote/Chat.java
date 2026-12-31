@@ -10,6 +10,7 @@ import android.text.InputType;
 import android.text.TextWatcher;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.inputmethod.BaseInputConnection;
@@ -26,9 +27,7 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.function.Consumer;
 
 import static cn.pidesktop.remote.Ui.*;
@@ -174,12 +173,15 @@ final class Chat {
             return true;
         });
         tools = u.add(composeLine, u.row(), M, 44);
-        attach = u.add(tools, u.action("add", "添加附件、计划模式与插件", () -> toggleMenu(false)), 48, 44);
-        shield = u.add(tools, u.action("shield", "权限", () -> toggleMenu(true)), 40, 40);
-        model = chip(tools, "切换模型", this::models, true);
-        effort = chip(tools, "思考强度", this::levels, false);
+        attach = u.add(tools, u.action("add", "添加附件、计划模式与插件", () -> toggleMenu(ComposerMenu.Kind.ADD)), 48, 44);
+        shield = u.add(tools, u.action("shield", "权限", () -> toggleMenu(ComposerMenu.Kind.PERMISSION)), 40, 40);
+        model = chip(tools, "切换模型", () -> toggleMenu(ComposerMenu.Kind.MODEL), true);
+        effort = chip(tools, "思考强度", () -> toggleMenu(ComposerMenu.Kind.EFFORT), false);
         fast = u.add(tools, u.action("fast", "Fast 模式", () -> setFast(!data.fastMode)), 40, 40);
-        stop = u.add(tools, u.action("stop", "停止任务", this::abort), 40, 40);
+        stop = u.add(tools, u.action("stop", "停止任务", this::abort), 39, 39);
+        stop.setImageDrawable(u.glyph("stop", u.bg, 20));
+        stop.setBackground(u.ripple(u.ink, 24, 0));
+        u.margin(stop, 4, 0, 2, 0);
         send = u.add(tools, u.action("arrow", "发送", this::submit), 39, 39);
         send.setImageDrawable(u.glyph("arrow", u.bg, 22));
         send.setBackground(u.ripple(u.ink, 24, 0));
@@ -365,7 +367,7 @@ final class Chat {
     }
 
     void render(boolean latest) {
-        if (composerMenu != null && (composerMenu.permission ? !permissionAvailable()
+        if (composerMenu != null && (composerMenu.kind == ComposerMenu.Kind.PERMISSION ? !permissionAvailable()
                 : !a.usable() || !data.ready || data.running || !data.approvals.isEmpty())) composerMenu.close();
         scheduled = false;
         statusChanged = false;
@@ -389,7 +391,7 @@ final class Chat {
         String tip = !a.usable() ? a.connectionLabel() : !data.issue.isEmpty() ? data.issue
                 : draftState.tool != null && data.ready && !data.composerTools ? "请移除已选工具或更新电脑端"
                 : sending ? "正在发送…" : changing ? "正在切换…"
-                : data.running ? data.activity.isEmpty() ? "正在处理…" : data.activity : "";
+                : data.running ? data.activity : "";
         progress.setText(tip);
         progress.setVisibility(tip.isEmpty() || blank ? View.GONE : View.VISIBLE);
         if (activePrompt != null && (!data.approvals.containsKey(promptId) || !a.usable())) activePrompt.dialog.dismiss();
@@ -432,6 +434,7 @@ final class Chat {
             else images.put(obj("mediaType", "image/jpeg", "data", item.image()));
         }
         if (!docs.isEmpty() && !data.fileUploads) { u.toast("请先更新电脑端 PI Desktop"); return; }
+        send.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
         sending = true;
         if (docs.isEmpty()) sendPrompt(type, text, images, null);
         else {
@@ -477,26 +480,17 @@ final class Chat {
     boolean isAcp() { return "antigravity-acp".equals(data.backend); }
     boolean isCodex() { return "codex-app-server".equals(data.model.optString("provider")) || "codex".equals(data.backend); }
 
-    private String speedLabel() {
+    String speedLabel() {
         if (!data.model.has("fastAvailable")) return "请更新 PI Desktop 后切换速度";
         if (!data.model.optBoolean("fastAvailable")) return "当前模型不支持 Fast";
         return data.fastMode ? "速度   ·   Fast" : "速度   ·   标准";
     }
 
-    private void setFast(boolean enabled) {
+    void setFast(boolean enabled) {
         if (!data.model.optBoolean("fastAvailable")) { u.toast(speedLabel()); return; }
         if (data.running) { u.toast("请等本轮完成后再切换速度"); return; }
         if (data.fastMode == enabled) { u.toast(speedLabel()); return; }
         change(obj("type", "set_fast_mode", "enabled", enabled, "modelId", data.model.optString("id")));
-    }
-
-    private void speeds() {
-        if (!data.model.optBoolean("fastAvailable")) { u.toast(speedLabel()); return; }
-        Ui.Sheet sheet = u.new Sheet("速度");
-        sheet.detail(isAcp() ? "快速思考使用最低强度，关闭后恢复原档位。" : "只影响当前 Codex 会话的后续消息。Fast 可能更快消耗订阅额度。");
-        sheet.item("标准", !data.fastMode, () -> setFast(false));
-        sheet.item("Fast", data.fastMode, () -> setFast(true));
-        sheet.show();
     }
 
     private void options() {
@@ -511,12 +505,12 @@ final class Chat {
             // Full access can be revoked at any time, even while a task is running.
             if (data.fullAccess || !data.running) {
                 String label = data.permissionLabel();
-                sheet.item(label.isEmpty() ? "权限" : "权限   ·   " + label, false, () -> toggleMenu(true));
+                sheet.item(label.isEmpty() ? "权限" : "权限   ·   " + label, false, () -> toggleMenu(ComposerMenu.Kind.PERMISSION));
             }
             if (!data.running) {
                 if (data.planSupported) sheet.item(data.planMode ? "关闭计划模式" : "开启计划模式", false, this::togglePlan);
-                sheet.item("切换模型与内核", false, this::models);
-                if (data.levels.length() > 1) sheet.item("思考强度", false, this::levels);
+                sheet.item("切换模型与内核", false, () -> toggleMenu(ComposerMenu.Kind.MODEL));
+                if (data.levels.length() > 1) sheet.item("思考强度", false, () -> toggleMenu(ComposerMenu.Kind.EFFORT));
             }
         }
         sheet.item("管理电脑", false, a::devices);
@@ -574,7 +568,7 @@ final class Chat {
             result -> { if (result != null && a.current(this)) u.toast("已发送"); });
     }
 
-    private void change(JSONObject cmd) {
+    void change(JSONObject cmd) {
         if (changing || data.running || sending || processing) return;
         changing = true;
         render(false);
@@ -597,37 +591,7 @@ final class Chat {
         });
     }
 
-    private void models() {
-        Ui.Sheet sheet = u.new Sheet("模型与内核");
-        if (isCodex() || isAcp()) {
-            TextView speed = sheet.item(speedLabel(), false, this::speeds);
-            speed.setCompoundDrawablesRelativeWithIntrinsicBounds(u.glyph("fast", data.fastMode ? u.accent : u.muted, 18),
-                    null, u.glyph("right", u.muted, 16), null);
-            speed.setCompoundDrawablePadding(u.dp(10));
-        }
-        sheet.detail("订阅模型会使用已登录的官方内核。切换内核会在同一项目新建会话，原会话保留。");
-        String current = data.model.optString("provider");
-        Set<String> keys = new HashSet<>();
-        for (int i = 0; i < data.models.length(); i++) {
-            JSONObject m = data.models.optJSONObject(i);
-            if (m == null) continue;
-            String provider = m.optString("provider"), id = m.optString("id");
-            if (id.isEmpty() || provider.isEmpty() || !keys.add(provider + "/" + id)) continue;
-            boolean active = current.equals(provider) && data.model.optString("id").equals(id);
-            String source = switch (provider) {
-                case "codex-app-server" -> "Codex";
-                case "antigravity-acp" -> "Google";
-                default -> data.providers.optString(provider, provider);
-            };
-            sheet.item(m.optString("name", id) + "   ·   " + source, active, () -> {
-                if (!active) change(obj("type", "set_model", "provider", provider, "modelId", id));
-            });
-        }
-        if (keys.isEmpty()) sheet.detail("请先在电脑端登录模型服务。");
-        sheet.show();
-    }
-
-    private static String levelLabel(String value) {
+    static String levelLabel(String value) {
         return switch (value) {
             case "off", "none" -> "关闭";
             case "minimal" -> "最低";
@@ -637,16 +601,6 @@ final class Chat {
             case "xhigh" -> "极高";
             default -> value;
         };
-    }
-
-    private void levels() {
-        Ui.Sheet sheet = u.new Sheet("思考强度");
-        for (int i = 0; i < data.levels.length(); i++) {
-            String level = data.levels.optString(i);
-            sheet.item(levelLabel(level), level.equals(data.effort),
-                    () -> change(obj("type", "set_thinking_level", "level", level)));
-        }
-        sheet.show();
     }
 
     private void approve() {
@@ -710,13 +664,13 @@ final class Chat {
         return a.usable() && data.ready && (data.fullAccess || !data.running && !busy());
     }
 
-    private void toggleMenu(boolean permission) {
+    private void toggleMenu(ComposerMenu.Kind kind) {
         if (composerMenu != null) {
-            boolean same = composerMenu.permission == permission && (composerMenu.showing() || composerMenu.justClosed());
+            boolean same = composerMenu.kind == kind && (composerMenu.showing() || composerMenu.justClosed());
             composerMenu.close();
             if (same) return;
         }
-        composerMenu = new ComposerMenu(a, this, (View) composeLine.getParent(), permission);
+        composerMenu = new ComposerMenu(a, this, (View) composeLine.getParent(), kind);
         composerMenu.open();
     }
 
