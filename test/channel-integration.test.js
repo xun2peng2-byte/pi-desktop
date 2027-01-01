@@ -313,3 +313,123 @@ test("background mobile preparation cannot evict a channel to make room", async 
   assert.ok(manager.pool.has(retry.file));
   assert.equal(manager.activeChannel().sessionFile, active.state.sessionFile);
 });
+
+test("unexpected exit forwards __rpc_exit__, desktop settings emit session_meta_update, remote bundle skips commands/stats, and headless mounts reuse remoteOnly channels", async t => {
+  const { manager, root, fresh, forwarded, send } = harness(t);
+  await manager.connectProject(root);
+  const active = manager.activeChannel();
+
+  // Desktop setting changes emit session_meta_update to remote listeners.
+  await send("set_model", { provider: "fixture", modelId: "second", __sessionFile: active.sessionFile });
+  await send("set_thinking_level", { level: "high", __sessionFile: active.sessionFile });
+  await send("set_session_name", { name: "Renamed Tab", __sessionFile: active.sessionFile });
+  assert.ok(forwarded.some((p) => p.event.type === "session_meta_update" && p.event.model?.id === "second"));
+  assert.ok(forwarded.some((p) => p.event.type === "session_meta_update" && p.event.thinkingLevel === "high"));
+  assert.ok(forwarded.some((p) => p.event.type === "session_meta_update" && p.event.title === "Renamed Tab"));
+
+  // channelBundle({ remote: true }) skips get_commands and get_session_stats.
+  const remote = await manager.createRemoteSession(root);
+  const remoteCh = manager.pool.get(remote.file);
+  const beforeCalls = remoteCh.client.calls.length;
+  const slim = await manager.channelBundle(remoteCh, { remote: true });
+  const slimCalls = remoteCh.client.calls.slice(beforeCalls).map((c) => c.type);
+  assert.equal(slim.state.sessionFile, remote.file);
+  assert.ok(!slimCalls.includes("get_commands"));
+  assert.ok(!slimCalls.includes("get_session_stats"));
+
+  // mountSessionHeadless coalesces concurrent mounts and reuses idle remoteOnly non-preparedFor channels.
+  const old = fresh(root, "headless-reuse");
+  const poolSizeBefore = manager.pool.size;
+  const [m1, m2] = await Promise.all([
+    manager.mountSessionHeadless(old.sessionFile, { remote: true }),
+    manager.mountSessionHeadless(old.sessionFile, { remote: true }),
+  ]);
+  assert.equal(m1.state.sessionFile, old.sessionFile);
+  assert.equal(m2.state.sessionFile, old.sessionFile);
+  assert.equal(manager.pool.size, poolSizeBefore, "reused existing idle remoteOnly channel without spawning a new process");
+
+  // Unexpected exit forwards __rpc_exit__ to onChannelEvent so remote clients clear running state.
+  const mounted = manager.pool.get(old.sessionFile);
+  mounted.client.emit("exit", { code: 1, signal: "SIGKILL", intentional: false });
+  assert.ok(forwarded.some((p) => p.sessionFile === old.sessionFile && p.event.type === "__rpc_exit__"));
+});
+
+test("workspaceCheckpoints.beginTurn runs concurrently with prompt and is skipped in planMode", async t => {
+  let releaseBegin;
+  const beginStarted = [];
+  const planFiles = new Set();
+  const { manager, root, send } = harness(t, {
+    planModeStore: { isOn: (file) => planFiles.has(file) },
+    workspaceCheckpoints: {
+      beginTurn: (data) => {
+        beginStarted.push(data);
+        return new Promise((resolve) => { releaseBegin = () => resolve(data); });
+      },
+      noteUserMessage: () => {},
+      cancelTurn: async () => {},
+      finishTurn: async () => {},
+    },
+  });
+  const { state } = await manager.connectProject(root);
+  const channel = manager.activeChannel();
+
+  // Slow beginTurn MUST NOT block prompt sendCommand from returning immediately.
+  const res = await send("prompt", { message: "fast ttft", __sessionFile: state.sessionFile });
+  assert.equal(res.success, true);
+  assert.equal(beginStarted.length, 1);
+  releaseBegin();
+  await channel.waitWorkspaceCheckpoint();
+  channel.client.event("agent_settled");
+
+  // In planMode, beginTurn is skipped completely.
+  planFiles.add(state.sessionFile);
+  const planRes = await send("prompt", { message: "plan only", __sessionFile: state.sessionFile });
+  assert.equal(planRes.success, true);
+  assert.equal(beginStarted.length, 1, "planMode must skip workspaceCheckpoints.beginTurn");
+  channel.client.event("agent_settled");
+});
+
+test("channel-runtime updates toolArgsByCallId on tool_execution_update and merges late args onto tool_execution_end", async t => {
+  const { manager, root, forwarded } = harness(t);
+  await manager.connectProject(root);
+  const active = manager.activeChannel();
+
+  active.client.event("agent_start");
+  active.client.event("tool_execution_start", { toolCallId: "tc-1", toolName: "bash", args: {} });
+  active.client.event("tool_execution_update", { toolCallId: "tc-1", toolName: "bash", args: { command: "git status" } });
+  active.client.event("tool_execution_end", { toolCallId: "tc-1", toolName: "bash", result: { content: [{ type: "text", text: "clean" }] }, isError: false });
+
+  // Also verify direct late args arriving only on tool_execution_end override empty start args.
+  active.client.event("tool_execution_start", { toolCallId: "tc-2", toolName: "bash", args: {} });
+  active.client.event("tool_execution_end", { toolCallId: "tc-2", toolName: "bash", args: { command: "npm test" }, result: { content: [{ type: "text", text: "ok" }] }, isError: false });
+  active.client.event("agent_settled");
+
+  const end1 = forwarded.find((p) => p.event.type === "tool_execution_end" && p.event.toolCallId === "tc-1");
+  const end2 = forwarded.find((p) => p.event.type === "tool_execution_end" && p.event.toolCallId === "tc-2");
+  assert.equal(end1?.event?.args?.command, "git status");
+  assert.equal(end2?.event?.args?.command, "npm test");
+});
+
+test("reapPool keeps watched empty remote drafts alive past idle TTL even after preparedFor is cleared", async t => {
+  let clock = 10_000;
+  let watched = true;
+  const { manager, root } = harness(t, {
+    now: () => clock,
+    idleChannelTtlMs: 5000,
+    isRemoteWatched: (file) => watched && file === draftFile,
+  });
+  await manager.connectProject(root);
+  const prepared = await manager.prepareRemoteSession("phone-1", root);
+  const draftFile = prepared.file;
+  // Changing thinking level clears preparedFor, leaving a watched remoteOnly freshEmpty draft.
+  await manager.changeRemoteSetting(draftFile, { type: "set_thinking_level", level: "high" });
+  assert.equal(manager.pool.get(draftFile).preparedFor, null);
+
+  clock += 10_000;
+  manager.reapPool();
+  assert.equal(manager.pool.has(draftFile), true, "watched empty remote draft must not expire while phone watches it");
+
+  watched = false;
+  manager.reapPool();
+  assert.equal(manager.pool.has(draftFile), false, "unwatched expired empty remote draft should still be reaped");
+});

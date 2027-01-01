@@ -33,8 +33,11 @@ function commandSessionFile(command) {
 }
 
 function commandClientMessageId(command) {
-  return command && typeof command.__clientMessageId === "string" && command.__clientMessageId.trim()
-    ? command.__clientMessageId.trim()
+  if (command && typeof command.__clientMessageId === "string" && command.__clientMessageId.trim()) {
+    return command.__clientMessageId.trim();
+  }
+  return command && typeof command.clientMsgId === "string" && command.clientMsgId.trim()
+    ? command.clientMsgId.trim()
     : null;
 }
 
@@ -74,8 +77,51 @@ function isSystemRecoveryMessage(value) {
   return text.includes("[[pi-desktop:auto-retry]]") || text.includes("[[pi-desktop:restart-recovery]]");
 }
 
+function promptTitleSnippet(value) {
+  if (isSystemRecoveryMessage(value)) return "";
+  const text = messageText(value).replace(/\r\n?/g, "\n").trim();
+  if (!text) return "";
+  const firstLine = text.split("\n").find((line) => line.trim()) || "";
+  return firstLine.trim().replace(/\s+/g, " ").slice(0, 120);
+}
+
+function syncChannelMetaFile(channel) {
+  if (!channel) return;
+  const prev = channel.metaSessionFile;
+  const cur = channel.sessionFile;
+  if (prev === cur) return;
+  if (prev && !prev.startsWith("ephemeral-")) {
+    channel.sessionTitle = null;
+    channel.lastPromptSnippet = "";
+    channel.hasUserMessage = false;
+  }
+  channel.metaSessionFile = cur;
+}
+
+function channelTitleOf(channel) {
+  if (!channel) return "";
+  syncChannelMetaFile(channel);
+  const candidates = [
+    channel.sessionTitle,
+    channel.client?.sessionName,
+    channel.client?.sessionTitle,
+    channel.client?.session?.name,
+    channel.lastPromptSnippet,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === "string" && candidate.trim()) return candidate.trim().slice(0, 120);
+  }
+  return "";
+}
+
+function channelBackendOf(channel) {
+  return (channel && (channel.backend || channel.client?.backend)) || "";
+}
+
 function createChannelRuntime(ctx) {
   const {
+    isFullAccess = null,
+    planModeStore = null,
     pool,
     state,
     kernels,
@@ -137,9 +183,43 @@ function createChannelRuntime(ctx) {
         cwd: ch.cwd,
         phase: !ch.streaming && ch.backgroundTasks?.length ? "background" : ch.runPhase || (ch.promptPending ? "starting" : "thinking"),
         startedAt: ch.runStartedAt || ch.backgroundTasks?.[0]?.startedAt || null,
+        title: channelTitleOf(ch),
+        backend: channelBackendOf(ch),
       });
     }
     return out;
+  }
+
+  function emitSessionsChanged(channel, { title = null, mtime = null } = {}) {
+    if (!channel || !channel.sessionFile || channel.sessionFile.startsWith("ephemeral-")) return;
+    const file = channel.sessionFile;
+    const cwd = channel.cwd || "";
+    const backend = channelBackendOf(channel);
+    const emit = () => {
+      const resolvedTitle = (typeof title === "string" && title.trim() ? title.trim().slice(0, 120) : "")
+        || (channel.sessionFile === file ? channelTitleOf(channel) : "");
+      sendToRenderer("pi:event", {
+        type: "__sessions_changed__",
+        file,
+        cwd,
+        title: resolvedTitle,
+        backend,
+        mtime: Number.isFinite(mtime) && mtime > 0 ? mtime : now(),
+      });
+    };
+    const pending = [];
+    const client = channel.client;
+    if (typeof client?.transcript?.flush === "function") {
+      pending.push(Promise.resolve().then(() => client.transcript.flush()).catch(() => { /* ignore flush error */ }));
+    }
+    if (client?.session?.writes && typeof client.session.writes.then === "function") {
+      pending.push(Promise.resolve(client.session.writes).catch(() => { /* ignore write queue error */ }));
+    }
+    if (pending.length) {
+      Promise.all(pending).then(emit, emit);
+    } else {
+      emit();
+    }
   }
 
   function runningSessions() {
@@ -183,10 +263,51 @@ function createChannelRuntime(ctx) {
     channel.autoContinueCount = 0;
   }
 
+  function enrichSessionMetaEvent(channel, event) {
+    if (!event || event.type !== "session_meta_update") return event;
+    const hasSettingField = !!(event.settings || event.model !== undefined || event.thinkingLevel !== undefined
+      || event.acpMode !== undefined || Array.isArray(event.acpModes) || Array.isArray(event.thinkingLevels));
+    if (!hasSettingField) return event;
+    const acp = channel?.client?.acpState || null;
+    const cachedBundle = channel?.bundleCache?.value || null;
+    const base = event.settings && typeof event.settings === "object" ? event.settings : {};
+    const model = event.model ?? base.model ?? channel?.settings?.model ?? acp?.currentModel ?? cachedBundle?.state?.model ?? null;
+    const thinkingLevel = event.thinkingLevel ?? base.thinkingLevel ?? channel?.settings?.thinkingLevel ?? acp?.currentThinking ?? cachedBundle?.state?.thinkingLevel;
+    const thinkingLevels = Array.isArray(event.thinkingLevels) ? event.thinkingLevels
+      : (Array.isArray(base.thinkingLevels) ? base.thinkingLevels
+        : (Array.isArray(acp?.thinkingLevels) && acp.thinkingLevels.length ? acp.thinkingLevels : cachedBundle?.thinkingLevels));
+    const acpMode = event.acpMode ?? base.acpMode ?? acp?.currentMode ?? acp?.acpMode ?? cachedBundle?.state?.acpMode;
+    const acpModes = Array.isArray(event.acpModes) ? event.acpModes
+      : (Array.isArray(base.acpModes) ? base.acpModes : (acp?.modes || acp?.acpModes || cachedBundle?.state?.acpModes));
+    const fullAccess = typeof isFullAccess === "function" ? isFullAccess() === true : (base.fullAccess === true);
+    const planMode = planModeStore && channel?.sessionFile ? !!planModeStore.isOn(channel.sessionFile) : !!base.planMode;
+    const backend = event.backend || base.backend || channel?.backend || "pi";
+    return {
+      ...event,
+      backend,
+      ...(model ? { model } : {}),
+      ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+      ...(Array.isArray(thinkingLevels) ? { thinkingLevels } : {}),
+      ...(acpMode !== undefined ? { acpMode } : {}),
+      ...(Array.isArray(acpModes) ? { acpModes } : {}),
+      settings: {
+        ...base,
+        backend,
+        model,
+        ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+        ...(acpMode !== undefined ? { acpMode } : {}),
+        ...(Array.isArray(acpModes) ? { acpModes } : {}),
+        planMode,
+        fullAccess,
+      },
+    };
+  }
+
   function forwardRemoteEvent(channel, event) {
     if (typeof onChannelEvent !== "function") return;
     try {
-      const pending = onChannelEvent({ sessionFile: channel.sessionFile, cwd: channel.cwd, backend: channel.backend || "pi", event });
+      const normalized = enrichSessionMetaEvent(channel, event);
+      const pending = onChannelEvent({ sessionFile: channel.sessionFile, cwd: channel.cwd, backend: channel.backend || "pi", event: normalized });
       if (pending && typeof pending.catch === "function") {
         pending.catch((error) => smokeLog(`channel event forward failed: ${errorText(error)}`));
       }
@@ -305,7 +426,24 @@ function createChannelRuntime(ctx) {
     }
 
     const wasStreaming = channel.streaming;
-    let preparedTurn = null;
+    syncChannelMetaFile(channel);
+    const previousPromptSnippet = channel.lastPromptSnippet || "";
+    let preparedTurnPromise = null;
+    const cancelPreparedTurn = async () => {
+      const targetPromise = preparedTurnPromise;
+      const syncTurn = channel.workspaceTurn;
+      if (targetPromise && channel.workspaceTurnPromise === targetPromise) {
+        channel.workspaceTurnPromise = null;
+        channel.workspaceTurn = null;
+        const resolved = await targetPromise.catch(() => null);
+        if (resolved && workspaceCheckpoints) {
+          await workspaceCheckpoints.cancelTurn(resolved).catch(() => { /* ignore cleanup error */ });
+        }
+      } else if (syncTurn && workspaceCheckpoints) {
+        channel.workspaceTurn = null;
+        await workspaceCheckpoints.cancelTurn(syncTurn).catch(() => { /* ignore cleanup error */ });
+      }
+    };
     if (wireCommand?.type === "compact" && (wasStreaming || channel.promptPending || channel.runPhase === "compacting")) {
       return { type: "response", success: false, error: "请等当前会话运行结束后再压缩" };
     }
@@ -332,27 +470,47 @@ function createChannelRuntime(ctx) {
         channel.freshEmpty = false;
         channel.initialStateResponse = null;
       }
+      if (isUserMessage) {
+        const snippet = promptTitleSnippet(wireCommand.message);
+        if (snippet && !channel.lastPromptSnippet) channel.lastPromptSnippet = snippet;
+      }
       if (isPrompt && !wasStreaming) {
         channel.abortedRunId = null;
         channel.pendingRunId = requestedRunId || nextRunId();
         channel.pendingClientMessageId = clientMessageId;
         if (clientMessageId) rememberClientMessage(channel, clientMessageId, { at: now(), status: "pending" });
         resetAutoContinue(channel);
-        if (workspaceCheckpoints && !isRecoveryPrompt) {
-          try {
-            if (channel.workspaceTurn) await workspaceCheckpoints.cancelTurn(channel.workspaceTurn);
-            channel.workspaceTurn = await workspaceCheckpoints.beginTurn({
-              sessionFile: targetFile || channel.sessionFile,
+        const turnSessionFile = targetFile || channel.sessionFile;
+        const isPlan = !!ctx.planModeStore?.isOn(turnSessionFile);
+        if (workspaceCheckpoints && !isRecoveryPrompt && !isPlan) {
+          const prevTurn = channel.workspaceTurn;
+          const prevPromise = channel.workspaceTurnPromise;
+          channel.workspaceTurn = null;
+          channel.workspaceTurnPromise = null;
+          // 并发启动检查点快照，避免 Windows 下 500ms-3.5s git 进程瀑布阻塞 LLM 首字延迟；
+          // 写类工具执行前与 agent_settled/cancel 前会自动等待其完成。
+          const startPromise = (async () => {
+            if (prevPromise) {
+              const prev = await prevPromise.catch(() => null);
+              if (prev) await workspaceCheckpoints.cancelTurn(prev).catch(() => {});
+            } else if (prevTurn) {
+              await workspaceCheckpoints.cancelTurn(prevTurn).catch(() => {});
+            }
+            const turn = await workspaceCheckpoints.beginTurn({
+              sessionFile: turnSessionFile,
               cwd: channel.cwd,
               message: wireCommand.message,
             });
-            preparedTurn = channel.workspaceTurn;
-          } catch (error) {
-            channel.workspaceTurn = null;
+            if (channel.workspaceTurnPromise === startPromise) channel.workspaceTurn = turn;
+            return turn;
+          })().catch((error) => {
+            if (channel.workspaceTurnPromise === startPromise) channel.workspaceTurn = null;
             smokeLog(`workspace checkpoint start failed: ${errorText(error)}`);
-          }
+            return null;
+          });
+          channel.workspaceTurnPromise = startPromise;
+          preparedTurnPromise = startPromise;
         }
-        // 生成快照期间也可以点停止。还没提交给内核时不会有 agent_settled。
         if (channel.abortedRunId || channel.dead) {
           resolveAbortSettling(channel);
           const error = new Error("发送已取消");
@@ -370,20 +528,20 @@ function createChannelRuntime(ctx) {
         && response
         && response.success !== false
         && response.data?.disposition !== "handled"
-        && typeof onUserMessageSent === "function"
       ) {
+        channel.hasUserMessage = true;
         const messageSessionFile = targetFile || channel.sessionFile;
-        if (messageSessionFile) {
+        if (messageSessionFile && typeof onUserMessageSent === "function") {
           try {
             onUserMessageSent(messageSessionFile);
           } catch { /* 自动置顶持久化失败不阻断消息发送 */ }
         }
+        emitSessionsChanged(channel);
       }
       if (isPrompt && response?.success && ["handled", "queued"].includes(response.data?.disposition)) {
         if (!channel.streaming) finishPrompt(channel);
-        if (preparedTurn && channel.workspaceTurn === preparedTurn && !channel.streaming) {
-          await workspaceCheckpoints.cancelTurn(preparedTurn);
-          channel.workspaceTurn = null;
+        if (preparedTurnPromise && channel.workspaceTurnPromise === preparedTurnPromise && !channel.streaming) {
+          await cancelPreparedTurn();
         }
       }
       if (response && response.success && BUNDLE_MUTATING_COMMANDS.has(wireCommand && wireCommand.type)) {
@@ -403,6 +561,12 @@ function createChannelRuntime(ctx) {
           if (kernels) response.kernels = kernels.describe();
         }
         rememberChannelSettings(channel, { model: applied });
+        forwardRemoteEvent(channel, {
+          type: "session_meta_update",
+          file: channel.sessionFile,
+          model: applied,
+          ...(channel.settings?.thinkingLevel ? { thinkingLevel: channel.settings.thinkingLevel } : {}),
+        });
       } else if (response && response.success && wireCommand && wireCommand.type === "set_thinking_level") {
         const level = response.data?.level || wireCommand.level;
         if (meta.automatic) channel.beforeAutoThinking ??= channel.settings?.thinkingLevel || "";
@@ -411,6 +575,29 @@ function createChannelRuntime(ctx) {
           try { rememberLastSelectedThinkingLevel(level); } catch { /* 持久化失败不阻断 */ }
         }
         rememberChannelSettings(channel, { thinkingLevel: level });
+        forwardRemoteEvent(channel, {
+          type: "session_meta_update",
+          file: channel.sessionFile,
+          thinkingLevel: level,
+        });
+      } else if (response && response.success && wireCommand && wireCommand.type === "set_acp_mode") {
+        const nextMode = response.data?.effectiveMode || response.data?.mode || wireCommand.mode;
+        forwardRemoteEvent(channel, {
+          type: "session_meta_update",
+          file: channel.sessionFile,
+          acpMode: nextMode,
+        });
+      } else if (response && response.success && wireCommand && wireCommand.type === "set_session_name") {
+        const title = response.data?.name || wireCommand.name || "";
+        syncChannelMetaFile(channel);
+        channel.sessionTitle = typeof title === "string" && title.trim() ? title.trim().slice(0, 120) : null;
+        emitSessionsChanged(channel, { title: channel.sessionTitle || "" });
+        if (isChannelBusy(channel)) pushPoolStatus();
+        forwardRemoteEvent(channel, {
+          type: "session_meta_update",
+          file: channel.sessionFile,
+          title,
+        });
       }
       if (response && response.success && wireCommand && wireCommand.type === "extension_ui_response") {
         clearPendingUi(channel, wireCommand.id);
@@ -420,24 +607,22 @@ function createChannelRuntime(ctx) {
         forwardRemoteEvent(channel, { type: "extension_ui_resolved", id: wireCommand.id });
       }
       if (isPrompt && (!response || response.success === false)) {
+        if (!channel.hasUserMessage) channel.lastPromptSnippet = previousPromptSnippet;
         if (clientMessageId) channel.seenClientMessages?.delete(clientMessageId);
         channel.pendingRunId = null;
         channel.pendingClientMessageId = null;
         finishPrompt(channel);
-        if (channel.workspaceTurn && workspaceCheckpoints) await workspaceCheckpoints.cancelTurn(channel.workspaceTurn);
-        channel.workspaceTurn = null;
+        await cancelPreparedTurn();
       }
       return response;
     } catch (error) {
       if (isPrompt) {
+        if (!channel.hasUserMessage) channel.lastPromptSnippet = previousPromptSnippet;
         if (clientMessageId) channel.seenClientMessages?.delete(clientMessageId);
         channel.pendingRunId = null;
         channel.pendingClientMessageId = null;
         finishPrompt(channel);
-        if (channel.workspaceTurn && workspaceCheckpoints) {
-          await workspaceCheckpoints.cancelTurn(channel.workspaceTurn).catch(() => { /* ignore cleanup error */ });
-        }
-        channel.workspaceTurn = null;
+        await cancelPreparedTurn();
       }
       return {
         type: "response",
@@ -594,9 +779,25 @@ function createChannelRuntime(ctx) {
 
   function forwardChannelEvent(channel, msg) {
     if (!channel || channel.dead) return;
+    syncChannelMetaFile(channel);
     if (msg?.type === "extension_ui_resolved") channel.pendingUi.delete(msg.id);
     if (msg?.type === "extension_ui_request" && msg.method === "setStatus" && handleExtensionStatusMessage(channel, msg)) {
       return;
+    }
+    if (msg?.type === "session_meta_update") {
+      const nextTitle = msg.name || msg.title || msg.sessionName;
+      if (typeof nextTitle === "string" && nextTitle.trim()) {
+        channel.sessionTitle = nextTitle.trim().slice(0, 120);
+        emitSessionsChanged(channel, { title: channel.sessionTitle });
+        if (isChannelBusy(channel)) pushPoolStatus();
+      }
+    }
+    if (msg && msg.type === "message_start" && msg.message?.role === "user" && !isSystemRecoveryMessage(msg.message)) {
+      channel.hasUserMessage = true;
+      if (!channel.lastPromptSnippet) {
+        const snippet = promptTitleSnippet(msg.message);
+        if (snippet) channel.lastPromptSnippet = snippet;
+      }
     }
     if (msg && msg.type === "agent_start") {
       channel.freshEmpty = false;
@@ -626,16 +827,32 @@ function createChannelRuntime(ctx) {
         args: msg.args || {},
       });
     }
+    if (msg && msg.type === "tool_execution_update" && msg.toolCallId && msg.args && typeof msg.args === "object" && Object.keys(msg.args).length > 0) {
+      const map = (channel.toolArgsByCallId ||= new Map());
+      const prev = map.get(msg.toolCallId);
+      map.set(msg.toolCallId, {
+        toolName: msg.toolName || prev?.toolName || "",
+        args: { ...(prev?.args || {}), ...msg.args },
+      });
+    }
     if (msg && msg.type === "message_start" && msg.message && msg.message.role === "user"
-      && workspaceCheckpoints && channel.workspaceTurn && !recoveryPrompt(msg.message)) {
-      workspaceCheckpoints.noteUserMessage(channel.workspaceTurn, msg.message);
+      && workspaceCheckpoints && (channel.workspaceTurn || channel.workspaceTurnPromise) && !recoveryPrompt(msg.message)) {
+      if (channel.workspaceTurn) {
+        workspaceCheckpoints.noteUserMessage(channel.workspaceTurn, msg.message);
+      } else if (channel.workspaceTurnPromise) {
+        const userMsg = msg.message;
+        const promiseRef = channel.workspaceTurnPromise;
+        promiseRef.then((turn) => {
+          if (turn) workspaceCheckpoints.noteUserMessage(turn, userMsg);
+        }).catch(() => {});
+      }
     }
     // 增量只供流式 UI 使用；message_end/agent_settled 会使首屏缓存失效。
     if (!msg || msg.type !== "message_update") channel.bundleCache.invalidate();
     observeUsageEvent(channel, msg);
     let phaseChanged = isAbortedRunEvent ? false : updatePhaseForEvent(channel, msg);
     if (msg && msg.type === "agent_end") {
-      if (isAbortedRunEvent || channel.backend === "codex") {
+      if (isAbortedRunEvent || channel.backend === "codex" || channel.backend === "antigravity-acp") {
         channel.pendingContinue = null;
       } else {
         phaseChanged = setChannelPhase(channel, msg.willRetry ? "retrying" : "finishing") || phaseChanged;
@@ -686,11 +903,19 @@ function createChannelRuntime(ctx) {
         channel.activeClientMessageId = null;
         if (isAbortedRunEvent) channel.abortedRunId = null;
       }
-      if (!autoRetryPending && workspaceCheckpoints && channel.workspaceTurn) {
+      if (!autoRetryPending && workspaceCheckpoints && (channel.workspaceTurn || channel.workspaceTurnPromise)) {
         const turn = channel.workspaceTurn;
+        const turnPromise = channel.workspaceTurnPromise;
         channel.workspaceTurn = null;
-        workspaceCheckpoints.finishTurn(turn, () => channel.sessionFile)
-          .catch((error) => smokeLog(`workspace checkpoint finish failed: ${errorText(error)}`));
+        channel.workspaceTurnPromise = null;
+        if (turn) {
+          workspaceCheckpoints.finishTurn(turn, () => channel.sessionFile)
+            .catch((error) => smokeLog(`workspace checkpoint finish failed: ${errorText(error)}`));
+        } else if (turnPromise) {
+          turnPromise
+            .then((resolved) => resolved && workspaceCheckpoints.finishTurn(resolved, () => channel.sessionFile))
+            .catch((error) => smokeLog(`workspace checkpoint finish failed: ${errorText(error)}`));
+        }
       }
       resolveAbortSettling(channel);
       getReleaseSpareIfRedundant()(channel.cwd);
@@ -721,12 +946,15 @@ function createChannelRuntime(ctx) {
     let executedArgs;
     if (msg && msg.type === "tool_execution_end") {
       const tracked = channel.toolArgsByCallId?.get(msg.toolCallId);
-      executedArgs = tracked?.args;
+      const msgHasArgs = msg.args && typeof msg.args === "object" && Object.keys(msg.args).length > 0;
+      executedArgs = msgHasArgs
+        ? { ...(tracked?.args || {}), ...msg.args }
+        : tracked?.args;
       channel.toolArgsByCallId?.delete(msg.toolCallId);
       const sources = extractSourcesFromTool({
         toolName: msg.toolName || tracked?.toolName || "",
         toolCallId: msg.toolCallId || "",
-        args: tracked?.args || {},
+        args: executedArgs || {},
         result: msg.result || null,
       });
       if (sources.length) extraSources = sources;
@@ -734,6 +962,9 @@ function createChannelRuntime(ctx) {
     // 打上会话、运行代次与事件序号标记转发给渲染进程（渲染进程据此隔离会话、拦截迟到事件与去重）
     const retryFlag = autoRetryPending || (msg && msg.type === "agent_end" && channel.pendingContinue)
       ? { autoRetryPending: true } : {};
+    const userClientMsgId = (msg?.type === "message_start" || msg?.type === "message_end") && msg.message?.role === "user"
+      ? (msg.clientMsgId || msg.message.clientMsgId || channel.activeClientMessageId || null)
+      : null;
     const envelope = {
       __sf: channel.sessionFile,
       ...(eventRunId ? { __runId: eventRunId } : {}),
@@ -746,9 +977,16 @@ function createChannelRuntime(ctx) {
       __eventSeq: ++eventSeq,
     };
     sendToRenderer("pi:event", envelope);
-    forwardRemoteEvent(channel, { ...msg, ...(executedArgs ? { args: executedArgs } : {}), ...retryFlag, ...(extraSources ? { __sources: extraSources } : {}) });
-    // 运行结束后在后台重建首屏缓存，用户稍后切回来时不再等待历史与 RPC 聚合。
-    if (msg && msg.type === "agent_settled" && !autoRetryPending) {
+    const remoteMsg = userClientMsgId
+      ? {
+        ...msg,
+        clientMsgId: userClientMsgId,
+        message: msg.message?.clientMsgId ? msg.message : { ...msg.message, clientMsgId: userClientMsgId },
+      }
+      : msg;
+    forwardRemoteEvent(channel, { ...remoteMsg, ...(executedArgs ? { args: executedArgs } : {}), ...retryFlag, ...(extraSources ? { __sources: extraSources } : {}) });
+    // 运行结束后在后台重建首屏缓存，用户稍后切回来时不再等待历史与 RPC 聚合（remoteOnly 会话跳过避免无谓盘读）。
+    if (msg && msg.type === "agent_settled" && !autoRetryPending && !channel.remoteOnly) {
       setTimeout(() => {
         if (!channel.dead && isChannelIdle(channel) && pool.get(channel.sessionFile) === channel) {
           getChannelBundle()(channel).catch(() => { /* ignore background bundle prewarm error */ });
@@ -804,6 +1042,7 @@ function createChannelRuntime(ctx) {
     resetAutoContinue,
     sendChannelCommand,
     forwardChannelEvent,
+    forwardRemoteEvent,
     poolStatus,
     runningSessions,
     pushPoolStatus,

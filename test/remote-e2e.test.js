@@ -69,6 +69,7 @@ test("桌面与手机端到端联调：配对、快照、命令、批量事件�
   const paired = await manager.startPairing();
   const pairing = pairingFromUrl(paired.pairUrl);
   const key = await importPairingKey(pairing.secret);
+  await waitFor(() => manager.status().transports.some((item) => item.connected) && relay.sessions.size > 0, "桌面接入中继");
 
   const phone = new WebSocket(pairing.relayUrls[0]);
   const received = [];

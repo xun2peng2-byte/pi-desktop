@@ -354,33 +354,85 @@ class AppConfigStore {
   getAntigravityAcpCache() {
     const raw = this.load().antigravityAcpCache;
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const thinkingLevels = Array.isArray(raw.thinkingLevels)
+      ? [...new Set(raw.thinkingLevels.filter((item) => typeof item === "string" && item.trim()).map((item) => item.trim()))]
+      : [];
     const models = Array.isArray(raw.models)
-      ? raw.models.filter((item) => item && typeof item === "object" && typeof item.id === "string" && item.id)
+      ? raw.models
+        .filter((item) => item && typeof item === "object" && typeof item.id === "string" && item.id)
+        .map((item) => {
+          const levels = Array.isArray(item.levels)
+            ? [...new Set(item.levels.filter((level) => typeof level === "string" && level.trim()).map((level) => level.trim()))]
+            : (item.reasoning === true && thinkingLevels.length ? [...thinkingLevels] : null);
+          return levels ? { ...item, levels } : { ...item };
+        })
       : [];
     const modes = Array.isArray(raw.modes)
       ? raw.modes.filter((item) => item && typeof item === "object" && typeof item.id === "string" && item.id)
       : [];
+    const acpMode = typeof raw.acpMode === "string" && ["inherit", "default", "accept-edits", "auto", "plan"].includes(raw.acpMode)
+      ? raw.acpMode
+      : this.getAntigravityAcpMode();
     return {
       connected: raw.connected === true,
       version: typeof raw.version === "string" && raw.version ? raw.version : null,
       models,
       modes,
+      acpModes: modes,
+      acpMode,
+      thinkingLevels,
       updatedAt: Number.isFinite(raw.updatedAt) ? raw.updatedAt : 0,
     };
   }
 
   setAntigravityAcpCache(snapshot) {
     if (!snapshot || typeof snapshot !== "object") return null;
-    const next = {
+    const thinkingLevels = Array.isArray(snapshot.thinkingLevels)
+      ? [...new Set(snapshot.thinkingLevels.filter((item) => typeof item === "string" && item.trim()).map((item) => item.trim()))]
+      : [];
+    const rawModes = Array.isArray(snapshot.modes) ? snapshot.modes
+      : Array.isArray(snapshot.acpModes) ? snapshot.acpModes : [];
+    const modes = rawModes.filter((item) => item && typeof item === "object" && typeof item.id === "string" && item.id);
+    const models = (Array.isArray(snapshot.models) ? snapshot.models : [])
+      .filter((item) => item && typeof item === "object" && typeof item.id === "string" && item.id)
+      .map((item) => {
+        const levels = Array.isArray(item.levels)
+          ? [...new Set(item.levels.filter((level) => typeof level === "string" && level.trim()).map((level) => level.trim()))]
+          : (item.reasoning === true && thinkingLevels.length ? [...thinkingLevels] : null);
+        return levels ? { ...item, levels } : { ...item };
+      });
+    const acpMode = typeof snapshot.acpMode === "string" && ["inherit", "default", "accept-edits", "auto", "plan"].includes(snapshot.acpMode)
+      ? snapshot.acpMode
+      : this.getAntigravityAcpMode();
+    const comparable = {
       connected: snapshot.connected === true,
       version: typeof snapshot.version === "string" && snapshot.version ? snapshot.version : null,
-      models: Array.isArray(snapshot.models) ? snapshot.models : [],
-      modes: Array.isArray(snapshot.modes) ? snapshot.modes : [],
+      models,
+      modes,
+      acpMode,
+      thinkingLevels,
+    };
+    const previous = this.getAntigravityAcpCache();
+    if (previous) {
+      const prevComparable = {
+        connected: previous.connected,
+        version: previous.version,
+        models: previous.models,
+        modes: previous.modes,
+        acpMode: previous.acpMode,
+        thinkingLevels: previous.thinkingLevels,
+      };
+      if (JSON.stringify(prevComparable) === JSON.stringify(comparable)) {
+        return previous;
+      }
+    }
+    const next = {
+      ...comparable,
       updatedAt: Date.now(),
     };
     return this.update((config) => {
       config.antigravityAcpCache = next;
-      return next;
+      return { ...next, acpModes: modes };
     }, { strict: false });
   }
 

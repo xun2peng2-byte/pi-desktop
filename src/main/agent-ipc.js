@@ -317,13 +317,132 @@ async function readSubagent(channelManager, listedSession, file, toolCallId) {
   }
 }
 
+function firstNonEmptyString(...values) {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return "";
+}
+
+function isGenericSessionTitle(title) {
+  const text = typeof title === "string" ? title.trim() : "";
+  return !text || text === "(empty session)";
+}
+
+/** 合并内存池中已启动（含正在运行或已发送消息但尚未落盘）的会话，同时排除未触碰的 prepared 草稿。 */
+function mergeLivePoolSessions(diskSessions, channelManager, now = Date.now) {
+  const list = Array.isArray(diskSessions) ? diskSessions : [];
+  if (!channelManager) return list;
+  const channelStates = typeof channelManager.channelStates === "function" ? (channelManager.channelStates() || []) : [];
+  const runningList = typeof channelManager.poolStatus === "function" ? (channelManager.poolStatus() || []) : [];
+  if (!channelStates.length && !runningList.length) return list;
+
+  const pool = channelManager.pool instanceof Map ? channelManager.pool : null;
+  const runningByFile = new Map();
+  for (const run of runningList) {
+    if (run && typeof run.file === "string" && run.file && !run.file.startsWith("ephemeral-")) {
+      runningByFile.set(run.file, run);
+    }
+  }
+  const stateByFile = new Map();
+  for (const chState of channelStates) {
+    if (chState && typeof chState.file === "string" && chState.file && !chState.file.startsWith("ephemeral-") && !chState.dead) {
+      stateByFile.set(chState.file, chState);
+    }
+  }
+
+  const byFile = new Map();
+  for (const session of list) {
+    if (session && typeof session.file === "string" && session.file) byFile.set(session.file, session);
+  }
+
+  const candidateFiles = new Set([...stateByFile.keys(), ...runningByFile.keys()]);
+  let changed = false;
+
+  for (const file of candidateFiles) {
+    const chState = stateByFile.get(file) || null;
+    const run = runningByFile.get(file) || null;
+    const channel = pool ? (pool.get(file) || null) : null;
+    if (channel?.dead) continue;
+
+    const isBusy = !!(run || chState?.busy || chState?.pendingUi || channel?.streaming || channel?.promptPending);
+    const matchesMetaFile = !channel?.metaSessionFile || channel.metaSessionFile === file;
+    const liveSessionName = firstNonEmptyString(
+      matchesMetaFile ? channel?.sessionTitle : null,
+      channel?.client?.sessionName,
+      channel?.client?.sessionTitle,
+      channel?.client?.session?.name,
+    );
+    const liveTitle = firstNonEmptyString(
+      run?.title,
+      liveSessionName,
+      matchesMetaFile ? channel?.lastPromptSnippet : null,
+    );
+    const hasRecordedContent = !!(
+      (matchesMetaFile && (channel?.hasUserMessage || channel?.lastPromptSnippet || channel?.sessionTitle))
+      || channel?.client?.sessionName
+      || channel?.client?.sessionTitle
+      || channel?.client?.session?.name
+      || (channel?.settings && channel.settings.messageCount > 0)
+      || (Array.isArray(channel?.client?.messages) && channel.client.messages.length > 0)
+    );
+
+    // 未发消息的手机预备草稿（prepared）与全新空闲空白频道不进入会话列表。
+    if (chState?.prepared && !isBusy && !hasRecordedContent) continue;
+
+    const existing = byFile.get(file);
+    if (existing) {
+      const nextMtime = isBusy
+        ? Math.max(Number(existing.mtime) || 0, Number(run?.startedAt) || 0)
+        : (Number(existing.mtime) || 0);
+      const fillTitle = isGenericSessionTitle(existing.title) && liveTitle ? liveTitle : null;
+      const fillName = !existing.name && liveSessionName ? liveSessionName : null;
+      if (nextMtime !== existing.mtime || fillTitle || fillName) {
+        byFile.set(file, {
+          ...existing,
+          mtime: nextMtime,
+          ...(fillName ? { name: fillName } : {}),
+          ...(fillTitle ? { title: fillTitle } : {}),
+        });
+        changed = true;
+      }
+      continue;
+    }
+
+    if (!isBusy && !hasRecordedContent) continue;
+    const cwd = firstNonEmptyString(run?.cwd, chState?.cwd, channel?.cwd);
+    if (!cwd) continue;
+    const mtime = (Number(run?.startedAt) || 0)
+      || (Number(channel?.runStartedAt) || 0)
+      || (Number(channel?.lastActive) || 0)
+      || now();
+    const backend = firstNonEmptyString(run?.backend, chState?.backend, channel?.backend, channel?.client?.backend) || "pi";
+    byFile.set(file, {
+      file,
+      id: channel?.sessionId || channel?.client?.sessionId || null,
+      cwd,
+      timestamp: new Date(mtime).toISOString(),
+      backend,
+      name: liveSessionName || null,
+      title: liveTitle || "(empty session)",
+      mtime,
+      size: 0,
+    });
+    changed = true;
+  }
+
+  if (!changed) return list;
+  return [...byFile.values()].sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
+}
+
 function registerSessionIpc(deps) {
-  const { ipcMain, listSessions, searchSessionContents, getPinned, configStore } = deps;
+  const { ipcMain, listSessions, searchSessionContents, getPinned, configStore, channelManager } = deps;
   const getAutoPin = () => !!(configStore && typeof configStore.getAutoPin === "function" && configStore.getAutoPin());
   const getArchived = () => (configStore && typeof configStore.getArchived === "function" ? configStore.getArchived() : []);
   ipcMain.handle("sessions:list", async () => {
     try {
-      return { ok: true, sessions: await listSessions(), pinned: getPinned(), archived: getArchived(), autoPin: getAutoPin() };
+      const sessions = mergeLivePoolSessions(await listSessions(), channelManager);
+      return { ok: true, sessions, pinned: getPinned(), archived: getArchived(), autoPin: getAutoPin() };
     } catch (error) {
       return { ok: false, error: errorText(error), sessions: [], pinned: [], archived: getArchived(), autoPin: getAutoPin() };
     }
@@ -544,4 +663,4 @@ function registerAgentIpc(deps) {
   });
 }
 
-module.exports = { forkUserMessage, registerAgentIpc, sendCommand };
+module.exports = { forkUserMessage, mergeLivePoolSessions, registerAgentIpc, sendCommand };

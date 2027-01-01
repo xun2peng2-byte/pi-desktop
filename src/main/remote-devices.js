@@ -7,9 +7,37 @@
 const MAX_DEVICES = 24;
 const NAME_MAX = 48;
 const DEVICE_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
+// 高频命令不再每次同步写盘，仅在元数据变化或超过节流间隔时持久化 lastSeen。
+const LAST_SEEN_PERSIST_MS = 5 * 60 * 1000;
 
 function cleanText(value, max) {
   return String(value == null ? "" : value).replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, max);
+}
+
+function normalizeModelPreference(model) {
+  if (!model || typeof model !== "object") return null;
+  const provider = cleanText(model.provider, 120);
+  const modelId = cleanText(model.modelId || model.id, 160);
+  return provider && modelId ? { provider, modelId } : null;
+}
+
+function normalizePreferences(value) {
+  if (!value || typeof value !== "object") return null;
+  const model = normalizeModelPreference(value.model);
+  const thinkingLevel = cleanText(value.thinkingLevel, 64);
+  if (!model && !thinkingLevel) return null;
+  return {
+    ...(model ? { model } : {}),
+    ...(thinkingLevel ? { thinkingLevel } : {}),
+  };
+}
+
+function clonePreferences(value) {
+  if (!value) return null;
+  return {
+    ...(value.model ? { model: { ...value.model } } : {}),
+    ...(value.thinkingLevel ? { thinkingLevel: value.thinkingLevel } : {}),
+  };
 }
 
 function isDeviceId(value) {
@@ -17,26 +45,33 @@ function isDeviceId(value) {
 }
 
 class RemoteDeviceRegistry {
-  constructor({ configStore, now = Date.now } = {}) {
+  constructor({ configStore, now = Date.now, persistIntervalMs = LAST_SEEN_PERSIST_MS } = {}) {
     this.configStore = configStore;
     this.now = now;
+    this.persistIntervalMs = persistIntervalMs;
     this.devices = new Map();
+    this.lastPersisted = new Map();
     this.load();
   }
 
   load() {
     const stored = (this.configStore && this.configStore.read().remoteControl) || {};
     this.devices = new Map();
+    this.lastPersisted = new Map();
     for (const device of Array.isArray(stored.devices) ? stored.devices : []) {
       if (!device || !isDeviceId(device.id)) continue;
-      this.devices.set(device.id, {
+      const preferences = normalizePreferences(device.preferences);
+      const entry = {
         id: device.id,
         name: cleanText(device.name, NAME_MAX) || "手机",
         platform: cleanText(device.platform, NAME_MAX),
         firstSeen: Number.isFinite(device.firstSeen) ? device.firstSeen : 0,
         lastSeen: Number.isFinite(device.lastSeen) ? device.lastSeen : 0,
         revoked: !!device.revoked,
-      });
+        ...(preferences ? { preferences } : {}),
+      };
+      this.devices.set(device.id, entry);
+      this.lastPersisted.set(device.id, entry.lastSeen);
     }
   }
 
@@ -47,16 +82,45 @@ class RemoteDeviceRegistry {
       const remote = value.remoteControl || (value.remoteControl = {});
       remote.devices = devices;
     });
+    const stamp = this.now();
+    for (const device of this.devices.values()) this.lastPersisted.set(device.id, device.lastSeen || stamp);
   }
 
   list() {
     return [...this.devices.values()]
-      .map((device) => ({ ...device }))
+      .map((device) => ({
+        ...device,
+        ...(device.preferences ? { preferences: clonePreferences(device.preferences) } : {}),
+      }))
       .sort((left, right) => (right.lastSeen || 0) - (left.lastSeen || 0));
   }
 
   get(id) {
     return isDeviceId(id) ? this.devices.get(id) || null : null;
+  }
+
+  getPreferences(id) {
+    const device = this.get(id);
+    return device && !device.revoked ? clonePreferences(device.preferences) : null;
+  }
+
+  rememberPreferences(id, patch = {}) {
+    const device = this.get(id);
+    if (!device || device.revoked || !patch || typeof patch !== "object") return null;
+    const current = device.preferences || {};
+    const nextModel = patch.model !== undefined ? normalizeModelPreference(patch.model) : (current.model || null);
+    const nextThinking = patch.thinkingLevel !== undefined
+      ? cleanText(patch.thinkingLevel, 64)
+      : (current.thinkingLevel || "");
+    const next = normalizePreferences({ model: nextModel, thinkingLevel: nextThinking });
+    if (JSON.stringify(current.model || null) === JSON.stringify(next?.model || null)
+        && (current.thinkingLevel || "") === (next?.thinkingLevel || "")) {
+      return clonePreferences(device.preferences);
+    }
+    if (next) device.preferences = next;
+    else delete device.preferences;
+    this.persist();
+    return clonePreferences(device.preferences);
   }
 
   allowed(id) {
@@ -71,10 +135,16 @@ class RemoteDeviceRegistry {
     const existing = this.devices.get(id);
     const stamp = this.now();
     if (existing) {
+      const nextName = name ? (cleanText(name, NAME_MAX) || existing.name) : existing.name;
+      const nextPlatform = platform ? (cleanText(platform, NAME_MAX) || existing.platform) : existing.platform;
+      const metadataChanged = nextName !== existing.name || nextPlatform !== existing.platform;
       existing.lastSeen = stamp;
-      if (name) existing.name = cleanText(name, NAME_MAX) || existing.name;
-      if (platform) existing.platform = cleanText(platform, NAME_MAX) || existing.platform;
-      this.persist();
+      existing.name = nextName;
+      existing.platform = nextPlatform;
+      const persistedAt = this.lastPersisted.get(id) || 0;
+      if (metadataChanged || (stamp - persistedAt) >= this.persistIntervalMs) {
+        this.persist();
+      }
       return { ok: true, device: { ...existing }, revoked: existing.revoked, added: false };
     }
     if (this.devices.size >= MAX_DEVICES) {
@@ -124,4 +194,4 @@ class RemoteDeviceRegistry {
   }
 }
 
-module.exports = { RemoteDeviceRegistry, isDeviceId };
+module.exports = { RemoteDeviceRegistry, isDeviceId, normalizeModelPreference, normalizePreferences };

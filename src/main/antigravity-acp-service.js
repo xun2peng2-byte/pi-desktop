@@ -19,12 +19,13 @@ const {
   spawnAgyBinary,
   parseAcpConfigState,
 } = require("./antigravity-acp-client");
+const { AntigravityAcpHost, AntigravityAcpServer } = require("./antigravity-acp-host");
 const { errorText } = require("./error-text");
 
 const STATUS_TTL_MS = 30 * 60 * 1000;
 const USAGE_TTL_MS = 10 * 60 * 1000;
 const USAGE_BG_DEBOUNCE_MS = 1500;
-const USAGE_BG_MIN_INTERVAL_MS = 45 * 1000;
+const USAGE_BG_MIN_INTERVAL_MS = 5 * 60 * 1000;
 const PROBE_TIMEOUT_MS = 15 * 1000;
 const USAGE_TIMEOUT_MS = 20 * 1000;
 const USAGE_GRACEFUL_EXIT_MS = 10 * 1000;
@@ -544,6 +545,7 @@ function createAntigravityAcpService({
   loadUsageCache = null,
   saveUsageCache = null,
   getLiveRuntime = null,
+  isRuntimeBusy = null,
   onUsageUpdated = null,
   statusTtlMs = STATUS_TTL_MS,
   usageTtlMs = USAGE_TTL_MS,
@@ -556,6 +558,7 @@ function createAntigravityAcpService({
   now = Date.now,
   setTimeoutFn = setTimeout,
   clearTimeoutFn = clearTimeout,
+  createHostServer = null,
 } = {}) {
   let cachedStatus = null;
   let cachedAt = 0;
@@ -566,6 +569,30 @@ function createAntigravityAcpService({
   let scheduledUsageTimer = null;
   let loginProc = null;
   let loginCancelled = false;
+  let busyChecker = typeof isRuntimeBusy === "function" ? isRuntimeBusy : null;
+  let warmHostPromise = null;
+
+  function resolveProbeCwd() {
+    const probeCwd = getProbeCwd();
+    return probeCwd && existsSync(probeCwd) ? probeCwd : os.tmpdir();
+  }
+
+  const host = new AntigravityAcpHost(() => {
+    const bin = resolveBinary();
+    const cwd = resolveProbeCwd();
+    const env = getEnv();
+    if (typeof createHostServer === "function") {
+      return createHostServer({ binaryPath: bin, cwd, env, clientVersion });
+    }
+    return new AntigravityAcpServer({
+      binaryPath: bin,
+      cwd,
+      env,
+      spawnFn,
+      clientVersion,
+      initTimeoutMs: PROBE_TIMEOUT_MS,
+    });
+  });
 
   function clearScheduledUsageTimer() {
     if (scheduledUsageTimer) {
@@ -611,8 +638,30 @@ function createAntigravityAcpService({
     return resolveAgyBinary({ binaryPath, existsSync });
   }
 
+  function normalizeThinkingLevels(raw) {
+    if (!Array.isArray(raw)) return [];
+    return [...new Set(raw.filter((item) => typeof item === "string" && item.trim()).map((item) => item.trim()))];
+  }
+
+  function normalizeModelsWithLevels(models, thinkingLevels) {
+    if (!Array.isArray(models)) return [];
+    const fallbackLevels = normalizeThinkingLevels(thinkingLevels);
+    return models
+      .filter((item) => item && typeof item === "object" && typeof item.id === "string" && item.id)
+      .map((item) => {
+        const levels = Array.isArray(item.levels) && item.levels.length
+          ? normalizeThinkingLevels(item.levels)
+          : (item.reasoning === true && fallbackLevels.length ? [...fallbackLevels] : null);
+        return levels ? { ...item, levels } : { ...item };
+      });
+  }
+
   function buildSnapshot(base = {}, extra = {}) {
     const connected = !!base.connected;
+    const thinkingLevels = normalizeThinkingLevels(base.thinkingLevels);
+    const modes = Array.isArray(base.modes) ? base.modes
+      : Array.isArray(base.acpModes) ? base.acpModes : [];
+    const permissionMode = normalizedPermissionMode();
     return {
       providerId: ANTIGRAVITY_PROVIDER_ID,
       providerName: ANTIGRAVITY_PROVIDER_NAME,
@@ -620,9 +669,12 @@ function createAntigravityAcpService({
       connected,
       binaryPath: base.binaryPath || null,
       version: base.version || null,
-      models: Array.isArray(base.models) ? base.models : [],
-      modes: Array.isArray(base.modes) ? base.modes : [],
-      permissionMode: normalizedPermissionMode(),
+      models: normalizeModelsWithLevels(base.models, thinkingLevels),
+      modes,
+      acpModes: modes,
+      acpMode: permissionMode,
+      thinkingLevels,
+      permissionMode,
       defaultPermissions: readDefaultPermissions(),
       cachedUsage: connected ? peekUsage() : null,
       error: base.error || null,
@@ -653,6 +705,9 @@ function createAntigravityAcpService({
         version: snapshot.version || null,
         models: Array.isArray(snapshot.models) ? snapshot.models : [],
         modes: Array.isArray(snapshot.modes) ? snapshot.modes : [],
+        acpModes: Array.isArray(snapshot.modes) ? snapshot.modes : [],
+        acpMode: snapshot.permissionMode || normalizedPermissionMode(),
+        thinkingLevels: normalizeThinkingLevels(snapshot.thinkingLevels),
       });
     } catch {
       /* ignore cache persistence failure */
@@ -680,7 +735,9 @@ function createAntigravityAcpService({
           connected: persisted.connected === true,
           version: persisted.version || null,
           models: Array.isArray(persisted.models) ? persisted.models : [],
-          modes: Array.isArray(persisted.modes) ? persisted.modes : [],
+          modes: Array.isArray(persisted.modes) ? persisted.modes
+            : Array.isArray(persisted.acpModes) ? persisted.acpModes : [],
+          thinkingLevels: Array.isArray(persisted.thinkingLevels) ? persisted.thinkingLevels : [],
         });
       }
     } catch {
@@ -713,7 +770,49 @@ function createAntigravityAcpService({
       version: live.version || null,
       models: Array.isArray(live.models) ? live.models : null,
       modes: Array.isArray(live.modes) ? live.modes : null,
+      thinkingLevels: Array.isArray(live.thinkingLevels) ? live.thinkingLevels : null,
     });
+  }
+
+  async function probeViaSharedHost(cwd) {
+    const conn = host.connection();
+    try {
+      await conn.start();
+      const version = conn.agentInfo?.version || null;
+      const authMethods = Array.isArray(conn.authMethods) ? conn.authMethods : [];
+      const supportsImage = conn.agentCapabilities?.promptCapabilities?.image !== false;
+      try {
+        const sessionResult = await conn.request("session/new", { cwd, mcpServers: [] }, PROBE_TIMEOUT_MS);
+        const parsed = parseAcpConfigState(sessionResult || {}, { supportsImage });
+        if (sessionResult?.sessionId) {
+          await conn.request("session/close", { sessionId: sessionResult.sessionId }, 5000).catch(() => { /* ignore */ });
+        }
+        return {
+          version,
+          authMethods,
+          connected: true,
+          models: parsed.models,
+          modes: parsed.modes,
+          currentMode: parsed.currentMode,
+          thinkingLevels: parsed.thinkingLevels,
+        };
+      } catch (sessionError) {
+        const msg = errorText(sessionError);
+        const needsAuth = sessionError?.code === -32000 || AUTH_ERROR_PATTERN.test(msg);
+        return {
+          version,
+          authMethods,
+          connected: false,
+          models: [],
+          modes: [],
+          currentMode: "default",
+          thinkingLevels: ["off"],
+          error: needsAuth ? null : msg,
+        };
+      }
+    } finally {
+      conn.stop({ closeSession: false });
+    }
   }
 
   function startStatusProbe({ force = false } = {}) {
@@ -742,15 +841,8 @@ function createAntigravityAcpService({
           return buildSnapshot(cachedStatus, { stale: false });
         }
         try {
-          const probeCwd = getProbeCwd();
-          const cwd = probeCwd && existsSync(probeCwd) ? probeCwd : os.tmpdir();
-          const result = await runAcpProbe(bin, {
-            cwd,
-            env: getEnv(),
-            spawnFn,
-            clientVersion,
-            action: "status",
-          });
+          const cwd = resolveProbeCwd();
+          const result = await probeViaSharedHost(cwd);
           cachedStatus = buildSnapshot({
             installed: true,
             binaryPath: bin,
@@ -854,8 +946,15 @@ function createAntigravityAcpService({
     return startUsageFetch();
   }
 
+  function isAnyAcpBusy() {
+    if (typeof busyChecker !== "function") return false;
+    try { return !!busyChecker(); }
+    catch { return false; }
+  }
+
   function scheduleUsageRefresh({ delayMs = usageBgDebounceMs } = {}) {
     if (!canBootstrap()) return false;
+    if (isAnyAcpBusy()) return false;
     clearScheduledUsageTimer();
     const currentTs = now();
     const sinceLast = cachedUsageAt > 0 ? Math.max(0, currentTs - cachedUsageAt) : Infinity;
@@ -865,7 +964,7 @@ function createAntigravityAcpService({
     const waitMs = Math.max(0, Number.isFinite(delayMs) ? delayMs : 0, cooldownRemaining);
     scheduledUsageTimer = setTimeoutFn(() => {
       scheduledUsageTimer = null;
-      if (!isAvailable()) return;
+      if (!isAvailable() || isAnyAcpBusy()) return;
       startUsageFetch().catch(() => null);
     }, waitMs);
     if (scheduledUsageTimer && typeof scheduledUsageTimer.unref === "function") {
@@ -897,6 +996,7 @@ function createAntigravityAcpService({
     } finally { loginProc = null; }
     if (loginCancelled) throw new Error("已取消 Google Antigravity 登录");
     if (!result.connected) throw new Error("尚未检测到有效的 Antigravity 会话，请重试。");
+    host.dispose();
     const next = recordRuntimeSnapshot(result);
     cachedUsage = null;
     cachedUsageAt = 0;
@@ -915,6 +1015,7 @@ function createAntigravityAcpService({
 
   async function logout() {
     clearScheduledUsageTimer();
+    host.dispose();
     const bin = resolveBinary();
     if (!bin) {
       cachedStatus = buildSnapshot({ installed: false, connected: false });
@@ -937,6 +1038,7 @@ function createAntigravityAcpService({
       version: cachedStatus?.version || null,
       models: [],
       modes: cachedStatus?.modes || [],
+      thinkingLevels: [],
     });
     cachedAt = now();
     cachedUsage = null;
@@ -952,22 +1054,31 @@ function createAntigravityAcpService({
       throw new Error(`不支持的 Antigravity 权限模式：${normalized}`);
     }
     if (typeof setPermissionMode === "function") setPermissionMode(normalized);
-    if (cachedStatus) cachedStatus.permissionMode = normalized;
+    if (cachedStatus) {
+      cachedStatus.permissionMode = normalized;
+      cachedStatus.acpMode = normalized;
+    }
     return {
       permissionMode: normalized,
       defaultPermissions: readDefaultPermissions(),
     };
   }
 
-  function recordRuntimeSnapshot({ version = null, models = null, modes = null } = {}) {
+  function recordRuntimeSnapshot({ version = null, models = null, modes = null, thinkingLevels = null } = {}) {
     const bin = resolveBinary();
+    const nextThinking = Array.isArray(thinkingLevels) && thinkingLevels.length
+      ? thinkingLevels
+      : (cachedStatus?.thinkingLevels || []);
+    const nextModels = Array.isArray(models) && models.length ? models : (cachedStatus?.models || []);
+    const nextModes = Array.isArray(modes) && modes.length ? modes : (cachedStatus?.modes || []);
     cachedStatus = buildSnapshot({
       installed: true,
       binaryPath: bin || cachedStatus?.binaryPath || null,
       connected: true,
       version: version || cachedStatus?.version || null,
-      models: Array.isArray(models) && models.length ? models : (cachedStatus?.models || []),
-      modes: Array.isArray(modes) && modes.length ? modes : (cachedStatus?.modes || []),
+      models: nextModels,
+      modes: nextModes,
+      thinkingLevels: nextThinking,
     });
     cachedAt = now();
     persistSnapshot(cachedStatus);
@@ -976,8 +1087,41 @@ function createAntigravityAcpService({
 
   function cachedModels() {
     return cachedStatus && cachedStatus.connected && Array.isArray(cachedStatus.models)
-      ? cachedStatus.models.map((item) => ({ ...item }))
+      ? cachedStatus.models.map((item) => ({ ...item, ...(Array.isArray(item.levels) ? { levels: [...item.levels] } : {}) }))
       : [];
+  }
+
+  function cachedThinkingLevels() {
+    return cachedStatus && Array.isArray(cachedStatus.thinkingLevels)
+      ? [...cachedStatus.thinkingLevels]
+      : [];
+  }
+
+  function cachedModes() {
+    return cachedStatus && Array.isArray(cachedStatus.modes)
+      ? cachedStatus.modes.map((item) => ({ ...item }))
+      : [];
+  }
+
+  function cachedSnapshot() {
+    if (cachedStatus) return buildSnapshot(cachedStatus, { stale: !(cachedAt > 0 && (now() - cachedAt) < statusTtlMs) });
+    const bin = resolveBinary();
+    return buildSnapshot({ installed: !!bin, binaryPath: bin, connected: false }, { stale: true });
+  }
+
+  function setBusyChecker(fn) {
+    busyChecker = typeof fn === "function" ? fn : null;
+  }
+
+  function warmHost() {
+    if (host.isRunning()) return Promise.resolve(true);
+    if (warmHostPromise) return warmHostPromise;
+    if (!resolveBinary()) return Promise.resolve(false);
+    warmHostPromise = host.warm()
+      .then(() => true)
+      .catch(() => false)
+      .finally(() => { warmHostPromise = null; });
+    return warmHostPromise;
   }
 
   function isAvailable() {
@@ -1003,11 +1147,15 @@ function createAntigravityAcpService({
   function dispose() {
     clearScheduledUsageTimer();
     cancelLogin();
+    host.dispose();
   }
 
   return {
     providerId: ANTIGRAVITY_PROVIDER_ID,
     providerName: ANTIGRAVITY_PROVIDER_NAME,
+    host,
+    warmHost,
+    setBusyChecker,
     status,
     warmStatus,
     usage,
@@ -1023,6 +1171,10 @@ function createAntigravityAcpService({
     resolveBinary,
     recordRuntimeSnapshot,
     cachedModels,
+    cachedThinkingLevels,
+    cachedModes,
+    cachedSnapshot,
+    peekStatus: cachedSnapshot,
     isAvailable,
     canBootstrap,
   };

@@ -133,6 +133,22 @@ class RemoteSessionIndex {
     return true;
   }
 
+  updateMeta(file, { title, backend } = {}) {
+    if (typeof file !== "string" || !file) return false;
+    const entry = this.entry(file);
+    let changed = false;
+    if (typeof title === "string" && title.trim() && entry.title !== title.trim()) {
+      entry.title = title.trim();
+      changed = true;
+    }
+    if (typeof backend === "string" && backend && entry.backend !== backend) {
+      entry.backend = backend;
+      changed = true;
+    }
+    if (changed) this.touch(entry);
+    return changed;
+  }
+
   /** 合并磁盘会话列表与内存频道状态，产出手机端会话清单。 */
   build({ navigation, channels = [], activeFile = "", subscriptions = [] } = {}) {
     const sessions = Array.isArray(navigation && navigation.sessions) ? navigation.sessions : [];
@@ -176,7 +192,8 @@ class RemoteSessionIndex {
       const attention = !!(entry && entry.attention) || !!(channel && channel.pendingUi);
       const merged = {
         ...session,
-        backend: channel?.backend || session.backend || "pi",
+        title: (entry && entry.title) || session.title,
+        backend: channel?.backend || (entry && entry.backend) || session.backend || "pi",
         running,
         attention,
         error: entry ? entry.error : "",
@@ -198,4 +215,59 @@ class RemoteSessionIndex {
   }
 }
 
-module.exports = { RemoteSessionIndex, projectName, preview, textOfMessage };
+function sessionEqual(a, b) {
+  if (!a || !b) return false;
+  return a.file === b.file
+    && a.cwd === b.cwd
+    && a.project === b.project
+    && a.backend === b.backend
+    && a.title === b.title
+    && a.state === b.state
+    && a.running === b.running
+    && a.attention === b.attention
+    && a.error === b.error
+    && a.preview === b.preview
+    && a.loaded === b.loaded
+    && a.active === b.active
+    && a.watching === b.watching
+    && a.updatedAt === b.updatedAt
+    && a.mtime === b.mtime;
+}
+
+function arraysEqual(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function diffSessionIndex(previous, next) {
+  if (!previous || !next) return { changed: true, delta: null };
+  const prevByFile = new Map((previous.sessions || []).map((s) => [s.file, s]));
+  const nextByFile = new Map((next.sessions || []).map((s) => [s.file, s]));
+  const upserts = [];
+  const removed = [];
+  for (const [file, item] of nextByFile) {
+    const prior = prevByFile.get(file);
+    if (!prior || !sessionEqual(prior, item)) upserts.push(item);
+  }
+  for (const file of prevByFile.keys()) {
+    if (!nextByFile.has(file)) removed.push(file);
+  }
+  const projectsChanged = !arraysEqual(previous.projects, next.projects);
+  const activeChanged = previous.activeFile !== next.activeFile;
+  const changed = upserts.length > 0 || removed.length > 0 || projectsChanged || activeChanged;
+  return {
+    changed,
+    delta: {
+      revision: next.revision,
+      upserts,
+      removed,
+      activeFile: next.activeFile,
+      ...(projectsChanged ? { projects: next.projects } : {}),
+    },
+  };
+}
+
+module.exports = { RemoteSessionIndex, diffSessionIndex, projectName, preview, textOfMessage };

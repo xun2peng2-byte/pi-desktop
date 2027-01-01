@@ -41,11 +41,46 @@ function frame(payload, opcode = 1) {
   return Buffer.concat([header, body]);
 }
 
+function unmask(source, offset, length, mask) {
+  const payload = Buffer.allocUnsafe(length);
+  const mask32 = mask.readUInt32LE(0);
+  const limit = length - (length & 3);
+  for (let i = 0; i < limit; i += 4) {
+    payload.writeUInt32LE((source.readUInt32LE(offset + i) ^ mask32) >>> 0, i);
+  }
+  for (let i = limit; i < length; i += 1) {
+    payload[i] = source[offset + i] ^ mask[i & 3];
+  }
+  return payload;
+}
+
+function peekFrameLength(chunks, total) {
+  if (total < 2) return 0;
+  const header = chunks[0].length >= 10 ? chunks[0] : Buffer.concat(chunks, Math.min(total, 10));
+  const second = header[1];
+  if (!(second & 0x80)) throw new Error("invalid websocket frame");
+  let offset = 2;
+  let length = second & 0x7f;
+  if (length === 126) {
+    if (total < 4) return 0;
+    length = header.readUInt16BE(2);
+    offset = 4;
+  } else if (length === 127) {
+    if (total < 10) return 0;
+    if (header.readUInt32BE(2) !== 0) throw new Error("frame too large");
+    length = header.readUInt32BE(6);
+    offset = 10;
+  }
+  if (length > MAX_FRAME_BYTES) throw new Error("frame too large");
+  return offset + 4 + length;
+}
+
 function nextFrame(buffer) {
   if (buffer.length < 2) return null;
   const first = buffer[0];
   const second = buffer[1];
-  if (!(first & 0x80) || !(second & 0x80)) throw new Error("invalid websocket frame");
+  if (!(second & 0x80)) throw new Error("invalid websocket frame");
+  const fin = !!(first & 0x80);
   let offset = 2;
   let length = second & 0x7f;
   if (length === 126) {
@@ -58,22 +93,31 @@ function nextFrame(buffer) {
     length = buffer.readUInt32BE(offset + 4);
     offset += 8;
   }
-  if (length > MAX_FRAME_BYTES || buffer.length < offset + 4 + length) return length > MAX_FRAME_BYTES ? (() => { throw new Error("frame too large"); })() : null;
+  if (length > MAX_FRAME_BYTES) throw new Error("frame too large");
+  if (buffer.length < offset + 4 + length) return null;
   const mask = buffer.subarray(offset, offset + 4);
   offset += 4;
-  const payload = Buffer.allocUnsafe(length);
-  for (let index = 0; index < length; index += 1) payload[index] = buffer[offset + index] ^ mask[index % 4];
-  return { opcode: first & 0x0f, payload, rest: buffer.subarray(offset + length) };
+  const payload = unmask(buffer, offset, length, mask);
+  return { fin, opcode: first & 0x0f, payload, rest: buffer.subarray(offset + length) };
+}
+
+function writeWireFrame(client, wireFrame) {
+  if (client.closed || client.socket.destroyed) return;
+  if (client.socket.writableLength > MAX_BUFFERED_BYTES || wireFrame.length > MAX_FRAME_BYTES + 10) {
+    client.socket.destroy();
+    return;
+  }
+  client.socket.write(wireFrame);
 }
 
 function send(client, message) {
   if (client.closed || client.socket.destroyed) return;
   const encoded = JSON.stringify(message);
-  if (client.socket.writableLength > MAX_BUFFERED_BYTES || Buffer.byteLength(encoded) > MAX_FRAME_BYTES) {
+  if (Buffer.byteLength(encoded) > MAX_FRAME_BYTES) {
     client.socket.destroy();
     return;
   }
-  client.socket.write(frame(encoded));
+  writeWireFrame(client, frame(encoded));
 }
 
 function close(client) {
@@ -161,29 +205,48 @@ function join(client, message, sessions, options) {
 function replayMissed(client, lastRelaySeq) {
   const session = client.session;
   if (!session || !Number.isFinite(lastRelaySeq) || lastRelaySeq <= 0) return;
-  if (lastRelaySeq >= session.relaySeq) return;
-  if (session.relaySeq - lastRelaySeq > session.history.length) {
+  if (lastRelaySeq === session.relaySeq) return;
+  if (lastRelaySeq > session.relaySeq || !session.history.length || session.history[0].relaySeq > lastRelaySeq + 1) {
     send(client, { type: "resync_required" });
     return;
   }
-  const items = session.history.filter((entry) => entry.relaySeq > lastRelaySeq)
+  const items = session.history
+    .filter((entry) => entry.relaySeq > lastRelaySeq
+      && !(entry.fromRole === client.role && entry.fromDeviceId === client.deviceId)
+      && (!entry.toDeviceId || entry.toDeviceId === client.deviceId))
     .map(({ relaySeq, data }) => ({ relaySeq, data }));
-  send(client, { type: "catchup", items });
+  if (items.length) send(client, { type: "catchup", items });
 }
 
 function forward(client, message) {
   const session = client.session;
   if (!session || !message || !message.data || typeof message.data !== "object") return;
-  session.relaySeq += 1;
+  const toDeviceId = typeof message.toDeviceId === "string" && DEVICE_ID_PATTERN.test(message.toDeviceId)
+    ? message.toDeviceId
+    : "";
+  const nextSeq = session.relaySeq + 1;
+  const encoded = JSON.stringify({ type: "data", data: message.data, relaySeq: nextSeq });
+  const bytes = Buffer.byteLength(encoded);
+  if (bytes > MAX_FRAME_BYTES) return;
+  session.relaySeq = nextSeq;
   session.updatedAt = Date.now();
-  const bytes = Buffer.byteLength(JSON.stringify(message.data));
+  const wireFrame = frame(encoded);
   session.historyBytes = (session.historyBytes || 0) + bytes;
-  session.history.push({ relaySeq: session.relaySeq, data: message.data, bytes });
+  session.history.push({
+    relaySeq: session.relaySeq,
+    data: message.data,
+    bytes,
+    fromRole: client.role,
+    fromDeviceId: client.deviceId,
+    toDeviceId,
+  });
   while (session.history.length > HISTORY_LIMIT || session.historyBytes > HISTORY_BYTES) {
     session.historyBytes -= session.history.shift().bytes;
   }
   for (const peer of session.clients) {
-    if (peer !== client && !peer.closed) send(peer, { type: "data", data: message.data, relaySeq: session.relaySeq });
+    if (peer === client || peer.closed) continue;
+    if (toDeviceId && peer.deviceId !== toDeviceId) continue;
+    writeWireFrame(peer, wireFrame);
   }
 }
 
@@ -215,10 +278,28 @@ function handleFrame(client, message, sessions, options) {
   client.lastSeen = Date.now();
   if (message.opcode === 9) return client.socket.write(frame(message.payload, 10));
   if (message.opcode === 10) return undefined;
-  if (message.opcode !== 1) return close(client);
+  let body = message.payload;
+  if (!message.fin || message.opcode === 0) {
+    if (message.opcode === 1) {
+      if (client.fragChunks) return close(client);
+      client.fragChunks = [message.payload];
+      client.fragBytes = message.payload.length;
+      return undefined;
+    }
+    if (message.opcode !== 0 || !client.fragChunks) return close(client);
+    client.fragBytes += message.payload.length;
+    if (client.fragBytes > MAX_FRAME_BYTES) return close(client);
+    client.fragChunks.push(message.payload);
+    if (!message.fin) return undefined;
+    body = Buffer.concat(client.fragChunks, client.fragBytes);
+    client.fragChunks = null;
+    client.fragBytes = 0;
+  } else if (message.opcode !== 1 || client.fragChunks) {
+    return close(client);
+  }
   let payload;
   try {
-    payload = JSON.parse(message.payload.toString("utf8"));
+    payload = JSON.parse(body.toString("utf8"));
   } catch {
     return close(client);
   }
@@ -236,17 +317,35 @@ function handleFrame(client, message, sessions, options) {
 }
 
 function consume(client, chunk, sessions, options) {
-  client.buffer = Buffer.concat([client.buffer, chunk]);
-  while (client.buffer.length) {
+  if (chunk.length) {
+    client.chunks.push(chunk);
+    client.bufferedLength += chunk.length;
+  }
+  while (client.bufferedLength >= 2) {
+    let needed;
+    try {
+      needed = peekFrameLength(client.chunks, client.bufferedLength);
+    } catch {
+      close(client);
+      return;
+    }
+    if (!needed || client.bufferedLength < needed) return;
+    const flat = client.chunks.length === 1 ? client.chunks[0] : Buffer.concat(client.chunks, client.bufferedLength);
     let message;
     try {
-      message = nextFrame(client.buffer);
+      message = nextFrame(flat);
     } catch {
       close(client);
       return;
     }
     if (!message) return;
-    client.buffer = message.rest;
+    if (message.rest.length) {
+      client.chunks = [message.rest];
+      client.bufferedLength = message.rest.length;
+    } else {
+      client.chunks = [];
+      client.bufferedLength = 0;
+    }
     handleFrame(client, message, sessions, options);
     if (client.closed) return;
   }
@@ -254,9 +353,10 @@ function consume(client, chunk, sessions, options) {
 
 function acceptUpgrade(request, socket, head, sessions, options) {
   if (new URL(request.url, "http://relay").pathname !== options.relayPath || !request.headers["sec-websocket-key"]) return socket.destroy();
+  socket.setNoDelay(true);
   const accept = crypto.createHash("sha1").update(`${request.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
   socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
-  const client = { socket, buffer: Buffer.alloc(0), session: null, role: null, deviceId: "", lastSeen: Date.now(), closed: false };
+  const client = { socket, chunks: [], bufferedLength: 0, fragChunks: null, fragBytes: 0, session: null, role: null, deviceId: "", lastSeen: Date.now(), closed: false };
   socket.setTimeout(DEAD_CLIENT_MS, () => socket.destroy());
   socket.on("data", (chunk) => consume(client, chunk, sessions, options));
   socket.on("close", () => close(client));

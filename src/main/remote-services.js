@@ -39,6 +39,7 @@ function createRemoteServices({ app, ipcMain, configStore, credentialCodec, chan
     getSnapshot: () => channelManager.getActiveBundle(),
     queryUsage: filters => channelManager.usageStore.query(filters),
     getNavigation: async () => ({ projects: getProjects(), sessions: await listSessions() }),
+    navCacheTtlMs: 5000,
     listedSession,
     getPendingUi: () => channelManager.getActivePendingUi(),
     sendCommand: (command) => sendAgentCommand(channelManager, command),
@@ -46,15 +47,37 @@ function createRemoteServices({ app, ipcMain, configStore, credentialCodec, chan
     switchSession: (file) => channelManager.switchToSession(file),
     newSession: (cwd) => channelManager.newSession(cwd),
     getProjects,
-    composerDefaults: () => {
-      const defaults = channelManager.composerDefaults();
-      return { ...defaults, levels: defaults.levels ?? configStore.getLastThinkingLevels() };
+    composerDefaults: (preferred) => {
+      const defaults = channelManager.composerDefaults(preferred);
+      const acpCache = configStore.getAntigravityAcpCache?.() || null;
+      const acpModes = defaults.acpModes || (Array.isArray(acpCache?.modes) && acpCache.modes.length
+        ? acpCache.modes.map(m => ({ id: m.id, name: m.name }))
+        : undefined);
+      const acpMode = defaults.acpMode || configStore.getAntigravityAcpMode?.() || acpCache?.acpMode;
+      const levels = defaults.levels ?? (defaults.model?.provider === "antigravity-acp" ? acpCache?.thinkingLevels : null) ?? configStore.getLastThinkingLevels();
+      const kernels = defaults.kernels || channelManager.kernels?.describe?.();
+      return {
+        ...defaults,
+        levels,
+        ...(Array.isArray(levels) && levels.length ? { thinkingLevels: levels } : {}),
+        ...(acpMode ? { acpMode } : {}),
+        ...(acpModes ? { acpModes } : {}),
+        ...(kernels ? { kernels } : {}),
+      };
     },
     prepareRemoteSession: channelManager.prepareRemoteSession,
-    createRemoteSession: (cwd) => channelManager.createRemoteSession(cwd),
+    createRemoteSession: (cwd, model, thinkingLevel) => channelManager.createRemoteSession(cwd, model, thinkingLevel),
     changeRemoteSetting: (...args) => channelManager.changeRemoteSetting(...args),
     setFullAccess: (enabled, confirmed) => saveFullAccess({ configStore, sendToRenderer }, { fullAccess: enabled, confirmed }),
     composerTools: (file, refresh) => require("./remote-composer").readComposerTools(channelManager.pool, file, refresh),
+    readInitialPage: (file) => channelManager.historyStore.readInitialPage(file),
+    readSessionHeader: (file) => require("./sessions").readSessionHeader(file),
+    isSessionPooled: (file) => {
+      const ch = channelManager.pool.get(file);
+      return !!(ch && !ch.dead && ch.client.running);
+    },
+    getKernels: () => channelManager.kernels?.describe?.() || null,
+    getAcpCache: () => configStore.getAntigravityAcpCache?.() || null,
     readOlderPage: (file, cursor) => channelManager.historyStore.readOlderPage(file, cursor),
     hostName: require("node:os").hostname(),
     readProjectFile: ({ cwd, path: target }) => remoteFileReader.read({ cwd, target }),
@@ -72,8 +95,8 @@ function createRemoteServices({ app, ipcMain, configStore, credentialCodec, chan
       return !!active && active.sessionFile === file;
     },
     // 手机可以打开任意会话：后台无头挂载，桌面当前显示的会话不受影响。
-    mountSession: (file) => channelManager.mountSessionHeadless(file),
-    getSessionBundle: (file) => channelManager.getSessionBundle(file),
+    mountSession: (file) => channelManager.mountSessionHeadless(file, { remote: true }),
+    getSessionBundle: (file) => channelManager.getSessionBundle(file, { remote: true }),
     getSessionPendingUi: (file) => channelManager.getSessionPendingUi(file),
     channelStates: () => channelManager.channelStates(),
     pendingUiByFile: () => channelManager.pendingUiByFile(),

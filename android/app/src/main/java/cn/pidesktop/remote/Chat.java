@@ -4,11 +4,13 @@ import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.Build;
+import android.os.SystemClock;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
-import android.text.TextWatcher;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
@@ -27,22 +29,26 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import java.util.function.Consumer;
 
 import static cn.pidesktop.remote.Ui.*;
 import static cn.pidesktop.remote.Wire.obj;
 
-/** Owns one conversation page, including the draft, event rendering and remote actions. */
+/** Owns one conversation page, including optimistic outbox, frame-aligned streaming, and remote actions. */
 final class Chat {
-    private static final int HEADER_FADE = 16, LOAD_TIMEOUT_MS = 20000;
+    private static final int HEADER_FADE = 16, LOAD_TIMEOUT_MS = 20000, STREAM_FRAME_MS = 32;
     final LinearLayout layout;
     final Conversation data;
     final RemoteFiles files;
     private final Ui u;
     private final MainActivity a;
     private final Transcript transcript;
-    private final FirstMessage firstMessage;
     private final LinearLayout header, composeLine, tools;
     private final TextView title, project, host, placeholder, progress, action, model, effort, older, transfer;
     final Drafts.Draft draftState;
@@ -57,15 +63,41 @@ final class Chat {
     private final EditText input;
     private final ImageView send, stop, attach, shield, fast;
     private final Runnable repaint = this::paintEvents;
+    private final Runnable frameTrigger = this::postFrame;
     private final Runnable loadTimeout = this::loadTimeout;
-    private record Submission(String type, String text, long edit) {}
-    private Conversation.Row queued;
-    private long edit;
-    private boolean sending, processing, changing, scheduled, fetching, wasReady, statusChanged;
+
+    private static final class PendingSubmission {
+        final String clientMsgId;
+        final String text;
+        final Drafts.Tool tool;
+        final List<Attachment> attachments;
+        final Conversation.Row row;
+        final boolean steer;
+
+        PendingSubmission(String clientMsgId, String text, Drafts.Tool tool, List<Attachment> attachments,
+                          Conversation.Row row, boolean steer) {
+            this.clientMsgId = clientMsgId;
+            this.text = text;
+            this.tool = tool;
+            this.attachments = attachments;
+            this.row = row;
+            this.steer = steer;
+        }
+    }
+
+    private final Map<Conversation.Row, PendingSubmission> pendingSubmissions = new HashMap<>();
+    private PendingSubmission activeStartSubmission, uploadingSub;
+    private long lastPaintMs;
+    private boolean processing, changing, aborting, scheduled, fetching, wasReady, statusChanged;
+    private Boolean cachedConnUsable, cachedShieldElevated, cachedFastEnabled;
     private Ui.Sheet activePrompt;
     private String promptId = "";
 
     Chat(MainActivity activity, Conversation data, Drafts.Draft draft) {
+        this(activity, data, draft, null);
+    }
+
+    Chat(MainActivity activity, Conversation data, Drafts.Draft draft, LinkedHashMap<String, JSONObject> sharedCommandDetails) {
         a = activity;
         u = a.ui;
         this.data = data;
@@ -131,14 +163,17 @@ final class Chat {
             else if (!data.ready && !data.isPending()) a.refresh();
             else inputFocus();
         });
-        transcript = new Transcript(this, u, older);
+        transcript = new Transcript(this, u, older, sharedCommandDetails);
         messages.addView(transcript.panel, new FrameLayout.LayoutParams(M, M));
-        firstMessage = new FirstMessage(u, messages);
         messages.addView(header, new FrameLayout.LayoutParams(M, W));
 
         progress = u.add(layout, u.label("", 13, u.muted, false), M, 32);
         u.pad(progress, 21, 0);
-        progress.setOnClickListener(v -> { if (!a.usable()) a.connect(); else a.refresh(); });
+        progress.setOnClickListener(v -> {
+            if (!a.usable()) a.connect();
+            else if (!data.selectionError.isEmpty()) toggleMenu(ComposerMenu.Kind.MODEL);
+            else a.refresh();
+        });
         action = u.add(layout, u.text("", 14, u.warn, true), M, W);
         action.setBackground(u.ripple(u.warningSurface, 17, 0));
         action.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, u.glyph("right", u.warn, 17), null);
@@ -171,7 +206,6 @@ final class Chat {
         composeLine = u.add(composer, u.col(), M, W);
         composeLine.setGravity(Gravity.CENTER_VERTICAL);
         input = u.add(composeLine, u.input(new EditText(a) {
-            // Without this, the back key closes the keyboard and leaves the menu open.
             @Override public boolean onKeyPreIme(int key, KeyEvent event) {
                 if (ComposerMenu.BACK_CALLBACK || key != KeyEvent.KEYCODE_BACK || composerMenu == null || !composerMenu.showing())
                     return super.onKeyPreIme(key, event);
@@ -211,16 +245,17 @@ final class Chat {
         input.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            @Override public void afterTextChanged(Editable s) { edit++; draftState.text = s.toString(); updateSend(); }
+            @Override public void afterTextChanged(Editable s) { draftState.text = s.toString(); updateSend(); }
         });
         resize(a.getResources().getConfiguration());
         watchLoad();
     }
 
-    // Creation has its own command timeout, so only time the snapshot of a real session.
+    LinkedHashMap<String, JSONObject> commandDetailsCache() { return transcript.commandDetailsCache(); }
+
     void watchLoad() {
         a.main.removeCallbacks(loadTimeout);
-        if (!data.isPending()) a.main.postDelayed(loadTimeout, LOAD_TIMEOUT_MS);
+        if (!data.isPending() && !data.ready) a.main.postDelayed(loadTimeout, LOAD_TIMEOUT_MS);
     }
 
     private void pill(View v) {
@@ -236,7 +271,6 @@ final class Chat {
         project.setMaxWidth(u.dp(Math.max(42, Math.min(190, (config.screenWidthDp - 246) / 2))));
         header.setLayoutParams(new FrameLayout.LayoutParams(M, u.dp(height + HEADER_FADE)));
         transcript.headerHeight(height + HEADER_FADE / 2);
-        firstMessage.resize(height);
         files.resize();
         composeLine.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         input.setLayoutParams(new LinearLayout.LayoutParams(wide ? 0 : M, W, wide ? 1 : 0));
@@ -278,7 +312,8 @@ final class Chat {
     void dispose() {
         if (composerMenu != null) composerMenu.close();
         if (upload != null) upload.cancel();
-        a.main.removeCallbacks(repaint);
+        a.main.removeCallbacks(frameTrigger);
+        layout.removeCallbacks(repaint);
         a.main.removeCallbacks(loadTimeout);
         data.flushText();
         transcript.dispose();
@@ -295,13 +330,15 @@ final class Chat {
 
     void cancelLoad() { a.main.removeCallbacks(loadTimeout); }
 
-    /** A failed or abandoned preparation must leave the editable draft intact. */
-    void cancelFirstMessage() { firstMessage.finish(input, false); }
+    /** Mark any optimistic first message as failed when start preparation aborts/disconnects. */
+    void cancelFirstMessage() {
+        PendingSubmission sub = activeStartSubmission;
+        activeStartSubmission = null;
+        if (sub != null) data.queue.fail(sub.row, "连接未就绪");
+    }
 
-    /** A speculative start does not block local input, attachment selection or navigation. */
     boolean unstarted() { return data.start != null && !busy(); }
 
-    /** Defer only explicit changes or sends, never opening a menu. */
     void whenReady(Runnable action) {
         if (data.start == null || data.ready) { action.run(); return; }
         if (busy()) return;
@@ -312,12 +349,10 @@ final class Chat {
         controls();
     }
 
-    /** Redraw an open popup in place without requesting focus. */
     void refreshMenu() {
         if (composerMenu != null && composerMenu.showing()) composerMenu.refresh();
     }
 
-    /** Share the background plugin catalog with the menu for an uncommitted page. */
     void catalog(Consumer<JSONObject> callback) {
         if (data.start == null) a.composerTools(data.file, callback);
         else data.start.catalog(done -> a.composerTools(data.file, done), callback);
@@ -325,7 +360,6 @@ final class Chat {
 
     void badge() { badge.setVisibility(a.badge() ? View.VISIBLE : View.GONE); }
 
-    /** Handles the back key while the menu is open. */
     boolean menuBack() {
         if (composerMenu == null || !composerMenu.showing()) return false;
         composerMenu.back();
@@ -333,7 +367,7 @@ final class Chat {
     }
 
     String draft() { return input.getText().toString(); }
-    boolean busy() { return sending || processing || changing || data.start != null && data.start.waiting(); }
+    boolean busy() { return upload != null || processing || changing || data.start != null && data.start.waiting(); }
 
     boolean available() {
         return a.usable() && data.ready && !data.running && data.approvals.isEmpty() && !busy();
@@ -367,44 +401,78 @@ final class Chat {
         wasReady = data.ready;
     }
 
+    /** Protocol v3: background ACP mount finished; upgrade preview settings/capabilities in-place. */
+    void sessionReady(JSONObject payload) {
+        data.sessionReady(payload);
+        cancelLoad();
+        if (data.start != null) a.startup.ready(this);
+        refreshMenu();
+        render(false);
+        wasReady = data.ready;
+    }
+
+    /** Protocol v3: live title or settings update pushed from desktop. */
+    void metaUpdate(JSONObject payload) {
+        data.metaUpdate(payload);
+        refreshMenu();
+        render(false);
+    }
+
     void events(JSONArray events) {
         boolean urgent = false;
+        boolean approvalArrived = false;
+        boolean turnSettled = false;
         for (int i = 0; i < events.length(); i++) {
             JSONObject e = events.optJSONObject(i);
             if (e == null) continue;
             data.enqueue(e);
             String type = e.optString("type");
             if (!type.equals("message_update")) statusChanged = true;
-            if (type.startsWith("extension_ui") || type.equals("agent_settled") || type.equals("codex_ui_resolved")) urgent = true;
+            if (type.equals("extension_ui_request")) { urgent = true; approvalArrived = true; }
+            if (type.equals("agent_settled") || type.equals("__rpc_exit__")) {
+                urgent = true;
+                aborting = false;
+                if (type.equals("agent_settled") && !e.optBoolean("aborted")) turnSettled = true;
+            }
+            if (type.equals("agent_end")) aborting = false;
+            if (type.startsWith("extension_ui") || type.equals("codex_ui_resolved")) urgent = true;
+        }
+        if (approvalArrived) action.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        else if (turnSettled) {
+            layout.performHapticFeedback(Build.VERSION.SDK_INT >= 30
+                    ? HapticFeedbackConstants.CONFIRM : HapticFeedbackConstants.VIRTUAL_KEY);
         }
         if (urgent) render(false);
         else if (!scheduled) {
             scheduled = true;
-            a.main.postDelayed(repaint, 70);
+            long since = SystemClock.uptimeMillis() - lastPaintMs;
+            if (since >= STREAM_FRAME_MS) layout.postOnAnimation(repaint);
+            else a.main.postDelayed(frameTrigger, STREAM_FRAME_MS - since);
         }
     }
 
+    private void postFrame() { layout.postOnAnimation(repaint); }
+
     private void paintEvents() {
         scheduled = false;
+        lastPaintMs = SystemClock.uptimeMillis();
         data.flushText();
         if (statusChanged || transcript.panel.getVisibility() != View.VISIBLE) render(false);
         else transcript.update(false);
     }
 
-    /** Drafting stays local. Only sending depends on approval and desktop capabilities. */
     private boolean canSend() {
         if (data.start != null && !data.ready) return a.usable() && unstarted()
                 && (TextUtils.getTrimmedLength(input.getText()) > 0 || !attachments.isEmpty());
-        if (!a.usable() || busy()) return false;
+        if (!a.usable() || upload != null || processing) return false;
         if (draftState.tool != null && (!data.composerTools || data.running)) return false;
         return ComposerActions.canSend(data, TextUtils.getTrimmedLength(input.getText()) > 0, !attachments.isEmpty());
     }
 
-    /** A keystroke should only update the send button, leaving the IME and other controls alone. */
     private void updateSend() {
         u.enable(send, canSend());
         boolean empty = input.length() == 0 && attachments.isEmpty();
-        send.setVisibility(data.running && empty ? View.GONE : View.VISIBLE);
+        send.setVisibility((data.running || data.queue.hasActive()) && empty ? View.GONE : View.VISIBLE);
     }
 
     private void controls() {
@@ -418,7 +486,11 @@ final class Chat {
         projectChip.setContentDescription("项目 " + projectLabel());
         u.enable(projectChip, unstarted());
         shield.setVisibility(data.isPending() || isCodex() || isAcp() || data.fullAccess || data.fullAccessSupported ? View.VISIBLE : View.GONE);
-        shield.setImageDrawable(u.glyph("shield", data.elevated() ? u.danger : u.muted, 20));
+        boolean elevated = data.elevated();
+        if (cachedShieldElevated == null || cachedShieldElevated != elevated) {
+            cachedShieldElevated = elevated;
+            shield.setImageDrawable(u.glyph("shield", elevated ? u.danger : u.muted, 20));
+        }
         shield.setContentDescription("权限 " + data.permissionLabel());
         u.enable(shield, fresh || permissionAvailable());
         planChip.setVisibility(data.planMode ? View.VISIBLE : View.GONE);
@@ -431,20 +503,19 @@ final class Chat {
             toolChip.setMaxWidth(u.dp(Math.max(90, Math.min(340, a.getResources().getConfiguration().screenWidthDp - (data.planMode ? 185 : 55)))));
             u.enable(toolChip, !busy());
         }
-        u.enable(model, fresh || idle && data.models.length() > 0);
+        u.enable(model, fresh || (idle && data.models.length() > 0));
         u.enable(effort, idle || fresh);
         u.enable(fast, idle || fresh);
-        stop.setVisibility(data.running && allow ? View.VISIBLE : View.GONE);
+        boolean showStop = (data.running || data.queue.hasActive()) && a.usable() && data.ready;
+        stop.setVisibility(showStop ? View.VISIBLE : View.GONE);
+        u.enable(stop, showStop && !aborting);
         send.setContentDescription(data.running ? "补充指令" : "发送");
         String hint = !a.usable() && !connecting() ? "等待电脑连接…" : !data.approvals.isEmpty() ? "请先处理上方的请求"
                 : data.running ? (isAcp() ? "中断生成并补充指令" : "补充指令") : "发送消息";
         if (!TextUtils.equals(input.getHint(), hint)) input.setHint(hint);
     }
 
-    /** Keep a stable editor during the handshake. A real offline or authentication error is still visible. */
-    private boolean connecting() {
-        return data.start != null && a.connecting();
-    }
+    private boolean connecting() { return data.start != null && a.connecting(); }
 
     private String projectLabel() {
         return !data.cwd.isEmpty() ? MainActivity.basename(data.cwd) : data.start != null ? "选择项目" : "无项目";
@@ -458,17 +529,22 @@ final class Chat {
         }
         scheduled = false;
         statusChanged = false;
-        a.main.removeCallbacks(repaint);
+        a.main.removeCallbacks(frameTrigger);
+        layout.removeCallbacks(repaint);
+        lastPaintMs = SystemClock.uptimeMillis();
         data.flushText();
         title.setText(data.title.isEmpty() ? "新会话" : data.title);
         project.setText(projectLabel());
         host.setText(a.selected.name);
-        connection.setBackground(u.shape(a.usable() ? 0xff24ad68 : u.muted, 4, 0));
+        boolean usable = a.usable();
+        if (cachedConnUsable == null || cachedConnUsable != usable) {
+            cachedConnUsable = usable;
+            connection.setBackground(u.shape(usable ? 0xff24ad68 : u.muted, 4, 0));
+        }
         connection.setContentDescription(a.connectionLabel());
         boolean blank = data.rows.isEmpty() && !data.hasMore && data.queue.isEmpty();
-        boolean receipt = firstMessage.show(blank);
-        placeholder.setVisibility(blank && !receipt ? View.VISIBLE : View.GONE);
-        placeholder.setText(!a.usable() && !connecting() ? a.connectionLabel() + "\n轻触重新连接"
+        placeholder.setVisibility(blank ? View.VISIBLE : View.GONE);
+        placeholder.setText(!usable && !connecting() ? a.connectionLabel() + "\n轻触重新连接"
                 : !data.issue.isEmpty() ? data.issue
                 : data.start != null ? "想让电脑做些什么？"
                 : !data.ready ? "正在同步会话…"
@@ -477,148 +553,199 @@ final class Chat {
         transcript.update(latest);
         u.enable(older, data.ready && !fetching);
         older.setText(fetching ? "正在加载…" : "加载更早的消息");
-        String tip = !a.usable() ? a.connectionLabel() : !data.issue.isEmpty() ? data.issue
+        boolean hasSelectionWarn = !data.selectionError.isEmpty() && usable;
+        String tip = !usable ? a.connectionLabel()
+                : !data.issue.isEmpty() ? data.issue
+                : hasSelectionWarn ? data.selectionError
                 : draftState.tool != null && data.ready && !data.composerTools ? "请移除已选工具或更新电脑端"
                 : data.running && !data.steerAttachments && !attachments.isEmpty() ? "当前电脑端需等本轮结束后才能发送附件"
-                : sending ? "正在发送…" : changing ? "正在切换…"
+                : aborting ? "正在停止…"
+                : changing ? "正在切换…"
+                : data.previewOnly ? "正在预热会话…"
                 : data.running ? data.activity : "";
         progress.setText(tip);
-        progress.setVisibility(tip.isEmpty() || (blank && attachments.isEmpty()) ? View.GONE : View.VISIBLE);
-        if (activePrompt != null && (!data.approvals.containsKey(promptId) || !a.usable())) activePrompt.dialog.dismiss();
+        progress.setTextColor(hasSelectionWarn ? u.warn : u.muted);
+        progress.setVisibility(tip.isEmpty() || (blank && attachments.isEmpty() && !hasSelectionWarn) ? View.GONE : View.VISIBLE);
+        if (activePrompt != null && (!data.approvals.containsKey(promptId) || !usable)) activePrompt.dialog.dismiss();
         if (data.approvals.isEmpty()) action.setVisibility(View.GONE);
         else {
             action.setVisibility(View.VISIBLE);
             action.setText(a.getString(R.string.pending_approval,
                     data.approvals.values().iterator().next().optString("title", "需要你的回复")));
-            u.enable(action, a.usable() && data.ready);
+            u.enable(action, usable && data.ready);
         }
         badge();
         model.setText(data.modelLabel());
         effort.setText(levelLabel(data.effort));
         effort.setVisibility(data.levels.length() > 1 ? View.VISIBLE : View.GONE);
         fast.setVisibility(isCodex() && !data.running ? View.VISIBLE : View.GONE);
-        boolean enabled = data.fastMode && data.model.optBoolean("fastAvailable");
-        fast.setImageDrawable(u.glyph("fast", enabled ? u.accent : u.muted, 20));
-        fast.setBackground(u.ripple(enabled ? u.tint : 0, 20, 0));
-        fast.setContentDescription(enabled ? "Fast 已开启，切换到标准速度" : "开启 Fast 模式");
-        fast.setTooltipText(enabled ? "Fast 已开启" : "Fast 模式");
+        boolean fastEnabled = data.fastMode && data.model.optBoolean("fastAvailable");
+        if (cachedFastEnabled == null || cachedFastEnabled != fastEnabled) {
+            cachedFastEnabled = fastEnabled;
+            fast.setImageDrawable(u.glyph("fast", fastEnabled ? u.accent : u.muted, 20));
+            fast.setBackground(u.ripple(fastEnabled ? u.tint : 0, 20, 0));
+        }
+        fast.setContentDescription(fastEnabled ? "Fast 已开启，切换到标准速度" : "开启 Fast 模式");
+        fast.setTooltipText(fastEnabled ? "Fast 已开启" : "Fast 模式");
         transfer.setVisibility(processing || upload != null ? View.VISIBLE : View.GONE);
         if (processing) transfer.setText("正在准备附件…");
         controls();
     }
 
-    /** Freeze this edit before uploading so the acknowledgement cannot clear a newer draft. */
+    /** Unified optimistic send across Turn 1, idle Turn N, and mid-turn steer. */
     private void submit() {
         if (!canSend()) return;
         String text = draft().trim();
-        long submittedEdit = edit;
         send.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-        if (data.start != null) firstMessage.begin(input);
-        whenReady(() -> submitReady(text, submittedEdit));
-        render(false);
-    }
-
-    /** Send only the edit the user submitted, even if the runtime finished after more typing. */
-    private void submitReady(String text, long submittedEdit) {
-        if (data.start != null && !available()) { rejectFirst("会话已变化，消息未发送"); return; }
-        if (draftState.tool != null && !data.composerTools) { rejectFirst("当前会话不支持所选工具"); return; }
         if (draftState.tool == null && attachments.isEmpty() && isCodex() && text.matches("(?i)/fast( +(on|off|status))?")) {
             String op = text.toLowerCase(java.util.Locale.ROOT);
             if (op.endsWith("status")) u.toast(speedLabel());
             else setFast(op.endsWith("on") || !op.endsWith("off") && !data.fastMode);
-            firstMessage.finish(input, true);
-            if (edit == submittedEdit) input.setText("");
+            input.setText("");
             return;
         }
-        sendContent(text, submittedEdit);
+        String clientMsgId = UUID.randomUUID().toString();
+        List<Attachment> submitted = new ArrayList<>(attachments);
+        Drafts.Tool selectedTool = draftState.tool;
+        boolean steer = data.running;
+        List<Conversation.Picture> pictures = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        for (Attachment item : submitted) {
+            if (item.file() != null) names.add(item.name());
+            else pictures.add(new Conversation.Picture("", item.image(), "image/jpeg"));
+        }
+        Conversation.Row row = data.enqueueMessage(text, pictures, names, clientMsgId, steer);
+        PendingSubmission sub = new PendingSubmission(clientMsgId, text, selectedTool, submitted, row, steer);
+        pendingSubmissions.put(row, sub);
+        if (data.start != null) activeStartSubmission = sub;
+        // Optimistically clear input & attachment tray immediately so chat feels instant!
+        input.setText("");
+        attachments.clear();
+        draftState.tool = null;
+        refreshCards();
+        if (data.phaseStartedAt == 0) data.phaseStartedAt = System.currentTimeMillis();
+        render(true);
+        whenReady(() -> dispatchSubmission(sub));
     }
 
-    private void rejectFirst(String reason) {
-        cancelFirstMessage();
-        u.toast(reason);
-    }
-
-    /** Bind the draft before upload so attachments and replies belong to the same file. */
-    private void sendContent(String text, long submittedEdit) {
-        String type = data.running ? "steer" : draftState.tool != null ? "prompt_with_tool" : "prompt";
+    private void dispatchSubmission(PendingSubmission sub) {
+        if (activeStartSubmission == sub) activeStartSubmission = null;
+        if (data.start != null && !available()) {
+            failSubmission(sub, "会话已变化");
+            return;
+        }
+        if (sub.tool != null && !data.composerTools) {
+            failSubmission(sub, "不支持所选工具");
+            return;
+        }
+        String type = data.running ? "steer" : sub.tool != null ? "prompt_with_tool" : "prompt";
         JSONArray images = new JSONArray();
         List<Attachment> docs = new ArrayList<>();
-        for (Attachment item : attachments) {
+        for (Attachment item : sub.attachments) {
             if (item.file() != null) docs.add(item);
             else images.put(obj("mediaType", "image/jpeg", "data", item.image()));
         }
-        if (!docs.isEmpty() && !data.fileUploads) { rejectFirst("请先更新电脑端 PI Desktop"); return; }
+        if (!docs.isEmpty() && !data.fileUploads) {
+            failSubmission(sub, "需更新电脑端");
+            return;
+        }
         a.claim(data);
-        sending = true;
-        Submission submission = new Submission(type, text, submittedEdit);
-        if (data.running) showQueued(text);
-        if (docs.isEmpty()) sendPrompt(submission, images, null);
+        if (docs.isEmpty()) sendPrompt(sub, type, images, null);
         else {
+            uploadingSub = sub;
             upload = new AttachmentUpload(a, data.file, docs, transfer::setText, id -> {
                 upload = null;
+                uploadingSub = null;
                 if (id == null || !a.current(this) || !ComposerActions.canFinishUpload(data, type)) {
                     if (id != null && a.current(this) && a.usable())
                         a.uploadCommand(data.file, obj("type", "upload_cancel", "uploadId", id), ignored -> {});
-                    sending = false;
-                    cancelFirstMessage();
-                    finishQueued(false);
-                    if (id != null) u.toast("会话已变化，附件未发送");
-                    render(false);
-                } else sendPrompt(submission, images, id);
+                    failSubmission(sub, id == null ? "上传失败" : "会话已变化");
+                } else sendPrompt(sub, type, images, id);
             });
             render(false);
             upload.start();
         }
     }
 
-    /** The message joins the page at once. The editor is free for the next one. */
-    private void showQueued(String text) {
-        List<Conversation.Picture> pictures = new ArrayList<>();
-        List<String> names = new ArrayList<>();
-        for (Attachment item : attachments) {
-            if (item.file() != null) names.add(item.name());
-            else pictures.add(new Conversation.Picture("", item.image(), "image/jpeg"));
-        }
-        queued = data.enqueueMessage(text, pictures, names);
-        input.setText("");
-        render(true);
-    }
-
-    /** A rejected message returns to the editor unless the desktop has already delivered it. */
-    private void finishQueued(boolean accepted) {
-        Conversation.Row row = queued;
-        queued = null;
-        if (row == null) return;
-        if (accepted) data.queue.accept(row, data.running);
-        else if (data.queue.remove(row)) FirstMessage.restore(input, row.text);
-    }
-
-    /** Send the selected turn action with its photos and optional single-use file batch. */
-    private void sendPrompt(Submission submission, JSONArray images, String uploadId) {
-        String text = submission.text();
-        render(false);
-        String body = text.isEmpty() ? (uploadId == null ? "[图片]" : "[附件]") : text;
-        List<Attachment> submitted = new ArrayList<>(attachments);
-        JSONObject prompt = obj("type", submission.type(), "message", body, "images", images, "uploadId", uploadId,
-                "toolId", draftState.tool == null ? null : draftState.tool.id());
+    private void sendPrompt(PendingSubmission sub, String type, JSONArray images, String uploadId) {
+        String body = sub.text.isEmpty() ? (uploadId == null ? "[图片]" : "[附件]") : sub.text;
+        JSONObject prompt = obj("type", type, "message", body, "images", images, "uploadId", uploadId,
+                "toolId", sub.tool == null ? null : sub.tool.id(), "clientMsgId", sub.clientMsgId);
         a.command(data.file, prompt, result -> {
-            sending = false;
-            finishQueued(result != null);
             if (result != null) {
-                draftState.tool = null;
-                attachments.removeAll(submitted);
-                submitted.forEach(Attachment::discard);
+                pendingSubmissions.remove(sub.row);
+                data.queue.accept(sub.row, data.running);
+                sub.attachments.forEach(Attachment::discard);
+            } else {
+                if (uploadId != null && a.current(this) && a.usable())
+                    a.uploadCommand(data.file, obj("type", "upload_cancel", "uploadId", uploadId), ignored -> {});
+                data.queue.fail(sub.row, "未送达");
             }
-            if (!a.current(this)) return;
-            firstMessage.finish(input, result != null);
-            if (result == null && uploadId != null && a.usable())
-                a.uploadCommand(data.file, obj("type", "upload_cancel", "uploadId", uploadId), ignored -> {});
-            if (result != null) {
-                if (edit == submission.edit()) input.setText("");
+            if (a.current(this)) render(false);
+        });
+    }
+
+    private void failSubmission(PendingSubmission sub, String reason) {
+        data.queue.fail(sub.row, reason);
+        render(false);
+    }
+
+    /** Retry a failed or missed optimistic message in place. */
+    void retryQueued(MessageQueue.Item item) {
+        if (!a.usable()) { u.toast("请等待电脑连接"); return; }
+        Conversation.Row row = item.row();
+        PendingSubmission old = pendingSubmissions.remove(row);
+        String newId = UUID.randomUUID().toString();
+        long after = data.rows.stream().mapToLong(r -> r.time).max().orElse(0);
+        boolean steer = data.running;
+        data.queue.retry(row, after, newId, steer);
+        List<Attachment> savedAttachments = old != null ? old.attachments : Collections.emptyList();
+        Drafts.Tool savedTool = old != null ? old.tool : null;
+        PendingSubmission next = new PendingSubmission(newId, row.text, savedTool, savedAttachments, row, steer);
+        pendingSubmissions.put(row, next);
+        if (data.start != null) activeStartSubmission = next;
+        render(true);
+        whenReady(() -> dispatchSubmission(next));
+    }
+
+    /** Move a failed or missed message back into the editor for quick editing. */
+    void editQueued(MessageQueue.Item item) {
+        Conversation.Row row = item.row();
+        PendingSubmission sub = pendingSubmissions.remove(row);
+        if (data.queue.remove(row)) {
+            if (sub != null && !sub.attachments.isEmpty()) {
+                attachments.addAll(sub.attachments);
                 refreshCards();
             }
-            render(false);
-        });
+            if (sub != null && sub.tool != null && draftState.tool == null) draftState.tool = sub.tool;
+            FirstMessage.restore(input, row.text);
+            input.setSelection(input.length());
+            inputFocus();
+        }
+        render(false);
+    }
+
+    void removeQueued(MessageQueue.Item item) {
+        PendingSubmission sub = pendingSubmissions.remove(item.row());
+        if (sub != null) sub.attachments.forEach(Attachment::discard);
+        data.queue.remove(item.row());
+        render(false);
+    }
+
+    /** Retry the most recent user message after an assistant error row. */
+    void retryLast() {
+        if (!a.usable() || data.running) return;
+        for (int i = data.rows.size() - 1; i >= 0; i--) {
+            Conversation.Row r = data.rows.get(i);
+            if (!r.user || r.text.isEmpty()) continue;
+            String clientMsgId = UUID.randomUUID().toString();
+            Conversation.Row optimistic = data.enqueueMessage(r.text, Collections.emptyList(), Collections.emptyList(), clientMsgId, false);
+            PendingSubmission sub = new PendingSubmission(clientMsgId, r.text, null, Collections.emptyList(), optimistic, false);
+            pendingSubmissions.put(optimistic, sub);
+            render(true);
+            whenReady(() -> dispatchSubmission(sub));
+            return;
+        }
     }
 
     boolean isAcp() { return "antigravity-acp".equals(data.backend); }
@@ -647,7 +774,6 @@ final class Chat {
         if (a.usable() && data.ready) {
             sheet.item("协作任务与蜂群", false, this::agents);
             sheet.item("预览项目文件", false, this::pickFile);
-            // Full access can be revoked at any time, even while a task is running.
             if (data.fullAccess || !data.running) {
                 String label = data.permissionLabel();
                 sheet.item(label.isEmpty() ? "权限" : "权限   ·   " + label, false, () -> toggleMenu(ComposerMenu.Kind.PERMISSION));
@@ -672,7 +798,6 @@ final class Chat {
             if (result == null || !a.current(this)) return;
             data.fullAccess = enabled;
             u.toast(enabled ? "已开启完全权限" : "已关闭完全权限，恢复原有设置");
-            // The desktop follows up with a snapshot holding the effective permission.
             render(false);
         });
     }
@@ -710,19 +835,48 @@ final class Chat {
 
     private void agentAction(String id, String action, String modelId) {
         a.command(data.file, obj("type", "agent_control", "action", action, "id", id, "model", modelId),
-            result -> { if (result != null && a.current(this)) u.toast("已发送"); });
+                result -> { if (result != null && a.current(this)) u.toast("已发送"); });
     }
 
-    /** A cached model choice is validated against the live session before applying it. */
     void change(JSONObject cmd) {
         whenReady(() -> applyChange(cmd));
     }
 
-    /** Commit the selected change once. New hosts return updated settings or an inline snapshot directly. */
+    /** Optimistically update UI chips on settings switch, rolling back cleanly if desktop rejects. */
     private void applyChange(JSONObject cmd) {
         if (!available()) { u.toast("会话状态已变化，设置未修改"); return; }
         boolean first = data.start != null;
         boolean empty = first || (data.rows.isEmpty() && !data.hasMore && data.queue.isEmpty());
+        // Capture rollback state
+        JSONObject prevModel = data.model;
+        String prevBackend = data.backend, prevEffort = data.effort, prevPerm = data.permission;
+        JSONArray prevLevels = data.levels;
+        boolean prevPlan = data.planMode, prevFast = data.fastMode;
+
+        // Apply optimistic local update immediately so the chip flips in 0ms.
+        String cmdType = cmd.optString("type");
+        String reqProvider = cmd.optString("provider");
+        String reqModelId = cmd.optString("modelId");
+        String reqLevel = cmd.optString("level");
+        switch (cmdType) {
+            case "set_model" -> {
+                String p = reqProvider, mid = reqModelId;
+                for (int i = 0; i < data.models.length(); i++) {
+                    JSONObject m = data.models.optJSONObject(i);
+                    if (m != null && p.equals(m.optString("provider")) && mid.equals(m.optString("id"))) {
+                        data.model = m;
+                        data.backend = "codex-app-server".equals(p) ? "codex" : p;
+                        if (m.has("levels")) data.levels = Conversation.array(m, "levels");
+                        break;
+                    }
+                }
+            }
+            case "set_thinking_level" -> data.effort = cmd.optString("level");
+            case "set_acp_mode", "set_codex_permission" -> data.permission = cmd.optString("mode");
+            case "set_plan_mode" -> data.planMode = cmd.optBoolean("enabled");
+            case "set_fast_mode" -> data.fastMode = cmd.optBoolean("enabled");
+        }
+
         a.claim(data);
         changing = true;
         render(false);
@@ -736,9 +890,46 @@ final class Chat {
                     a.subscription(applied.optString("file"), false);
                 return;
             }
+            if (result == null) {
+                // Rollback optimistic change on rejection/timeout.
+                data.model = prevModel;
+                data.backend = prevBackend;
+                data.effort = prevEffort;
+                data.levels = prevLevels;
+                data.permission = prevPerm;
+                data.planMode = prevPlan;
+                data.fastMode = prevFast;
+                render(false);
+                return;
+            }
             if (moved) {
-                if (empty) a.retarget(data, applied);
-                else a.open(applied);
+                JSONObject snap = applied.optJSONObject("snapshot");
+                JSONObject snapBundle = snap == null ? null : snap.optJSONObject("bundle");
+                JSONObject snapState = snapBundle == null ? null : snapBundle.optJSONObject("state");
+                JSONObject snapModel = snapState == null ? null : snapState.optJSONObject("model");
+                String effProvider = snapModel != null && !snapModel.optString("provider").isEmpty()
+                        ? snapModel.optString("provider") : reqProvider;
+                String effModelId = snapModel != null && !snapModel.optString("id").isEmpty()
+                        ? snapModel.optString("id") : reqModelId;
+                String effEffort = snapState != null ? snapState.optString("thinkingLevel") : "";
+                if (empty) {
+                    a.retarget(data, applied);
+                    if ("set_model".equals(cmdType)) a.rememberModelPreference(effProvider, effModelId, "", data);
+                } else {
+                    // Roll back optimistic model/settings on old session before open() caches it in sessionLru.
+                    data.model = prevModel;
+                    data.backend = prevBackend;
+                    data.effort = prevEffort;
+                    data.levels = prevLevels;
+                    data.permission = prevPerm;
+                    data.planMode = prevPlan;
+                    data.fastMode = prevFast;
+                    a.open(applied);
+                    Chat opened = a.currentChat();
+                    if ("set_model".equals(cmdType)) {
+                        a.rememberModelPreference(effProvider, effModelId, "", opened != null ? opened.data : null);
+                    }
+                }
                 return;
             }
             if (applied != null) {
@@ -749,6 +940,13 @@ final class Chat {
                     data.fastMode = applied.optBoolean("fastMode");
                     u.toast(data.fastMode ? "已开启 Fast，可能更快消耗额度" : "已切换到标准速度");
                 }
+            }
+            if ("set_model".equals(cmdType)) {
+                String effProvider = data.model.optString("provider", reqProvider);
+                String effModelId = data.model.optString("id", reqModelId);
+                a.rememberModelPreference(effProvider, effModelId, "", data);
+            } else if ("set_thinking_level".equals(cmdType)) {
+                a.rememberModelPreference("", "", !data.effort.isEmpty() ? data.effort : reqLevel, data);
             }
             render(false);
         });
@@ -822,12 +1020,16 @@ final class Chat {
         u.add(sheet.body, u.button(label, primary, tap), M, W);
     }
 
-    // Full access can be revoked at any time, even while a task is running.
     private boolean permissionAvailable() {
         return a.usable() && data.ready && (data.fullAccess || !data.running && !busy());
     }
 
     void toggleMenu(ComposerMenu.Kind kind) {
+        if (kind == ComposerMenu.Kind.MODEL) {
+            if (composerMenu != null) composerMenu.close();
+            ComposerMenu.openModelSheet(a, this);
+            return;
+        }
         if (composerMenu != null) {
             boolean same = composerMenu.kind == kind && (composerMenu.showing() || composerMenu.justClosed());
             composerMenu.close();
@@ -873,9 +1075,16 @@ final class Chat {
         if (upload == null) return;
         upload.cancel();
         upload = null;
-        sending = false;
-        cancelFirstMessage();
-        finishQueued(false);
+        PendingSubmission sub = uploadingSub;
+        uploadingSub = null;
+        if (sub != null) {
+            pendingSubmissions.remove(sub.row);
+            data.queue.remove(sub.row);
+            attachments.addAll(sub.attachments);
+            if (sub.tool != null && draftState.tool == null) draftState.tool = sub.tool;
+            FirstMessage.restore(input, sub.text);
+            refreshCards();
+        }
         render(false);
         u.toast("上传已取消，附件已保留");
     }
@@ -892,7 +1101,6 @@ final class Chat {
                     processing = false;
                     attachments.addAll(added);
                     refreshCards();
-                    // fullScroll can move focus from the editor to the remove button.
                     tray.post(() -> tray.scrollTo(cards.getWidth(), 0));
                     render(false);
                 });
@@ -943,9 +1151,18 @@ final class Chat {
         } else u.toast("仅支持 HTTPS 网页和项目内文件");
     }
 
+    /** Immediate haptic + disabled stopping state; let desktop agent_settled settle cleanly without forcing full refresh. */
     private void abort() {
+        if (aborting) return;
+        stop.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        aborting = true;
+        render(false);
         a.command(data.file, obj("type", "abort"), result -> {
-            if (a.current(this) && result != null) a.refresh();
+            if (!a.current(this)) return;
+            if (result == null) {
+                aborting = false;
+                render(false);
+            }
         });
     }
 
@@ -959,7 +1176,7 @@ final class Chat {
             if (!a.current(this)) return;
             JSONObject page = result == null ? null : result.optJSONObject("data");
             if (page != null && cursor == data.cursor) {
-                data.prepend(page);
+                transcript.prependWithAnchor(() -> data.prepend(page));
             }
             render(false);
         });

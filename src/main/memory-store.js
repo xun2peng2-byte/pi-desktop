@@ -20,6 +20,7 @@ class MemoryStore {
     this.file = file;
     this.revision = 0;
     this.excluded = new Set(excludedCwds.map((cwd) => this.key(cwd)));
+    this._readCache = null;
   }
 
   key(value) {
@@ -30,9 +31,13 @@ class MemoryStore {
 
   project(cwd) { return cwd && !this.excluded.has(this.key(cwd)) ? this.key(cwd) : ""; }
 
-  async read() {
+  async _readRaw() {
     try {
-      if ((await fs.stat(this.file)).size > MAX_FILE_BYTES) throw new Error("记忆文件超过大小上限");
+      const stat = await fs.stat(this.file);
+      if (stat.size > MAX_FILE_BYTES) throw new Error("记忆文件超过大小上限");
+      if (this._readCache && this._readCache.mtimeMs === stat.mtimeMs && this._readCache.size === stat.size) {
+        return this._readCache.data;
+      }
       const data = JSON.parse(await fs.readFile(this.file, "utf8"));
       if (data.version !== 1 || typeof data.enabled !== "boolean" || typeof data.autoSave !== "boolean" || !Array.isArray(data.items) || data.items.length > MAX_ITEMS || !Array.isArray(data.pausedSessions) || data.pausedSessions.length > 1000) throw new Error("记忆文件结构无效");
       const ids = new Set();
@@ -42,11 +47,20 @@ class MemoryStore {
         ids.add(item.id);
       }
       if (data.pausedSessions.some((file) => typeof file !== "string" || file.length > 4096)) throw new Error("记忆暂停列表无效");
+      this._readCache = { mtimeMs: stat.mtimeMs, size: stat.size, data };
       return data;
     } catch (error) {
-      if (error.code === "ENOENT") return { version: 1, enabled: false, autoSave: true, items: [], pausedSessions: [] };
+      if (error.code === "ENOENT") {
+        this._readCache = null;
+        return { version: 1, enabled: false, autoSave: true, items: [], pausedSessions: [] };
+      }
+      this._readCache = null;
       throw new Error(`记忆文件无法读取，已停止使用且不会覆盖原文件：${error.message}`);
     }
+  }
+
+  async read() {
+    return structuredClone(await this._readRaw());
   }
 
   async write(data) {
@@ -58,6 +72,7 @@ class MemoryStore {
       await fs.writeFile(tmp, content, { flag: "wx", mode: 0o600 });
       await fs.rename(tmp, this.file);
       this.revision++;
+      this._readCache = null;
     } finally { await fs.rm(tmp, { force: true }).catch(() => {}); }
   }
 
@@ -72,8 +87,8 @@ class MemoryStore {
   }
 
   async view({ cwd = "", sessionFile = "" } = {}) {
-    const data = await this.read();
-    return { ...this.status(data, sessionFile), items: this.visible(data, cwd), project: this.project(cwd), file: this.file };
+    const data = await this._readRaw();
+    return { ...this.status(data, sessionFile), items: this.visible(data, cwd).map((item) => ({ ...item })), project: this.project(cwd), file: this.file };
   }
 
   async configure(patch, { sessionFile = "" } = {}) {
@@ -92,7 +107,7 @@ class MemoryStore {
 
   async context(ctx, recall) {
     const revision = this.revision;
-    const data = await this.read();
+    const data = await this._readRaw();
     const status = this.status(data, ctx.sessionFile);
     if (!status.active) return { ...status, items: [], omitted: 0 };
     const visible = this.visible(data, ctx.cwd);

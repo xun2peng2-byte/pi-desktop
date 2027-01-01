@@ -245,56 +245,60 @@ function createChannelNavigation(ctx) {
     }
   }
 
-  async function mountSessionHeadless(sessionFile) {
+  async function mountSessionHeadless(sessionFile, options = {}) {
     if (typeof sessionFile !== "string" || !sessionFile) throw new TypeError("会话文件无效");
+    const remote = options?.remote === true;
     const pooled = pool.get(sessionFile);
     if (pooled && !pooled.dead && pooled.client.running) {
       pooled.lastActive = now();
-      return channelBundle(pooled);
+      return channelBundle(pooled, remote ? { remote: true } : {});
     }
-    const meta = await resolveSessionMeta(sessionFile);
-    const targetCwd = meta.cwd || state.currentCwd;
-    const targetBackend = meta.backend || "pi";
-    if (!targetCwd) throw new Error("找不到该会话所属的项目目录");
-    const reusable = [...pool.values()].find((candidate) => candidate
-      && candidate.cwd === targetCwd
-      && (candidate.backend || "pi") === targetBackend
-      && candidate.sessionFile !== state.activeKey
-      && !candidate.remoteOnly && !candidate.spare
-      && !candidate.dead
-      && candidate.client.running
-      && isChannelIdle(candidate));
-    const channel = reusable || await spawnChannel(targetCwd, {
-      backend: targetBackend,
-      ...(targetBackend !== "pi" ? { resumeSessionFile: sessionFile } : {}),
-    });
-    if (!channel) throw new Error("远程会话无法启动频道（已达并发上限）");
-    channel.spare = false;
-    channel.lastActive = now();
-    if (channel.sessionFile === sessionFile) return channelBundle(channel);
-    const switched = await switchChannelSession(channel, sessionFile, switchSessionCommand(sessionFile), null);
-    const response = switched && switched.response;
-    if (!response || !response.success || (response.data && response.data.cancelled)) {
-      throw new Error((response && response.error) || "远程会话挂载失败");
+    let mounting = headlessMounts.get(sessionFile);
+    if (!mounting) {
+      mounting = (async () => {
+        const meta = await resolveSessionMeta(sessionFile);
+        const targetCwd = meta.cwd || state.currentCwd;
+        const targetBackend = meta.backend || "pi";
+        if (!targetCwd) throw new Error("找不到该会话所属的项目目录");
+        const reusable = [...pool.values()].find((candidate) => candidate
+          && candidate.cwd === targetCwd
+          && (candidate.backend || "pi") === targetBackend
+          && candidate.sessionFile !== state.activeKey
+          && (!candidate.remoteOnly || !candidate.preparedFor) && !candidate.spare
+          && !candidate.dead
+          && candidate.client.running
+          && isChannelIdle(candidate));
+        const channel = reusable || await spawnChannel(targetCwd, {
+          backend: targetBackend,
+          ...(targetBackend !== "pi" ? { resumeSessionFile: sessionFile } : {}),
+        });
+        if (!channel) throw new Error("远程会话无法启动频道（已达并发上限）");
+        channel.spare = false;
+        channel.lastActive = now();
+        if (channel.sessionFile === sessionFile) return { channel, stateResponse: channel.initialStateResponse || null };
+        const switched = await switchChannelSession(channel, sessionFile, switchSessionCommand(sessionFile), null);
+        const response = switched && switched.response;
+        if (!response || !response.success || (response.data && response.data.cancelled)) {
+          throw new Error((response && response.error) || "远程会话挂载失败");
+        }
+        if (!switched.syncedSettings || !switched.syncedSettings.ok) throw new Error("远程会话状态同步失败");
+        channel.lastActive = now();
+        return { channel, stateResponse: switched.syncedSettings.stateResponse };
+      })();
+      headlessMounts.set(sessionFile, mounting);
+      mounting.finally(() => {
+        if (headlessMounts.get(sessionFile) === mounting) headlessMounts.delete(sessionFile);
+      }).catch(() => { /* error handled by awaiting caller */ });
     }
-    if (!switched.syncedSettings || !switched.syncedSettings.ok) throw new Error("远程会话状态同步失败");
-    channel.lastActive = now();
-    return channelBundle(channel, { stateResponse: switched.syncedSettings.stateResponse });
+    const { channel, stateResponse } = await mounting;
+    return channelBundle(channel, { ...(stateResponse ? { stateResponse } : {}), ...(remote ? { remote: true } : {}) });
   }
 
   async function sendCommand(command) {
     const targetFile = commandSessionFile(command);
     if (targetFile && (!pool.get(targetFile) || pool.get(targetFile).dead || !pool.get(targetFile).client.running)) {
-      let mounting = headlessMounts.get(targetFile);
-      if (!mounting) {
-        mounting = mountSessionHeadless(targetFile);
-        headlessMounts.set(targetFile, mounting);
-        mounting.finally(() => {
-          if (headlessMounts.get(targetFile) === mounting) headlessMounts.delete(targetFile);
-        }).catch(() => { /* error handled by awaiting caller */ });
-      }
       try {
-        await mounting;
+        await mountSessionHeadless(targetFile);
       } catch (error) {
         return { type: "response", success: false, error: String((error && error.message) || error) };
       }

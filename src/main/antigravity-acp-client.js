@@ -23,6 +23,17 @@ const REASONING_SUFFIX_PATTERN = /-(?:minimal|low|medium|high|xhigh|max)$/i;
 const DATE_SUFFIX_PATTERN = /-(?:19|20)\d{2}(?:-\d{2}-\d{2}|\d{4})$/;
 const SAFE_SESSION_ID_PATTERN = /^[A-Za-z0-9._-]+$/;
 const BRAIN_TRANSCRIPT_POLL_MS = 500;
+const BRAIN_WATCH_DEBOUNCE_MS = 150;
+const ABORT_WATCHDOG_MS = 5000;
+const HEADER_FAST_READ_LIMIT = 4 * 1024 * 1024;
+const HEADER_LARGE_LINE_THRESHOLD = 4096;
+const MAX_RETAINED_MESSAGES = 64;
+const META_NEEDLES = Object.freeze([
+  Buffer.from('"session_info"'),
+  Buffer.from('"model_change"'),
+  Buffer.from('"thinking_level_change"'),
+  Buffer.from('"usage"'),
+]);
 // Reference API list prices (USD / 1M tokens) for Antigravity ACP models so
 // subscription/quota usage has meaningful cost estimates when models.json has
 // no explicit override.
@@ -190,51 +201,120 @@ function addUsageToTotals(totals, usage, modelId = null) {
   totals.cost = (Number(totals.cost) || 0) + cost;
 }
 
-async function readAcpSessionHeader(filePath, io = fs) {
-  if (!filePath) return null;
-  let stream;
+function applyParsedHeaderLine(lineText, state) {
   try {
-    stream = io.createReadStream(filePath, { encoding: "utf8" });
-    const lines = require("node:readline").createInterface({ input: stream, crlfDelay: Infinity });
-    let header = null;
-    let lastEntryId = null;
-    let sessionName = null;
-    let lastModelId = null, lastThinking = null;
-    let messageCount = 0;
-    let userMessages = 0;
-    let assistantMessages = 0;
-    const usageTotals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0 };
-    for await (const line of lines) {
-      if (!line.trim()) continue;
-      if (!header) {
-        header = JSON.parse(line);
-        if (header?.type !== "session") return null;
-        continue;
+    const entry = JSON.parse(lineText);
+    if (entry && typeof entry.id === "string") state.lastEntryId = entry.id;
+    if (entry && entry.type === "session_info" && typeof entry.name === "string") state.sessionName = entry.name;
+    if (entry && entry.type === "model_change" && typeof (entry.modelId || entry.model) === "string") {
+      state.lastModelId = entry.modelId || entry.model;
+    }
+    if (entry?.type === "thinking_level_change") state.lastThinking = entry.thinkingLevel;
+    if (entry && entry.type === "message") {
+      state.messageCount += 1;
+      const role = entry.message && entry.message.role;
+      if (role === "user") state.userMessages += 1;
+      else if (role === "assistant") {
+        state.assistantMessages += 1;
+        if (entry.message.usage) addUsageToTotals(state.usageTotals, entry.message.usage, entry.message.model || state.lastModelId);
       }
-      try {
-        const entry = JSON.parse(line);
-        if (entry && typeof entry.id === "string") lastEntryId = entry.id;
-        if (entry && entry.type === "session_info" && typeof entry.name === "string") sessionName = entry.name;
-        if (entry && entry.type === "model_change" && typeof (entry.modelId || entry.model) === "string") {
-          lastModelId = entry.modelId || entry.model;
-        }
-        if (entry?.type === "thinking_level_change") lastThinking = entry.thinkingLevel;
-        if (entry && entry.type === "message") {
-          messageCount += 1;
-          const role = entry.message && entry.message.role;
-          if (role === "user") userMessages += 1;
-          else if (role === "assistant") {
-            assistantMessages += 1;
-            if (entry.message.usage) addUsageToTotals(usageTotals, entry.message.usage, entry.message.model || lastModelId);
-          }
-        } else if (entry && entry.type === "usage" && entry.usage) {
-          addUsageToTotals(usageTotals, entry.usage, entry.model || lastModelId);
-        }
-      } catch {
-        /* ignore malformed line */
+    } else if (entry && entry.type === "usage" && entry.usage) {
+      addUsageToTotals(state.usageTotals, entry.usage, entry.model || state.lastModelId);
+    }
+  } catch {
+    /* ignore malformed line */
+  }
+}
+
+function processHeaderLineBuffer(lineBuf, state) {
+  if (!lineBuf.length) return true;
+  let end = lineBuf.length;
+  if (lineBuf[end - 1] === 13) end -= 1;
+  let start = 0;
+  while (start < end && (lineBuf[start] === 32 || lineBuf[start] === 9)) start += 1;
+  if (start >= end) return true;
+  const trimmed = start > 0 || end < lineBuf.length ? lineBuf.subarray(start, end) : lineBuf;
+  if (!state.header) {
+    state.header = JSON.parse(trimmed.toString("utf8"));
+    return state.header?.type === "session";
+  }
+  // Skip full JSON.parse on huge non-meta/non-usage lines (e.g. base64 images or large toolResult dumps).
+  if (trimmed.length > HEADER_LARGE_LINE_THRESHOLD && !META_NEEDLES.some((needle) => trimmed.includes(needle))) {
+    const head = trimmed.subarray(0, Math.min(256, trimmed.length)).toString("utf8");
+    const tail = trimmed.subarray(Math.max(0, trimmed.length - 256)).toString("utf8");
+    const idMatch = tail.match(/"id"\s*:\s*"([^"]+)"/) || head.match(/"id"\s*:\s*"([^"]+)"/);
+    if (idMatch) state.lastEntryId = idMatch[1];
+    if (/"type"\s*:\s*"message"/.test(head)) {
+      state.messageCount += 1;
+      const roleMatch = head.match(/"role"\s*:\s*"(user|assistant|toolResult)"/);
+      if (roleMatch) {
+        if (roleMatch[1] === "user") state.userMessages += 1;
+        else if (roleMatch[1] === "assistant") state.assistantMessages += 1;
       }
     }
-    return header && { header, lastEntryId, sessionName, messageCount, userMessages, assistantMessages, usageTotals, lastModelId, lastThinking };
+    return true;
+  }
+  applyParsedHeaderLine(trimmed.toString("utf8"), state);
+  return true;
+}
+
+async function readAcpSessionHeader(filePath, io = fs) {
+  if (!filePath) return null;
+  const state = {
+    header: null,
+    lastEntryId: null,
+    sessionName: null,
+    lastModelId: null,
+    lastThinking: null,
+    messageCount: 0,
+    userMessages: 0,
+    assistantMessages: 0,
+    usageTotals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0 },
+  };
+  let stream;
+  try {
+    const fsp = io && io.promises;
+    if (fsp && typeof fsp.stat === "function" && typeof fsp.readFile === "function") {
+      const stat = await fsp.stat(filePath);
+      if (stat && Number.isSafeInteger(stat.size) && stat.size <= HEADER_FAST_READ_LIMIT) {
+        const buffer = await fsp.readFile(filePath);
+        let cursor = 0;
+        while (cursor < buffer.length) {
+          const nl = buffer.indexOf(10, cursor);
+          const lineEnd = nl === -1 ? buffer.length : nl;
+          if (!processHeaderLineBuffer(buffer.subarray(cursor, lineEnd), state)) return null;
+          if (nl === -1) break;
+          cursor = nl + 1;
+        }
+        return state.header && state;
+      }
+    }
+    stream = io.createReadStream(filePath);
+    const parts = [];
+    let pendingLength = 0;
+    for await (const rawChunk of stream) {
+      const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(String(rawChunk), "utf8");
+      let cursor = 0;
+      let nl = chunk.indexOf(10, cursor);
+      while (nl !== -1) {
+        const seg = chunk.subarray(cursor, nl);
+        const lineBuf = pendingLength ? Buffer.concat([...parts, seg], pendingLength + seg.length) : seg;
+        parts.length = 0;
+        pendingLength = 0;
+        if (!processHeaderLineBuffer(lineBuf, state)) return null;
+        cursor = nl + 1;
+        nl = chunk.indexOf(10, cursor);
+      }
+      if (cursor < chunk.length) {
+        const rem = chunk.subarray(cursor);
+        parts.push(rem);
+        pendingLength += rem.length;
+      }
+    }
+    if (pendingLength) {
+      if (!processHeaderLineBuffer(Buffer.concat(parts, pendingLength), state)) return null;
+    }
+    return state.header && state;
   } catch {
     return null;
   } finally { stream?.destroy(); }
@@ -268,6 +348,7 @@ function parseAcpConfigState(payload = {}, previous = {}) {
   const thinkingLevels = Array.isArray(thoughtOption?.options) && thoughtOption.options.length
     ? thoughtOption.options.map((opt) => String(opt.value || "")).filter(Boolean)
     : [];
+  const resolvedThinkingLevels = thinkingLevels.length ? thinkingLevels : ["off"];
   const currentThinking = typeof thoughtOption?.currentValue === "string" && thoughtOption.currentValue
     ? thoughtOption.currentValue
     : thinkingLevels[0] || "off";
@@ -287,6 +368,7 @@ function parseAcpConfigState(payload = {}, previous = {}) {
           name: String(opt.name || id),
           api: ANTIGRAVITY_PROVIDER_ID,
           reasoning,
+          ...(reasoning && thinkingLevels.length ? { levels: [...thinkingLevels] } : {}),
           input: supportsImage ? ["text", "image"] : ["text"],
           contextWindow,
           cost: resolveAntigravityModelPricing(id) || { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -300,12 +382,14 @@ function parseAcpConfigState(payload = {}, previous = {}) {
       .filter((item) => item && item.modelId)
       .map((item) => {
         const id = String(item.modelId);
+        const reasoning = thinkingLevels.length > 0;
         return {
           provider: ANTIGRAVITY_PROVIDER_ID,
           id,
           name: String(item.name || item.modelId),
           api: ANTIGRAVITY_PROVIDER_ID,
-          reasoning: thinkingLevels.length > 0,
+          reasoning,
+          ...(reasoning ? { levels: [...thinkingLevels] } : {}),
           input: supportsImage ? ["text", "image"] : ["text"],
           contextWindow,
           cost: resolveAntigravityModelPricing(id) || { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -339,13 +423,78 @@ function parseAcpConfigState(payload = {}, previous = {}) {
     rawModes,
     models,
     currentModel,
-    thinkingLevels: thinkingLevels.length ? thinkingLevels : ["off"],
+    thinkingLevels: resolvedThinkingLevels,
     currentThinking: currentModel && currentModel.reasoning ? currentThinking : "off",
     modes,
     currentMode,
+    acpMode: currentMode,
+    acpModes: modes,
+    selectionError: previous.selectionError || null,
     contextWindow,
     supportsImage,
   };
+}
+
+function sanitizeBriefText(value, limit = 120) {
+  if (typeof value !== "string") return "";
+  const cleaned = value
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\b(?:sk-[a-zA-Z0-9_-]{12,}|gh[pousr]_\w{12,}|eyJ[\w-]+\.[\w-]+\.[\w-]+)\b/g, "[redacted]")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned.length > limit ? `${cleaned.slice(0, limit - 1)}…` : cleaned;
+}
+
+function conciseTargetPath(rawTarget, cwd) {
+  const value = typeof rawTarget === "string" ? rawTarget.trim() : "";
+  if (!value) return "";
+  if (/^https?:\/\//i.test(value)) {
+    try {
+      const parsed = new URL(value);
+      return sanitizeBriefText(parsed.host + (parsed.pathname && parsed.pathname !== "/" ? parsed.pathname : ""), 120);
+    } catch {
+      return sanitizeBriefText(value, 120);
+    }
+  }
+  if (cwd && path.isAbsolute(value)) {
+    const rel = path.relative(cwd, value);
+    if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) {
+      return sanitizeBriefText(rel.replace(/\\/g, "/"), 120);
+    }
+    return sanitizeBriefText(path.basename(value), 120);
+  }
+  return sanitizeBriefText(value.replace(/\\/g, "/"), 120);
+}
+
+function classifyAcpToolMeta(toolName, args = {}, update = {}, cwd = "") {
+  const lower = String(toolName || "").toLowerCase();
+  const rawKind = String(update?.kind || "").toLowerCase();
+  let kind = "other";
+  if (["read", "ls", "view_file", "view_file_outline", "view_code_item", "list_dir", "list_directory"].includes(lower) || rawKind === "read") {
+    kind = "read";
+  } else if (["grep", "find", "grep_search", "find_by_name", "glob", "search", "search_files", "search_code"].includes(lower) || rawKind === "search") {
+    kind = "search";
+  } else if (["write", "edit", "apply_patch", "artifact", "draw_diagram", "write_to_file", "replace_file_content", "multi_replace_file_content"].includes(lower) || ["edit", "write", "delete", "move"].includes(rawKind)) {
+    kind = "edit";
+  } else if (["bash", "run_command", "command_status", "send_command_input", "ssh_exec", "ssh_transfer", "database", "window_debug", "remote_pc"].includes(lower) || lower.startsWith("pi_worker_") || rawKind === "execute") {
+    kind = "execute";
+  } else if (["search_web", "read_url", "read_url_content", "browser", "fetch"].includes(lower) || lower.startsWith("browser_") || rawKind === "fetch") {
+    kind = "fetch";
+  }
+
+  const firstLocation = Array.isArray(update?.locations) && update.locations[0] && update.locations[0].path
+    ? update.locations[0].path
+    : "";
+  const rawTarget = args.path || args.file_path || args.Path || args.TargetFile || args.AbsolutePath || args.DirectoryPath
+    || args.SearchPath || args.Url || args.url || args.query || args.Query || args.pattern || args.Pattern
+    || args.command || args.CommandLine || args.connection || args.source || firstLocation || "";
+  const target = kind === "execute" && (args.command || args.CommandLine)
+    ? sanitizeBriefText(String(args.command || args.CommandLine), 120)
+    : conciseTargetPath(String(rawTarget || ""), cwd);
+  const title = sanitizeBriefText(typeof update?.title === "string" && update.title.trim()
+    ? update.title
+    : (target ? `${toolName} ${target}` : toolName), 120);
+  return { title, kind, target };
 }
 
 function normalizeAcpToolCall(update = {}) {
@@ -357,8 +506,8 @@ function normalizeAcpToolCall(update = {}) {
     ? update.locations[0].path
     : null;
 
-  if (rawName === "read_file") {
-    const filePath = rawArgs.Path || rawArgs.path || firstPath || "";
+  if (["read_file", "view_file", "view_file_outline", "view_code_item"].includes(rawName)) {
+    const filePath = rawArgs.Path || rawArgs.path || rawArgs.AbsolutePath || rawArgs.File || firstPath || "";
     const startLine = Number.isFinite(rawArgs.StartLine) ? rawArgs.StartLine : undefined;
     const endLine = Number.isFinite(rawArgs.EndLine) ? rawArgs.EndLine : undefined;
     const limit = startLine != null && endLine != null && endLine >= startLine ? endLine - startLine + 1 : undefined;
@@ -372,9 +521,9 @@ function normalizeAcpToolCall(update = {}) {
       },
     };
   }
-  if (rawName === "write_file") {
-    const filePath = rawArgs.Path || rawArgs.path || firstPath || "";
-    const content = rawArgs.Content ?? rawArgs.content;
+  if (rawName === "write_file" || rawName === "write_to_file") {
+    const filePath = rawArgs.Path || rawArgs.path || rawArgs.TargetFile || firstPath || "";
+    const content = rawArgs.Content ?? rawArgs.CodeContent ?? rawArgs.content;
     return {
       toolName: "write",
       args: {
@@ -384,20 +533,23 @@ function normalizeAcpToolCall(update = {}) {
       },
     };
   }
-  if (rawName === "edit_file") {
-    const filePath = rawArgs.Path || rawArgs.path || firstPath || "";
+  if (["edit_file", "replace_file_content", "multi_replace_file_content"].includes(rawName)) {
+    const filePath = rawArgs.Path || rawArgs.path || rawArgs.TargetFile || firstPath || "";
     const rawEdits = Array.isArray(rawArgs.Edits) ? rawArgs.Edits
-      : Array.isArray(rawArgs.edits) ? rawArgs.edits : null;
+      : Array.isArray(rawArgs.edits) ? rawArgs.edits
+        : Array.isArray(rawArgs.ReplacementChunks) ? rawArgs.ReplacementChunks : null;
     const edits = rawEdits
       ? rawEdits
         .filter((item) => item && typeof item === "object")
         .map((item) => {
           const oldText = typeof item.oldText === "string" ? item.oldText
             : typeof item.Target === "string" ? item.Target
-              : typeof item.old_string === "string" ? item.old_string : undefined;
+              : typeof item.TargetContent === "string" ? item.TargetContent
+                : typeof item.old_string === "string" ? item.old_string : undefined;
           const newText = typeof item.newText === "string" ? item.newText
             : typeof item.Replacement === "string" ? item.Replacement
-              : typeof item.new_string === "string" ? item.new_string : undefined;
+              : typeof item.ReplacementContent === "string" ? item.ReplacementContent
+                : typeof item.new_string === "string" ? item.new_string : undefined;
           return {
             ...item,
             ...(oldText !== undefined ? { oldText } : {}),
@@ -406,18 +558,22 @@ function normalizeAcpToolCall(update = {}) {
         })
         .filter((item) => item.oldText !== undefined || item.newText !== undefined)
       : null;
+    const singleOld = typeof rawArgs.Target === "string" ? rawArgs.Target
+      : typeof rawArgs.TargetContent === "string" ? rawArgs.TargetContent : undefined;
+    const singleNew = typeof rawArgs.Replacement === "string" ? rawArgs.Replacement
+      : typeof rawArgs.ReplacementContent === "string" ? rawArgs.ReplacementContent : undefined;
     return {
       toolName: "edit",
       args: {
         ...rawArgs,
         ...(filePath ? { path: filePath } : {}),
-        ...(typeof rawArgs.Target === "string" ? { oldText: rawArgs.Target } : {}),
-        ...(typeof rawArgs.Replacement === "string" ? { newText: rawArgs.Replacement } : {}),
+        ...(singleOld !== undefined ? { oldText: singleOld } : {}),
+        ...(singleNew !== undefined ? { newText: singleNew } : {}),
         ...(edits && edits.length ? { edits } : {}),
       },
     };
   }
-  if (rawName === "run_command") {
+  if (["run_command", "command_status", "send_command_input"].includes(rawName)) {
     const command = rawArgs.CommandLine || rawArgs.command || update.title || "";
     return {
       toolName: "bash",
@@ -426,6 +582,37 @@ function normalizeAcpToolCall(update = {}) {
         ...(command ? { command } : {}),
       },
     };
+  }
+  if (rawName === "grep_search") {
+    const query = rawArgs.Query || rawArgs.query || "";
+    const searchPath = rawArgs.SearchPath || rawArgs.path || firstPath || "";
+    return {
+      toolName: "grep",
+      args: { ...rawArgs, ...(query ? { query } : {}), ...(searchPath ? { path: searchPath } : {}) },
+    };
+  }
+  if (rawName === "find_by_name") {
+    const pattern = rawArgs.Pattern || rawArgs.pattern || "";
+    const searchPath = rawArgs.SearchDirectory || rawArgs.path || firstPath || "";
+    return {
+      toolName: "find",
+      args: { ...rawArgs, ...(pattern ? { pattern } : {}), ...(searchPath ? { path: searchPath } : {}) },
+    };
+  }
+  if (rawName === "list_dir" || rawName === "list_directory") {
+    const dirPath = rawArgs.DirectoryPath || rawArgs.Path || rawArgs.path || firstPath || "";
+    return {
+      toolName: "ls",
+      args: { ...rawArgs, ...(dirPath ? { path: dirPath } : {}) },
+    };
+  }
+  if (rawName === "search_web") {
+    const query = rawArgs.query || rawArgs.Query || "";
+    return { toolName: "search_web", args: { ...rawArgs, ...(query ? { query } : {}) } };
+  }
+  if (rawName === "read_url_content") {
+    const url = rawArgs.Url || rawArgs.url || "";
+    return { toolName: "read_url", args: { ...rawArgs, ...(url ? { url } : {}) } };
   }
   const desktopName = rawName.match(/^(?:mcp__|mcp_)?pi[-_]desktop[-_]session(?:__|[_./:])(artifact|draw_diagram|exit_plan_mode|window_debug|database|memory|browser|generate_image|describe_image|ssh_exec|ssh_list|ssh_transfer|remote_pc)$/i);
   if (desktopName) return { toolName: desktopName[1].toLowerCase(), args: { ...rawArgs } };
@@ -438,12 +625,17 @@ function normalizeAcpToolCall(update = {}) {
 
 function extractAcpToolResult(update = {}) {
   const textParts = [];
+  const imageParts = [];
   const details = {};
   if (Array.isArray(update.content)) {
     for (const item of update.content) {
       if (!item || typeof item !== "object") continue;
       if (item.type === "content" && item.content && item.content.type === "text" && typeof item.content.text === "string") {
         textParts.push(item.content.text);
+      } else if (item.type === "content" && item.content && item.content.type === "image" && typeof item.content.data === "string" && item.content.data) {
+        imageParts.push({ type: "image", data: item.content.data, mimeType: item.content.mimeType || "image/png" });
+      } else if (item.type === "image" && typeof item.data === "string" && item.data) {
+        imageParts.push({ type: "image", data: item.data, mimeType: item.mimeType || "image/png" });
       } else if (item.type === "text" && typeof item.text === "string") {
         textParts.push(item.text);
       } else if (item.type === "diff") {
@@ -475,10 +667,14 @@ function extractAcpToolResult(update = {}) {
   if (workerIdMatch && !details.workerId) details.workerId = workerIdMatch[1];
   const isError = update.status === "failed" || update.status === "error";
   if (isError && text) details.error = text;
+  const content = [
+    ...(text ? [{ type: "text", text }] : []),
+    ...imageParts,
+  ];
   return {
     isError,
     result: {
-      content: text ? [{ type: "text", text }] : [],
+      content,
       ...(Object.keys(details).length ? { details } : {}),
     },
   };
@@ -764,6 +960,10 @@ class AcpBrainTranscriptReader {
   fastForward() {
     this.readNewEvents();
   }
+
+  async fastForwardAsync() {
+    await this.readNewEventsAsync();
+  }
 }
 
 function formatPermissionPrompt(params = {}) {
@@ -957,8 +1157,12 @@ class AntigravityAcpAdapter extends EventEmitter {
     clientVersion = "1.0.0",
     antigravityDataDir = null,
     transcriptPollMs = BRAIN_TRANSCRIPT_POLL_MS,
+    abortWatchdogMs = ABORT_WATCHDOG_MS,
     getSessionConfig = null,
     desktop = null,
+    acpHost = null,
+    antigravityAcp = null,
+    lazyOpen = !!acpHost,
     isFullAccess = () => desktop?.fullAccess === true,
   } = {}) {
     super();
@@ -973,15 +1177,38 @@ class AntigravityAcpAdapter extends EventEmitter {
     this.clientVersion = clientVersion;
     this.antigravityDataDir = antigravityDataDir;
     this.desktop = desktop;
+    this.acpHost = acpHost || null;
+    this.antigravityAcp = antigravityAcp || null;
+    this.lazyOpen = !!lazyOpen;
     this.isFullAccess = isFullAccess;
     this.pendingSteers = [];
     this.getSessionConfig = typeof getSessionConfig === "function" ? getSessionConfig : null;
     this.transcriptPollMs = Number.isFinite(Number(transcriptPollMs))
       ? Math.max(0, Number(transcriptPollMs))
       : BRAIN_TRANSCRIPT_POLL_MS;
+    this.abortWatchdogMs = Number.isFinite(Number(abortWatchdogMs)) && Number(abortWatchdogMs) > 0
+      ? Number(abortWatchdogMs)
+      : ABORT_WATCHDOG_MS;
 
     this.proc = null;
     this.stoppedProc = null;
+    this.conn = null;
+    this.started = false;
+    this.remoteSessionReady = false;
+    this._remoteSessionPromise = null;
+    this._pendingResumeFile = null;
+    this._pendingResumeParsed = null;
+    this._initialModelAttempted = null;
+    this._desiredInitialModelId = null;
+    this._desiredInitialThinking = null;
+    this._lazyModelOverride = false;
+    this._lazyThinkingOverride = false;
+    this._abortWatchdog = null;
+    this._brainWatcher = null;
+    this._brainWatchDebounce = null;
+    this._memoryEvictedCount = 0;
+    this._memoryEvictedUsers = 0;
+    this._memoryEvictedAssistants = 0;
     this.pending = new Map();
     this.pendingPermissions = new Map();
     this.nextRpcId = 1;
@@ -1010,7 +1237,366 @@ class AntigravityAcpAdapter extends EventEmitter {
   }
 
   get running() {
-    return !!this.proc;
+    return this.acpHost ? this.started : !!this.proc;
+  }
+
+  get busy() {
+    return !!(this.streaming || this._remoteSessionPromise);
+  }
+
+  getLiveTurnSnapshot() {
+    const turn = this.activeTurn;
+    if (!this.streaming || !turn) return null;
+    const assistantMessage = turn.assistant
+      ? {
+        ...turn.assistant,
+        content: Array.isArray(turn.assistant.content)
+          ? turn.assistant.content.map((part) => (part && typeof part === "object" ? structuredClone(part) : part))
+          : [],
+      }
+      : null;
+    const activeTools = [];
+    if (turn.tools instanceof Map) {
+      for (const rec of turn.tools.values()) {
+        if (!rec || rec.finished) continue;
+        activeTools.push({
+          toolCallId: rec.toolCallId,
+          toolName: rec.toolName,
+          args: rec.args && typeof rec.args === "object" ? structuredClone(rec.args) : {},
+          partialResult: rec.partialResult ? structuredClone(rec.partialResult) : null,
+          startedAt: Number.isFinite(rec.startedAt) ? rec.startedAt : (turn.stepStartedAt || turn.startedAt || Date.now()),
+        });
+      }
+    }
+    const phase = this.pendingPermissions.size > 0
+      ? "waiting"
+      : activeTools.length > 0
+        ? "tool"
+        : turn.assistant && turn.textIndex >= 0
+          ? "responding"
+          : "thinking";
+    return { phase, assistantMessage, activeTools };
+  }
+
+  _pushMessage(message) {
+    this.messages.push(message);
+    if (this.transcript?.headerWritten && this.messages.length > MAX_RETAINED_MESSAGES) {
+      const evicted = this.messages.shift();
+      this._memoryEvictedCount += 1;
+      if (evicted?.role === "user") this._memoryEvictedUsers += 1;
+      else if (evicted?.role === "assistant") this._memoryEvictedAssistants += 1;
+    }
+  }
+
+  _resetMessageCounters() {
+    this.messages = [];
+    this.messageCountSeed = 0;
+    this.userMessageCountSeed = 0;
+    this.assistantMessageCountSeed = 0;
+    this._memoryEvictedCount = 0;
+    this._memoryEvictedUsers = 0;
+    this._memoryEvictedAssistants = 0;
+  }
+
+  _clearAbortWatchdog() {
+    if (!this._abortWatchdog) return;
+    clearTimeout(this._abortWatchdog);
+    this._abortWatchdog = null;
+  }
+
+  _emitSessionMetaUpdate(patch = {}) {
+    if (!this.sessionFile) return;
+    this.emit("event", {
+      type: "session_meta_update",
+      file: this.sessionFile,
+      ...patch,
+    });
+  }
+
+  _cachedCatalogState({ initialModelId = null, initialThinkingLevel = null, mode = null } = {}) {
+    const snap = typeof this.antigravityAcp?.cachedSnapshot === "function"
+      ? this.antigravityAcp.cachedSnapshot()
+      : null;
+    const rawModels = Array.isArray(snap?.models) && snap.models.length
+      ? snap.models
+      : (typeof this.antigravityAcp?.cachedModels === "function" ? this.antigravityAcp.cachedModels() : []);
+    if (!rawModels.length) return null;
+    const cachedThinkingLevels = Array.isArray(snap?.thinkingLevels) && snap.thinkingLevels.length
+      ? snap.thinkingLevels
+      : (typeof this.antigravityAcp?.cachedThinkingLevels === "function" ? this.antigravityAcp.cachedThinkingLevels() : []);
+    const derivedLevels = cachedThinkingLevels.length
+      ? cachedThinkingLevels
+      : (rawModels.find((m) => Array.isArray(m?.levels) && m.levels.length)?.levels || []);
+    const thinkingLevels = derivedLevels.length ? [...new Set(derivedLevels)] : ["off"];
+    const models = rawModels.map((item) => {
+      const levels = Array.isArray(item.levels) && item.levels.length
+        ? [...item.levels]
+        : (item.reasoning === true && derivedLevels.length ? [...derivedLevels] : null);
+      return {
+        provider: ANTIGRAVITY_PROVIDER_ID,
+        api: ANTIGRAVITY_PROVIDER_ID,
+        input: ["text", "image"],
+        contextWindow: DEFAULT_CONTEXT_WINDOW,
+        ...item,
+        ...(levels ? { levels } : {}),
+      };
+    });
+    const modes = Array.isArray(snap?.modes) && snap.modes.length
+      ? snap.modes.map((m) => ({ ...m }))
+      : (typeof this.antigravityAcp?.cachedModes === "function" ? this.antigravityAcp.cachedModes() : []);
+    const currentModel = (initialModelId && models.find((m) => m.id === initialModelId)) || models[0] || null;
+    const modelLevels = Array.isArray(currentModel?.levels) && currentModel.levels.length ? currentModel.levels : thinkingLevels;
+    const resolvedLevels = currentModel?.reasoning ? modelLevels : ["off"];
+    const currentThinking = currentModel?.reasoning
+      ? (initialThinkingLevel && resolvedLevels.includes(initialThinkingLevel)
+        ? initialThinkingLevel
+        : resolvedLevels[0] || "off")
+      : "off";
+    const effectiveMode = mode && mode !== INHERIT_ACP_MODE
+      ? mode
+      : (this.preferredMode && this.preferredMode !== INHERIT_ACP_MODE ? this.preferredMode : (modes[0]?.id || "default"));
+    return {
+      configOptions: this.acpState?.configOptions || [],
+      rawModels: this.acpState?.rawModels || null,
+      rawModes: this.acpState?.rawModes || null,
+      models,
+      currentModel,
+      thinkingLevels: resolvedLevels,
+      currentThinking,
+      modes,
+      currentMode: effectiveMode,
+      acpMode: effectiveMode,
+      acpModes: modes,
+      selectionError: null,
+      contextWindow: currentModel?.contextWindow || DEFAULT_CONTEXT_WINDOW,
+      supportsImage: true,
+    };
+  }
+
+  async prepareServer() {
+    if (!this.started || !this.acpHost) return;
+    await this._ensureHostConnection();
+    if (this._pendingResumeFile && !this.remoteSessionReady && this.started) {
+      this._ensureRemoteSession().catch(() => { /* surfaced when user sends a command */ });
+    }
+  }
+
+  async _ensureHostConnection() {
+    if (!this.acpHost) return null;
+    if (this.conn && this.conn.running) return this.conn;
+    if (this._hostConnectPromise) return this._hostConnectPromise;
+    const conn = this.acpHost.connection();
+    this.conn = conn;
+    conn.on("notification", (method, params) => {
+      if (this.conn !== conn) return;
+      if (method === "session/update" && params) this._handleSessionUpdate(params);
+    });
+    conn.on("request", (msg) => {
+      if (this.conn !== conn) return;
+      this._handleServerRequest(msg);
+    });
+    conn.on("stderr", (text) => {
+      if (this.conn !== conn) return;
+      this.stderrTail.push(text);
+      if (this.stderrTail.length > 50) this.stderrTail.shift();
+      this.emit("stderr", text);
+    });
+    conn.on("spawn_error", (err) => {
+      if (this.conn !== conn) return;
+      this.emit("spawn_error", err);
+    });
+    conn.on("exit", (info) => {
+      if (this.conn !== conn) return;
+      this.conn = null;
+      this._hostConnectPromise = null;
+      this.remoteSessionReady = false;
+      this._remoteSessionPromise = null;
+      this._clearAbortWatchdog();
+      this._stopBrainTranscriptPolling();
+      this._flushInterruptedTurnUsage();
+      this.streaming = false;
+      this.activeTurn = null;
+      this.pendingSteers = [];
+      this.pendingPermissions.clear();
+      this._rejectAll(new Error(`agy acp exited (code=${info?.code}, signal=${info?.signal})\n${info?.stderr || ""}`));
+      if (!info?.intentional) {
+        this.started = false;
+        this.emit("exit", info || { intentional: false });
+      }
+    });
+    this._hostConnectPromise = conn.start().then(() => {
+      if (this.conn !== conn || !this.started) {
+        conn.stop({ closeSession: false });
+        throw createAcpStoppedError();
+      }
+      this.agentInfo = conn.agentInfo || this.agentInfo;
+      this.agentCapabilities = conn.agentCapabilities || this.agentCapabilities || {};
+      return conn;
+    }).catch((error) => {
+      if (this.conn === conn) this.conn = null;
+      conn.stop({ closeSession: false });
+      throw error;
+    }).finally(() => {
+      this._hostConnectPromise = null;
+    });
+    return this._hostConnectPromise;
+  }
+
+  async open({ cwd, initialModelId = null, initialThinkingLevel = null, resumeSessionFile = null } = {}) {
+    this.prePlanMode = null;
+    this.remoteSessionReady = false;
+    this._remoteSessionPromise = null;
+    this._pendingResumeFile = null;
+    this._pendingResumeParsed = null;
+    this._initialModelAttempted = initialModelId || null;
+    this._desiredInitialModelId = initialModelId || null;
+    this._desiredInitialThinking = initialThinkingLevel || null;
+    this._lazyModelOverride = false;
+    this._lazyThinkingOverride = false;
+
+    if (resumeSessionFile) {
+      await this.transcript?.flush();
+      const parsed = await readAcpSessionHeader(resumeSessionFile, this.fs);
+      const acpSessionId = parsed?.header?.acp?.sessionId;
+      if (!acpSessionId) {
+        throw new Error("所选会话不是有效的 Antigravity ACP 会话");
+      }
+      const targetCwd = parsed.header.cwd || cwd || this.cwd;
+      this.sessionId = acpSessionId;
+      this.sessionFile = resumeSessionFile;
+      this.sessionName = parsed.sessionName || null;
+      this._resetMessageCounters();
+      this.usageTotals = parsed.usageTotals
+        ? { cost: 0, ...parsed.usageTotals }
+        : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0 };
+      this.messageCountSeed = parsed.messageCount || 0;
+      this.userMessageCountSeed = parsed.userMessages || 0;
+      this.assistantMessageCountSeed = parsed.assistantMessages || 0;
+      const savedPerm = this.permissionStore?.load().acpSessionPermissions?.[this._permissionKey()];
+      this.hasSessionPermission = VALID_ACP_MODES.includes(savedPerm) && savedPerm !== INHERIT_ACP_MODE;
+      this.preferredMode = this.hasSessionPermission ? savedPerm : this.defaultPermission;
+      const cached = this._cachedCatalogState({
+        initialModelId: parsed.lastModelId || initialModelId,
+        initialThinkingLevel: parsed.lastThinking || initialThinkingLevel,
+        mode: this.preferredMode,
+      });
+      if (cached) {
+        this.acpState = cached;
+        this.agentInfo = this.agentInfo || (this.antigravityAcp?.cachedSnapshot?.()?.version
+          ? { version: this.antigravityAcp.cachedSnapshot().version }
+          : null);
+      }
+      this.transcript = new AcpTranscriptMirror({
+        filePath: resumeSessionFile,
+        cwd: targetCwd,
+        acpSessionId,
+        fsImpl: this.fs,
+      });
+      this.transcript.attachExisting({
+        filePath: resumeSessionFile,
+        cwd: targetCwd,
+        acpSessionId,
+        lastEntryId: parsed.lastEntryId,
+      });
+      this._pendingResumeFile = resumeSessionFile;
+      this._pendingResumeParsed = parsed;
+      this._initBrainReader({ fastForward: false });
+      if (cached) {
+        // Warm the shared host and pre-load session/load in background without blocking history render.
+        this.prepareServer().catch(() => { /* surfaced on next RPC if fatal */ });
+        return;
+      }
+      await this._ensureRemoteSession();
+      return;
+    }
+
+    await this.transcript?.flush();
+    const cached = this._cachedCatalogState({ initialModelId, initialThinkingLevel, mode: this.preferredMode });
+    if (cached && this.lazyOpen) {
+      const localId = crypto.randomUUID();
+      this.sessionId = null;
+      this.preferredMode = this.defaultPermission;
+      this.hasSessionPermission = false;
+      this.sessionName = null;
+      this._resetMessageCounters();
+      this.usageTotals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0 };
+      this.contextUsage = { tokens: 0, contextWindow: cached.contextWindow, percent: 0 };
+      this.acpState = cached;
+      this.initialServerMode = cached.currentMode || "default";
+      this.agentInfo = this.agentInfo || (this.antigravityAcp?.cachedSnapshot?.()?.version
+        ? { version: this.antigravityAcp.cachedSnapshot().version }
+        : null);
+      this.sessionFile = this.sessionsRoot
+        ? buildAcpSessionFilePath(this.sessionsRoot, cwd || this.cwd, localId)
+        : `acp-${localId}.jsonl`;
+      this.transcript = new AcpTranscriptMirror({
+        filePath: this.sessionsRoot ? this.sessionFile : null,
+        cwd: cwd || this.cwd,
+        acpSessionId: null,
+        fsImpl: this.fs,
+      });
+      return;
+    }
+    await this._ensureRemoteSession({ initialModelId, initialThinkingLevel });
+  }
+
+  async _ensureRemoteSession({ initialModelId = null, initialThinkingLevel = null } = {}) {
+    if (this.remoteSessionReady && this.sessionId && (this.acpHost ? this.conn?.running : this.proc)) {
+      return;
+    }
+    if (this._remoteSessionPromise) return this._remoteSessionPromise;
+    const task = (async () => {
+      await Promise.all([
+        this.acpHost ? this._ensureHostConnection() : Promise.resolve(),
+        this.desktop && !this.desktopEndpoint
+          ? this.desktop.attach().then((ep) => { this.desktopEndpoint = ep; })
+          : Promise.resolve(),
+      ]);
+      if (!this.started && this.acpHost) throw createAcpStoppedError();
+      const supportsImage = this.agentCapabilities?.promptCapabilities?.image !== false;
+      this.acpState = { ...this.acpState, supportsImage };
+
+      if (this._pendingResumeFile) {
+        const filePath = this._pendingResumeFile;
+        const parsed = this._pendingResumeParsed;
+        const desiredModelId = (this._lazyModelOverride ? this.acpState.currentModel?.id : null)
+          || parsed?.lastModelId || this.acpState.currentModel?.id || null;
+        const desiredThinking = (this._lazyThinkingOverride ? this.acpState.currentThinking : null)
+          || parsed?.lastThinking || this.acpState.currentThinking || null;
+        const desiredMode = this.preferredMode;
+        await this._loadExistingSessionFile(filePath, { parsed, desiredModelId, desiredThinking, desiredMode });
+        this._pendingResumeFile = null;
+        this._pendingResumeParsed = null;
+        this.remoteSessionReady = true;
+        return;
+      }
+
+      const desiredModelId = initialModelId || this._desiredInitialModelId || this.acpState.currentModel?.id || null;
+      const desiredThinking = initialThinkingLevel || this._desiredInitialThinking || this.acpState.currentThinking || null;
+      const desiredMode = this.preferredMode;
+      const preserveSessionFile = this.sessionFile;
+      const preserveName = this.sessionName;
+      await this._openNewSession(this.cwd, { preserveSessionFile, preserveName });
+      if (desiredMode && desiredMode !== INHERIT_ACP_MODE && this.acpState.currentMode !== desiredMode) {
+        await this._applyConfigOption("mode", desiredMode);
+      }
+      if (this._pendingPermissionToSave && this.sessionId) {
+        const toSave = this._pendingPermissionToSave;
+        this._pendingPermissionToSave = null;
+        await this._savePermission(toSave, this.initialServerMode || "default").catch(() => { /* ignore */ });
+      }
+      if (desiredModelId && this.acpState.currentModel?.id !== desiredModelId) {
+        await this._applyConfigOption("model", desiredModelId).catch(() => { /* ignore invalid saved model */ });
+      }
+      if (desiredThinking && desiredThinking !== "off" && this.acpState.thinkingLevels.includes(desiredThinking) && this.acpState.currentThinking !== desiredThinking) {
+        await this._applyConfigOption("thought_level", desiredThinking).catch(() => { /* ignore unsupported level */ });
+      }
+      this.remoteSessionReady = true;
+    })().finally(() => {
+      if (this._remoteSessionPromise === task) this._remoteSessionPromise = null;
+    });
+    this._remoteSessionPromise = task;
+    return task;
   }
 
   start({
@@ -1024,6 +1610,20 @@ class AntigravityAcpAdapter extends EventEmitter {
     resumeSessionFile = null,
   } = {}) {
     if (cwd && !this.fs.existsSync(cwd)) throw new Error(`项目目录不存在：${cwd}`);
+
+    if (this.acpHost) {
+      this.stop();
+      this.cwd = cwd;
+      this.stderrTail = [];
+      if (binaryPath) this.binaryPath = binaryPath;
+      if (sessionsRoot) this.sessionsRoot = sessionsRoot;
+      if (VALID_ACP_MODES.includes(permissionMode)) this.defaultPermission = this.preferredMode = permissionMode;
+      this.started = true;
+      this.readyPromise = this.open({ cwd, initialModelId, initialThinkingLevel, resumeSessionFile });
+      this.readyPromise.catch(() => { /* surfaced to sendCommand callers */ });
+      return;
+    }
+
     const resolvedBinary = resolveAgyBinary({ binaryPath, existsSync: this.fs.existsSync });
     if (!resolvedBinary) {
       throw new Error("未找到 Google Antigravity CLI（agy），请先安装官方 Antigravity CLI 后重试。");
@@ -1035,6 +1635,11 @@ class AntigravityAcpAdapter extends EventEmitter {
     this.binaryPath = resolvedBinary;
     if (sessionsRoot) this.sessionsRoot = sessionsRoot;
     if (VALID_ACP_MODES.includes(permissionMode)) this.defaultPermission = this.preferredMode = permissionMode;
+    this._initialModelAttempted = initialModelId || null;
+    this._desiredInitialModelId = initialModelId || null;
+    this._desiredInitialThinking = initialThinkingLevel || null;
+    this._lazyModelOverride = false;
+    this._lazyThinkingOverride = false;
 
     const env = { ...process.env, ...(extraEnv || {}) };
     this.proc = require("./agent-budget").agentBudget.spawn("antigravity", () => spawnAgyBinary(this.spawnFn, resolvedBinary, ["acp"], {
@@ -1091,12 +1696,15 @@ class AntigravityAcpAdapter extends EventEmitter {
       const wasStopped = this.stoppedProc === proc;
       if (!isCurrent && !wasStopped) return;
       if (!isCurrent && this.proc) { this.stoppedProc = null; return; }
+      this._clearAbortWatchdog();
       this._stopBrainTranscriptPolling();
       if (isCurrent) this._flushInterruptedTurnUsage();
       if (isCurrent) this.proc = null;
       if (wasStopped) this.stoppedProc = null;
+      this.remoteSessionReady = false;
       this.streaming = false;
       this.activeTurn = null;
+      this.pendingSteers = [];
       this.pendingPermissions.clear();
       if (isCurrent) this._rejectAll(new Error(`agy acp exited (code=${code}, signal=${signal})\n${stderr}`));
       this.emit("exit", { code, signal, stderr, intentional: wasStopped });
@@ -1117,26 +1725,32 @@ class AntigravityAcpAdapter extends EventEmitter {
   }
 
   async _bootstrap({ cwd, initialModelId, initialThinkingLevel, resumeSessionFile }) {
-    const initRes = await this._rpcRequest("initialize", {
-      protocolVersion: ACP_PROTOCOL_VERSION,
-      clientCapabilities: {
-        fs: { readTextFile: false, writeTextFile: false },
-        terminal: false,
-      },
-      clientInfo: { name: "pi-desktop", version: this.clientVersion },
-    }, 30000);
+    const [initRes, endpoint] = await Promise.all([
+      this._rpcRequest("initialize", {
+        protocolVersion: ACP_PROTOCOL_VERSION,
+        clientCapabilities: {
+          fs: { readTextFile: false, writeTextFile: false },
+          terminal: false,
+        },
+        clientInfo: { name: "pi-desktop", version: this.clientVersion },
+      }, 30000),
+      this.desktop ? this.desktop.attach() : Promise.resolve(null),
+    ]);
 
     this.agentInfo = initRes?.agentInfo || null;
     this.agentCapabilities = initRes?.agentCapabilities || {};
-    if (this.desktop) this.desktopEndpoint = await this.desktop.attach();
+    if (endpoint) this.desktopEndpoint = endpoint;
     const supportsImage = this.agentCapabilities?.promptCapabilities?.image !== false;
     this.acpState = parseAcpConfigState({}, { supportsImage });
 
     if (resumeSessionFile) {
       await this._loadExistingSessionFile(resumeSessionFile);
-    } else {
-      await this._openNewSession(cwd);
+      this.remoteSessionReady = true;
+      return;
     }
+
+    await this._openNewSession(cwd);
+    this.remoteSessionReady = true;
 
     if (this.preferredMode && this.preferredMode !== INHERIT_ACP_MODE && this.acpState.currentMode !== this.preferredMode) {
       await this._applyConfigOption("mode", this.preferredMode);
@@ -1144,7 +1758,7 @@ class AntigravityAcpAdapter extends EventEmitter {
     if (initialModelId && this.acpState.currentModel?.id !== initialModelId) {
       await this._applyConfigOption("model", initialModelId).catch(() => { /* ignore invalid saved model */ });
     }
-    if (initialThinkingLevel && initialThinkingLevel !== "off" && this.acpState.thinkingLevels.includes(initialThinkingLevel)) {
+    if (initialThinkingLevel && initialThinkingLevel !== "off" && this.acpState.thinkingLevels.includes(initialThinkingLevel) && this.acpState.currentThinking !== initialThinkingLevel) {
       await this._applyConfigOption("thought_level", initialThinkingLevel).catch(() => { /* ignore unsupported level */ });
     }
   }
@@ -1162,7 +1776,7 @@ class AntigravityAcpAdapter extends EventEmitter {
     return params;
   }
 
-  async _openNewSession(cwd) {
+  async _openNewSession(cwd, { preserveSessionFile = null, preserveName = null } = {}) {
     await this.transcript?.flush();
     this.prePlanMode = null;
     const result = await this._rpcRequest("session/new", {
@@ -1170,20 +1784,20 @@ class AntigravityAcpAdapter extends EventEmitter {
       ...this._buildSessionConfigParams(),
     }, 30000);
     this.sessionId = result.sessionId;
-    this.preferredMode = this.defaultPermission;
-    this.hasSessionPermission = false;
-    this.sessionName = null;
-    this.messages = [];
-    this.messageCountSeed = 0;
-    this.userMessageCountSeed = 0;
-    this.assistantMessageCountSeed = 0;
+    if (!preserveSessionFile) {
+      this.preferredMode = this.defaultPermission;
+      this.hasSessionPermission = false;
+    }
+    this.sessionName = preserveName || null;
+    this._resetMessageCounters();
     this.usageTotals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0 };
     this.contextUsage = { tokens: 0, contextWindow: this.acpState.contextWindow, percent: 0 };
     this.acpState = parseAcpConfigState(result, this.acpState);
     this.initialServerMode = this.acpState.currentMode || "default";
-    this.sessionFile = this.sessionsRoot
-      ? buildAcpSessionFilePath(this.sessionsRoot, cwd, this.sessionId)
-      : `acp-${this.sessionId}.jsonl`;
+    this.sessionFile = preserveSessionFile
+      || (this.sessionsRoot
+        ? buildAcpSessionFilePath(this.sessionsRoot, cwd, this.sessionId)
+        : `acp-${this.sessionId}.jsonl`);
     this.transcript = new AcpTranscriptMirror({
       filePath: this.sessionsRoot ? this.sessionFile : null,
       cwd,
@@ -1197,10 +1811,12 @@ class AntigravityAcpAdapter extends EventEmitter {
     return crypto.createHash("sha256").update(JSON.stringify([this.cwd, this.sessionFile, this.sessionId])).digest("hex");
   }
 
-  async _restorePermission() {
+  async _restorePermission({ overrideMode = null } = {}) {
     const saved = this.permissionStore?.load().acpSessionPermissions?.[this._permissionKey()];
     this.hasSessionPermission = VALID_ACP_MODES.includes(saved) && saved !== INHERIT_ACP_MODE;
-    this.preferredMode = this.hasSessionPermission ? saved : this.defaultPermission;
+    this.preferredMode = overrideMode && VALID_ACP_MODES.includes(overrideMode)
+      ? overrideMode
+      : (this.hasSessionPermission ? saved : this.defaultPermission);
     const expected = this.preferredMode;
     if (expected && expected !== INHERIT_ACP_MODE && this.acpState.currentMode !== expected) {
       await this._applyConfigOption("mode", expected);
@@ -1217,15 +1833,15 @@ class AntigravityAcpAdapter extends EventEmitter {
       });
       this.hasSessionPermission = mode !== INHERIT_ACP_MODE;
     } catch (error) {
-      if (this.acpState.currentMode !== previous) await this._applyConfigOption("mode", previous);
+      if (this.remoteSessionReady && this.acpState.currentMode !== previous) await this._applyConfigOption("mode", previous);
       throw error;
     }
   }
 
-  async _loadExistingSessionFile(filePath) {
+  async _loadExistingSessionFile(filePath, { parsed: preParsed = null, desiredModelId = null, desiredThinking = null, desiredMode = null } = {}) {
     await this.transcript?.flush();
     this.prePlanMode = null;
-    const parsed = await readAcpSessionHeader(filePath, this.fs);
+    const parsed = preParsed || await readAcpSessionHeader(filePath, this.fs);
     const acpSessionId = parsed?.header?.acp?.sessionId;
     if (!acpSessionId) {
       throw new Error("所选会话不是有效的 Antigravity ACP 会话");
@@ -1240,19 +1856,21 @@ class AntigravityAcpAdapter extends EventEmitter {
       }, 30000);
       this.sessionId = result?.sessionId || acpSessionId;
       this.sessionFile = filePath;
-      this.sessionName = parsed.sessionName || null;
-      this.messages = [];
+      this.sessionName = this.sessionName || parsed.sessionName || null;
+      this._resetMessageCounters();
       this.usageTotals = parsed.usageTotals
         ? { cost: 0, ...parsed.usageTotals }
         : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0 };
       this.acpState = parseAcpConfigState(result || {}, this.acpState);
       this.initialServerMode = this.acpState.currentMode || "default";
-      await this._restorePermission();
+      await this._restorePermission({ overrideMode: desiredMode });
       this.transcript = null;
-      if (parsed.lastModelId && this.acpState.currentModel?.id !== parsed.lastModelId && this.acpState.models.some(m => m.id === parsed.lastModelId))
-        await this._applyConfigOption("model", parsed.lastModelId);
-      if (parsed.lastThinking && this.acpState.currentThinking !== parsed.lastThinking && this.acpState.thinkingLevels.includes(parsed.lastThinking))
-        await this._applyConfigOption("thought_level", parsed.lastThinking);
+      const targetModel = desiredModelId || parsed.lastModelId;
+      const targetThinking = desiredThinking || parsed.lastThinking;
+      if (targetModel && this.acpState.currentModel?.id !== targetModel && this.acpState.models.some(m => m.id === targetModel))
+        await this._applyConfigOption("model", targetModel);
+      if (targetThinking && this.acpState.currentThinking !== targetThinking && this.acpState.thinkingLevels.includes(targetThinking))
+        await this._applyConfigOption("thought_level", targetThinking);
       this.transcript = new AcpTranscriptMirror({
         filePath,
         cwd: targetCwd,
@@ -1285,40 +1903,78 @@ class AntigravityAcpAdapter extends EventEmitter {
       ? new AcpBrainTranscriptReader({ filePath: transcriptPath, fsImpl: this.fs })
       : null;
     if (fastForward && this.brainReader) {
-      this.brainReader.fastForward();
+      void this.brainReader.fastForwardAsync().catch(() => { /* ignore */ });
     }
   }
 
   _startBrainTranscriptPolling() {
     this._stopBrainTranscriptPolling();
     if (!this.brainReader || !(this.transcriptPollMs > 0)) return;
+    let watched = false;
+    if (this.brainReader.filePath && typeof this.fs.watch === "function") {
+      try {
+        const dir = path.dirname(this.brainReader.filePath);
+        const base = path.basename(this.brainReader.filePath);
+        if (typeof this.fs.existsSync === "function" && this.fs.existsSync(dir)) {
+          this._brainWatcher = this.fs.watch(dir, (_eventType, filename) => {
+            if (filename && String(filename) !== base) return;
+            if (this._brainWatchDebounce) return;
+            this._brainWatchDebounce = setTimeout(() => {
+              this._brainWatchDebounce = null;
+              void this._syncBrainTranscriptStepsAsync(Date.now());
+            }, BRAIN_WATCH_DEBOUNCE_MS);
+            if (typeof this._brainWatchDebounce.unref === "function") this._brainWatchDebounce.unref();
+          });
+          if (typeof this._brainWatcher.unref === "function") this._brainWatcher.unref();
+          this._brainWatcher.on?.("error", () => {
+            try { this._brainWatcher?.close?.(); } catch { /* ignore */ }
+            this._brainWatcher = null;
+          });
+          watched = true;
+        }
+      } catch {
+        this._brainWatcher = null;
+      }
+    }
+    const intervalMs = watched ? Math.max(this.transcriptPollMs, 2000) : this.transcriptPollMs;
     this.brainPollTimer = setInterval(() => {
-      this._syncBrainTranscriptStepsAsync(Date.now());
-    }, this.transcriptPollMs);
+      void this._syncBrainTranscriptStepsAsync(Date.now());
+    }, intervalMs);
     if (typeof this.brainPollTimer.unref === "function") this.brainPollTimer.unref();
   }
 
   _stopBrainTranscriptPolling() {
+    if (this._brainWatchDebounce) {
+      clearTimeout(this._brainWatchDebounce);
+      this._brainWatchDebounce = null;
+    }
+    if (this._brainWatcher) {
+      try { this._brainWatcher.close(); } catch { /* ignore */ }
+      this._brainWatcher = null;
+    }
     if (!this.brainPollTimer) return;
     clearInterval(this.brainPollTimer);
     this.brainPollTimer = null;
   }
 
   async _syncBrainTranscriptStepsAsync(observedAt = Date.now()) {
-    if (this._brainPollInFlight) return 0;
     const turn = this.activeTurn;
     if (!turn || turn.usageRecorded || !this.brainReader || this.replayingHistory) return 0;
-    const reader = this.brainReader;
-    this._brainPollInFlight = true;
-    try {
-      const events = await reader.readNewEventsAsync();
-      if (!events.length || this.activeTurn !== turn || turn.usageRecorded || this.replayingHistory) return 0;
-      return this._applyBrainTranscriptEvents(turn, events, observedAt);
-    } catch {
-      return 0;
-    } finally {
-      this._brainPollInFlight = false;
-    }
+    const prev = this._brainPollTail || Promise.resolve();
+    const task = prev.catch(() => 0).then(async () => {
+      if (this.activeTurn !== turn || turn.usageRecorded || !this.brainReader || this.replayingHistory) return 0;
+      try {
+        const events = await this.brainReader.readNewEventsAsync();
+        if (!events.length || this.activeTurn !== turn || turn.usageRecorded || this.replayingHistory) return 0;
+        return this._applyBrainTranscriptEvents(turn, events, observedAt);
+      } catch {
+        return 0;
+      }
+    });
+    this._brainPollTail = task;
+    return task.finally(() => {
+      if (this._brainPollTail === task) this._brainPollTail = null;
+    });
   }
 
   _resolveConfigOptionId(categoryOrId) {
@@ -1372,6 +2028,15 @@ class AntigravityAcpAdapter extends EventEmitter {
   }
 
   _rpcRequest(method, params, timeoutMs = 0) {
+    if (this.acpHost) {
+      if (!this.conn || !this.conn.running) return Promise.reject(new Error("Antigravity ACP 进程未运行"));
+      const id = this.nextRpcId++;
+      const promise = this.conn.request(method, params, timeoutMs);
+      this.pending.set(id, { resolve() {}, reject() {} });
+      return promise.finally(() => {
+        this.pending.delete(id);
+      });
+    }
     if (!this.proc) return Promise.reject(new Error("Antigravity ACP 进程未运行"));
     const id = this.nextRpcId++;
     const payload = { jsonrpc: "2.0", id, method, params };
@@ -1402,14 +2067,26 @@ class AntigravityAcpAdapter extends EventEmitter {
   }
 
   _rpcNotify(method, params) {
+    if (this.acpHost) {
+      if (!this.conn || !this.conn.running) return Promise.reject(new Error("Antigravity ACP 进程未运行"));
+      return this.conn.notify(method, params);
+    }
     return this._writeJsonLine({ jsonrpc: "2.0", method, params });
   }
 
   _rpcRespond(id, result) {
+    if (this.acpHost) {
+      if (!this.conn || !this.conn.running) return Promise.reject(new Error("Antigravity ACP 进程未运行"));
+      return this.conn.respond(id, result);
+    }
     return this._writeJsonLine({ jsonrpc: "2.0", id, result });
   }
 
   _rpcRespondError(id, code, message) {
+    if (this.acpHost) {
+      if (!this.conn || !this.conn.running) return Promise.reject(new Error("Antigravity ACP 进程未运行"));
+      return this.conn.respondError(id, code, message);
+    }
     return this._writeJsonLine({ jsonrpc: "2.0", id, error: { code, message } });
   }
 
@@ -1839,7 +2516,7 @@ class AntigravityAcpAdapter extends EventEmitter {
     }
     if (errorMessage) message.errorMessage = errorMessage;
     message.timestamp = message.timestamp || persistedEndedAt;
-    this.messages.push(message);
+    this._pushMessage(message);
     this.transcript?.appendMessage(message, usage ? new Date(persistedEndedAt).toISOString() : null);
     turn.messages.push(message);
     if (replacesTurnId) turn.provisionalEmitted = false;
@@ -1876,13 +2553,33 @@ class AntigravityAcpAdapter extends EventEmitter {
         if (Array.isArray(update.configOptions)) {
           this.acpState = parseAcpConfigState({ configOptions: update.configOptions }, this.acpState);
           this.emit("session_updated");
+          if (!this.replayingHistory) {
+            this._emitSessionMetaUpdate({
+              backend: ANTIGRAVITY_PROVIDER_ID,
+              acpMode: this.acpState.currentMode,
+              acpModes: this.acpState.modes,
+              model: this.acpState.currentModel,
+              thinkingLevel: this.acpState.currentThinking,
+              thinkingLevels: this.acpState.thinkingLevels,
+            });
+          }
         }
         return;
 
       case "current_mode_update":
         if (typeof update.currentModeId === "string" && update.currentModeId) {
-          this.acpState = { ...this.acpState, currentMode: update.currentModeId };
+          this.acpState = { ...this.acpState, currentMode: update.currentModeId, acpMode: update.currentModeId };
           this.emit("session_updated");
+          if (!this.replayingHistory) {
+            this._emitSessionMetaUpdate({
+              backend: ANTIGRAVITY_PROVIDER_ID,
+              acpMode: update.currentModeId,
+              acpModes: this.acpState.modes,
+              model: this.acpState.currentModel,
+              thinkingLevel: this.acpState.currentThinking,
+              thinkingLevels: this.acpState.thinkingLevels,
+            });
+          }
         }
         return;
 
@@ -1893,8 +2590,12 @@ class AntigravityAcpAdapter extends EventEmitter {
             this.sessionName = title;
             if (!this.replayingHistory && this.transcript?.headerWritten) {
               this.transcript.appendSessionInfo(title);
+              void this.transcript.flush().catch(() => { /* ignore flush error */ });
             }
             this.emit("session_updated");
+            if (!this.replayingHistory) {
+              this._emitSessionMetaUpdate({ name: title, title, sessionName: title });
+            }
           }
         }
         return;
@@ -1910,7 +2611,7 @@ class AntigravityAcpAdapter extends EventEmitter {
         };
         if (!this.replayingHistory && this.activeTurn) {
           const now = Date.now();
-          this._syncBrainTranscriptSteps(now);
+          void this._syncBrainTranscriptStepsAsync(now);
           if (used > 0) {
             this.activeTurn.stepUsages.push({ used, timestamp: now });
             if (this.activeTurn.brainStepsSynced === 0) {
@@ -1952,6 +2653,11 @@ class AntigravityAcpAdapter extends EventEmitter {
     }
 
     if (update.sessionUpdate === "agent_message_chunk") {
+      if (update.content && update.content.type === "image" && typeof update.content.data === "string" && update.content.data) {
+        const message = this._ensureAssistantMessage();
+        message.content.push({ type: "image", data: update.content.data, mimeType: update.content.mimeType || "image/png" });
+        return;
+      }
       const text = update.content && update.content.type === "text" ? String(update.content.text || "") : "";
       if (!text) return;
       const message = this._ensureAssistantMessage();
@@ -1979,11 +2685,23 @@ class AntigravityAcpAdapter extends EventEmitter {
       const toolCallId = String(update.toolCallId || `acp-tool-${Date.now()}`);
       const rawName = String(update.name || update.kind || "tool");
       const { toolName, args } = normalizeAcpToolCall(update);
+      const meta = classifyAcpToolMeta(toolName, args, update, this.cwd);
       const message = this._ensureAssistantMessage();
       const toolCall = { type: "toolCall", id: toolCallId, name: toolName, arguments: args };
       const contentIndex = message.content.length;
       message.content.push(toolCall);
-      this.activeTurn.tools.set(toolCallId, { toolCallId, rawName, toolName, args, toolCall, started: true, finished: false });
+      this.activeTurn.tools.set(toolCallId, {
+        toolCallId,
+        rawName,
+        toolName,
+        args,
+        meta,
+        toolCall,
+        started: true,
+        finished: false,
+        partialResult: null,
+        startedAt: Date.now(),
+      });
       this.emit("event", {
         type: "message_update",
         assistantMessageEvent: { type: "toolcall_start", contentIndex, id: toolCallId, toolName },
@@ -1992,8 +2710,8 @@ class AntigravityAcpAdapter extends EventEmitter {
         type: "message_update",
         assistantMessageEvent: { type: "toolcall_end", contentIndex, toolCall },
       });
-      this.emit("event", { type: "tool_execution_start", toolCallId, toolName, args });
-      this._syncBrainTranscriptSteps(Date.now());
+      this.emit("event", { type: "tool_execution_start", toolCallId, toolName, args, ...meta });
+      void this._syncBrainTranscriptStepsAsync(Date.now());
       return;
     }
 
@@ -2012,25 +2730,34 @@ class AntigravityAcpAdapter extends EventEmitter {
         const toolCall = { type: "toolCall", id: toolCallId, name: normalized.toolName, arguments: normalized.args };
         const contentIndex = message.content.length;
         message.content.push(toolCall);
+        const meta = classifyAcpToolMeta(normalized.toolName, normalized.args, update, this.cwd);
         record = {
           toolCallId,
           rawName: String(update.name || update.kind || "tool"),
           toolName: normalized.toolName,
           args: normalized.args,
+          meta,
           toolCall,
           started: true,
           finished: false,
+          partialResult: null,
+          startedAt: Date.now(),
         };
         this.activeTurn.tools.set(toolCallId, record);
         this.emit("event", {
           type: "message_update",
           assistantMessageEvent: { type: "toolcall_end", contentIndex, toolCall },
         });
-        this.emit("event", { type: "tool_execution_start", toolCallId, toolName: record.toolName, args: record.args });
-      } else if (hasUpdateArgs) {
-        const mergedArgs = { ...record.args, ...normalized.args };
+        this.emit("event", { type: "tool_execution_start", toolCallId, toolName: record.toolName, args: record.args, ...meta });
+      } else if (hasUpdateArgs || update.title || update.kind) {
+        const mergedArgs = hasUpdateArgs ? { ...record.args, ...normalized.args } : record.args;
         record.args = mergedArgs;
         if (record.toolCall) record.toolCall.arguments = mergedArgs;
+        record.meta = classifyAcpToolMeta(record.toolName, mergedArgs, {
+          ...update,
+          title: update.title || record.meta?.title,
+          kind: update.kind || record.meta?.kind,
+        }, this.cwd);
       }
       const { result, isError } = extractAcpToolResult(update);
       if (!isError && ["draw_diagram", "artifact", "exit_plan_mode"].includes(record.toolName)) {
@@ -2039,11 +2766,12 @@ class AntigravityAcpAdapter extends EventEmitter {
           if (value?.details) result.details = value.details;
         } catch { /* The ACP server can return a plain-text description. */ }
       }
+      const toolMeta = record.meta || classifyAcpToolMeta(record.toolName, record.args, update, this.cwd);
       if (update.status === "completed" || update.status === "failed" || update.status === "error") {
         if (record.finished) return;
         record.finished = true;
         const completedAt = Date.now();
-        this._syncBrainTranscriptSteps(completedAt);
+        void this._syncBrainTranscriptStepsAsync(completedAt);
         const turn = this.activeTurn;
         const pendingStep = turn && turn.assistant && turn.pendingSteps.length > 0
           ? turn.pendingSteps.shift()
@@ -2066,8 +2794,10 @@ class AntigravityAcpAdapter extends EventEmitter {
           type: "tool_execution_end",
           toolCallId,
           toolName: record.toolName,
+          args: record.args,
           result,
           isError,
+          ...toolMeta,
         });
         const toolResultMsg = {
           role: "toolResult",
@@ -2078,25 +2808,30 @@ class AntigravityAcpAdapter extends EventEmitter {
           isError,
           timestamp: Date.now(),
         };
-        this.messages.push(toolResultMsg);
+        this._pushMessage(toolResultMsg);
         this.transcript?.appendMessage(toolResultMsg);
         this.activeTurn.messages.push(toolResultMsg);
         this.activeTurn.stepStartedAt = Date.now();
         this.activeTurn.stepFirstTokenAt = null;
         this.emit("event", { type: "message_end", message: toolResultMsg });
       } else {
+        record.partialResult = result;
         this.emit("event", {
           type: "tool_execution_update",
           toolCallId,
           toolName: record.toolName,
           args: record.args,
           partialResult: result,
+          ...toolMeta,
         });
       }
     }
   }
 
   async _prepareDesktopPrompt(cmd) {
+    if (this.acpHost || this.lazyOpen) {
+      await this._ensureRemoteSession();
+    }
     const plan = this.desktop?.isPlan();
     if (!plan && this.prePlanMode) {
       if (this.acpState.currentMode === "plan") await this._applyConfigOption("mode", this.prePlanMode);
@@ -2104,24 +2839,34 @@ class AntigravityAcpAdapter extends EventEmitter {
     }
     if (!plan && this.preferredMode && this.preferredMode !== INHERIT_ACP_MODE && this.acpState.currentMode !== this.preferredMode)
       throw new Error("ACP 权限与会话设置不一致，请重新选择权限后再发送。");
-    if (!this.desktop) return this._startPromptTurn(cmd);
+    const fastForward = this.brainReader ? this.brainReader.fastForwardAsync().catch(() => { /* ignore */ }) : Promise.resolve();
+    if (!this.desktop) {
+      await fastForward;
+      return this._startPromptTurn(cmd);
+    }
     if (plan && this.acpState.currentMode !== "plan") {
       this.prePlanMode = this.acpState.currentMode;
       await this._applyConfigOption("mode", "plan");
       if (this.acpState.currentMode !== "plan") throw new Error("当前 ACP 服务未启用只读计划模式");
     }
-    const desktopContext = await this.desktop.context(cmd.message, this.commands);
+    const [desktopContext] = await Promise.all([
+      this.desktop.context(cmd.message, this.commands),
+      fastForward,
+    ]);
     return this._startPromptTurn({ ...cmd, desktopContext });
   }
 
   async _resumeSteer() {
-    if (!this.pendingSteers.length || !this.proc) return false;
+    if (!this.pendingSteers.length || !this.running) return false;
     const items = this.pendingSteers.splice(0);
-    const response = this._startPromptTurn({
+    const lastClientMsgId = [...items].reverse().find((item) => item.clientMsgId)?.clientMsgId || null;
+    const response = await this._prepareDesktopPrompt({
       message: items.map(item => item.message).join("\n"),
-      images: items.flatMap(item => item.images || []), continued: true,
+      images: items.flatMap(item => item.images || []),
+      ...(lastClientMsgId ? { clientMsgId: lastClientMsgId } : {}),
+      continued: true,
     });
-    return response.success;
+    return !!response?.success;
   }
 
   _startPromptTurn(cmd) {
@@ -2130,6 +2875,9 @@ class AntigravityAcpAdapter extends EventEmitter {
     }
     const text = typeof cmd.message === "string" ? cmd.message : "";
     const images = Array.isArray(cmd.images) ? cmd.images : [];
+    const clientMsgId = typeof cmd.clientMsgId === "string" && cmd.clientMsgId.trim()
+      ? cmd.clientMsgId.trim()
+      : (typeof cmd.__clientMessageId === "string" && cmd.__clientMessageId.trim() ? cmd.__clientMessageId.trim() : null);
     const promptBlocks = [];
     if (cmd.desktopContext) promptBlocks.push({ type: "text", text: cmd.desktopContext });
     if (text) promptBlocks.push({ type: "text", text });
@@ -2157,12 +2905,12 @@ class AntigravityAcpAdapter extends EventEmitter {
       role: "user",
       content: userContent.length === 1 && userContent[0].type === "text" ? text : userContent,
       timestamp: Date.now(),
+      ...(clientMsgId ? { clientMsgId } : {}),
     };
 
     const turnStartedAt = Date.now();
-    this.brainReader?.fastForward();
     this.streaming = true;
-    this.activeTurn = {
+    const turnRef = {
       id: makeEntryId(),
       startedAt: turnStartedAt,
       stepStartedAt: turnStartedAt,
@@ -2180,11 +2928,15 @@ class AntigravityAcpAdapter extends EventEmitter {
       waitingForTurnUserInput: !!this._skipBrainStepsUntilUserInput,
       provisionalEmitted: false,
       usageRecorded: false,
+      cancelled: false,
+      forceSettled: false,
     };
+    this.activeTurn = turnRef;
 
     const hadHeader = !!(this.transcript && this.transcript.headerWritten);
-    this.messages.push(userMessage);
+    this._pushMessage(userMessage);
     if (!hadHeader && this.transcript) {
+      if (this.sessionId && !this.transcript.acpSessionId) this.transcript.acpSessionId = this.sessionId;
       if (this.sessionName) this.transcript.appendSessionInfo(this.sessionName);
       if (this.acpState.currentModel?.id) {
         this.transcript.appendModelChange(ANTIGRAVITY_PROVIDER_ID, this.acpState.currentModel.id);
@@ -2198,20 +2950,23 @@ class AntigravityAcpAdapter extends EventEmitter {
     this._startBrainTranscriptPolling();
 
     if (!cmd.continued) this.emit("event", { type: "agent_start" });
-    this.emit("event", { type: "message_start", message: userMessage });
-    this.emit("event", { type: "message_end", message: userMessage });
+    this.emit("event", { type: "message_start", message: userMessage, ...(clientMsgId ? { clientMsgId } : {}) });
+    this.emit("event", { type: "message_end", message: userMessage, ...(clientMsgId ? { clientMsgId } : {}) });
 
     this._rpcRequest("session/prompt", {
       sessionId: this.sessionId,
       prompt: promptBlocks,
     }).then(async (result) => {
+      if (turnRef.forceSettled || this.activeTurn !== turnRef) return;
+      this._clearAbortWatchdog();
       this._stopBrainTranscriptPolling();
       const turn = this.activeTurn;
       const endedAt = Date.now();
       const modelId = this.acpState.currentModel?.id || "";
       const stopReason = mapStopReason(result?.stopReason);
+      const wasAborted = stopReason === "aborted" || !!turn?.cancelled;
       const rpcUsage = mapAcpUsage(result?.usage, modelId);
-      if (turn) this._syncBrainTranscriptSteps(endedAt);
+      if (turn) await this._syncBrainTranscriptStepsAsync(endedAt);
 
       if (turn && turn.brainStepsSynced > 0) {
         while (turn.pendingSteps.length > 1) {
@@ -2281,17 +3036,41 @@ class AntigravityAcpAdapter extends EventEmitter {
       this.activeTurn = null;
       this.streaming = false;
       await this.transcript?.flush();
-      if (await this._resumeSteer()) return;
+      try {
+        if (await this._resumeSteer()) return;
+      } catch (steerError) {
+        const steerErrMsg = errorText(steerError);
+        const thinkingLevel = this._activeThinkingLevel();
+        const errAssistant = {
+          role: "assistant",
+          content: [],
+          api: ANTIGRAVITY_PROVIDER_ID,
+          provider: ANTIGRAVITY_PROVIDER_ID,
+          model: modelId,
+          ...(thinkingLevel ? { thinkingLevel } : {}),
+          stopReason: "error",
+          errorMessage: steerErrMsg,
+          timestamp: Date.now(),
+        };
+        turnMessages.push(errAssistant);
+        this.emit("event", { type: "message_start", message: errAssistant });
+        this.emit("event", { type: "message_end", message: errAssistant });
+        this.emit("event", { type: "agent_end", messages: turnMessages, error: steerErrMsg });
+        this.emit("event", { type: "agent_settled", error: steerErrMsg });
+        return;
+      }
       this.emit("event", { type: "agent_end", messages: turnMessages });
-      this.emit("event", { type: "agent_settled" });
+      this.emit("event", { type: "agent_settled", ...(wasAborted ? { aborted: true } : {}) });
     }).catch(async (error) => {
+      if (turnRef.forceSettled || this.activeTurn !== turnRef) return;
+      this._clearAbortWatchdog();
       this._stopBrainTranscriptPolling();
-      if (!this.proc) return;
+      if (!this.running) return;
       const turn = this.activeTurn;
       const endedAt = Date.now();
       const modelId = this.acpState.currentModel?.id || "";
       const errMsg = errorText(error);
-      if (turn) this._syncBrainTranscriptSteps(endedAt);
+      if (turn) await this._syncBrainTranscriptStepsAsync(endedAt);
 
       if (turn && turn.brainStepsSynced > 0) {
         while (turn.pendingSteps.length > 1) {
@@ -2369,7 +3148,7 @@ class AntigravityAcpAdapter extends EventEmitter {
           turn.messages.push(errAssistant);
           if (fallbackUsage) {
             turn.usageRecorded = true;
-            this.messages.push(errAssistant);
+            this._pushMessage(errAssistant);
             this.transcript?.appendMessage(errAssistant, new Date(endedAt).toISOString());
           }
           this.emit("event", { type: "message_start", message: errAssistant });
@@ -2387,12 +3166,80 @@ class AntigravityAcpAdapter extends EventEmitter {
       this.activeTurn = null;
       this.streaming = false;
       await this.transcript?.flush();
-      if (await this._resumeSteer()) return;
+      try {
+        if (await this._resumeSteer()) return;
+      } catch (steerError) {
+        const steerErrMsg = errorText(steerError);
+        const thinkingLevel = this._activeThinkingLevel();
+        const errAssistant = {
+          role: "assistant",
+          content: [],
+          api: ANTIGRAVITY_PROVIDER_ID,
+          provider: ANTIGRAVITY_PROVIDER_ID,
+          model: modelId,
+          ...(thinkingLevel ? { thinkingLevel } : {}),
+          stopReason: "error",
+          errorMessage: steerErrMsg,
+          timestamp: Date.now(),
+        };
+        turnMessages.push(errAssistant);
+        this.emit("event", { type: "message_start", message: errAssistant });
+        this.emit("event", { type: "message_end", message: errAssistant });
+        this.emit("event", { type: "agent_end", messages: turnMessages, error: steerErrMsg });
+        this.emit("event", { type: "agent_settled", error: steerErrMsg });
+        return;
+      }
       this.emit("event", { type: "agent_end", messages: turnMessages, error: errMsg });
-      this.emit("event", { type: "agent_settled", error: errMsg });
+      this.emit("event", { type: "agent_settled", error: errMsg, ...(turn?.cancelled ? { aborted: true } : {}) });
     });
 
     return { type: "response", command: "prompt", success: true };
+  }
+
+  _forceAbortSettle() {
+    this._clearAbortWatchdog();
+    const turn = this.activeTurn;
+    if (!turn || !this.streaming) return;
+    turn.forceSettled = true;
+    turn.cancelled = true;
+    this._stopBrainTranscriptPolling();
+    if (turn.assistant) {
+      this._finalizeAssistantMessage("aborted", null, null, { endedAt: Date.now() });
+    }
+    this._flushInterruptedTurnUsage();
+    const turnMessages = turn.messages || [];
+    this.activeTurn = null;
+    this.streaming = false;
+    this.pendingSteers = [];
+    this.pendingPermissions.clear();
+    // If the session hung on a shared host, detach & close it so the next prompt cleanly recovers.
+    if (this.acpHost && this.sessionId) {
+      const hungId = this.sessionId;
+      this.conn?.unbind?.(hungId);
+      if (this.conn?.running) {
+        this.conn.request("session/close", { sessionId: hungId }, 3000).catch(() => { /* ignore */ });
+      }
+      this.remoteSessionReady = false;
+      if (this.transcript?.headerWritten && this.sessionFile) {
+        this._pendingResumeFile = this.sessionFile;
+        this._pendingResumeParsed = null;
+      }
+    }
+    this.transcript?.flushSync?.();
+    this.emit("event", { type: "agent_end", messages: turnMessages });
+    this.emit("event", { type: "agent_settled", aborted: true });
+  }
+
+  prompt(text, opts = {}) {
+    return this.sendCommand({ type: "prompt", message: text, ...opts });
+  }
+
+  steer(text, opts = {}) {
+    return this.sendCommand({ type: "steer", message: text, ...opts });
+  }
+
+  abort() {
+    return this.sendCommand({ type: "abort" });
   }
 
   _handleExtensionUiResponse(cmd) {
@@ -2412,7 +3259,7 @@ class AntigravityAcpAdapter extends EventEmitter {
   }
 
   async sendCommand(cmd, { timeoutMs = 0 } = {}) {
-    if (!this.proc) throw new Error("Antigravity ACP 进程未运行");
+    if (!this.running) throw new Error("Antigravity ACP 进程未运行");
     if (cmd && cmd.type === "extension_ui_response") {
       return this._handleExtensionUiResponse(cmd);
     }
@@ -2422,7 +3269,7 @@ class AntigravityAcpAdapter extends EventEmitter {
 
     switch (cmd?.type) {
       case "get_state": {
-        const messageCount = Math.max(this.messages.length, this.messageCountSeed || 0);
+        const messageCount = Math.max(this.messages.length + this._memoryEvictedCount, this.messageCountSeed || 0);
         return {
           type: "response",
           command: "get_state",
@@ -2501,8 +3348,8 @@ class AntigravityAcpAdapter extends EventEmitter {
             total: this.usageTotals.total,
           };
         const cost = (Number(this.usageTotals.cost) || 0) + (inFlight && inFlight.cost ? Number(inFlight.cost.total) || 0 : 0);
-        const memUser = this.messages.filter((m) => m && m.role === "user").length;
-        const memAssistant = this.messages.filter((m) => m && m.role === "assistant").length;
+        const memUser = this.messages.filter((m) => m && m.role === "user").length + this._memoryEvictedUsers;
+        const memAssistant = this.messages.filter((m) => m && m.role === "assistant").length + this._memoryEvictedAssistants;
         return {
           type: "response",
           command: "get_session_stats",
@@ -2510,7 +3357,7 @@ class AntigravityAcpAdapter extends EventEmitter {
           data: {
             sessionId: this.sessionId,
             sessionFile: this.sessionFile,
-            totalMessages: (this.messageCountSeed || 0) + this.messages.length,
+            totalMessages: (this.messageCountSeed || 0) + this.messages.length + this._memoryEvictedCount,
             userMessages: (this.userMessageCountSeed || 0) + memUser,
             assistantMessages: (this.assistantMessageCountSeed || 0) + memAssistant,
             tokens,
@@ -2523,6 +3370,29 @@ class AntigravityAcpAdapter extends EventEmitter {
       case "set_model": {
         const modelId = String(cmd.modelId || "").trim();
         if (!modelId) return { type: "response", command: "set_model", success: false, error: "缺少模型 ID" };
+        if (this._remoteSessionPromise) {
+          await this._remoteSessionPromise.catch(() => { /* fallback to lazy state if background load failed */ });
+        }
+        if (!this.remoteSessionReady && (this.acpHost || this.lazyOpen)) {
+          const matched = this.acpState.models.find((m) => m.id === modelId);
+          if (!matched) return { type: "response", command: "set_model", success: false, error: `模型不可用：${modelId}` };
+          const nextLevels = matched.reasoning
+            ? (Array.isArray(matched.levels) && matched.levels.length ? [...matched.levels] : this.acpState.thinkingLevels)
+            : ["off"];
+          const nextThinking = matched.reasoning
+            ? (nextLevels.includes(this.acpState.currentThinking) ? this.acpState.currentThinking : nextLevels[0] || "off")
+            : "off";
+          this.acpState = {
+            ...this.acpState,
+            currentModel: matched,
+            thinkingLevels: nextLevels,
+            currentThinking: nextThinking,
+          };
+          this._lazyModelOverride = true;
+          this._desiredInitialModelId = modelId;
+          if (this.transcript?.headerWritten) this.transcript.appendModelChange(ANTIGRAVITY_PROVIDER_ID, modelId);
+          return { type: "response", command: "set_model", success: true, data: matched };
+        }
         await this._applyConfigOption("model", modelId);
         return {
           type: "response",
@@ -2533,6 +3403,9 @@ class AntigravityAcpAdapter extends EventEmitter {
       }
 
       case "set_thinking_level": {
+        if (this._remoteSessionPromise) {
+          await this._remoteSessionPromise.catch(() => { /* fallback to lazy state if background load failed */ });
+        }
         const requested = String(cmd.level || "").trim();
         if (!this.acpState.thinkingLevels.length || this.acpState.thinkingLevels[0] === "off") {
           return { type: "response", command: "set_thinking_level", success: true, data: { level: "off" } };
@@ -2544,6 +3417,13 @@ class AntigravityAcpAdapter extends EventEmitter {
             : requested === "max"
               ? this.acpState.thinkingLevels[this.acpState.thinkingLevels.length - 1]
               : this.acpState.currentThinking;
+        if (!this.remoteSessionReady && (this.acpHost || this.lazyOpen)) {
+          this.acpState = { ...this.acpState, currentThinking: target };
+          this._lazyThinkingOverride = true;
+          this._desiredInitialThinking = target;
+          if (this.transcript?.headerWritten) this.transcript.appendThinkingLevelChange(target);
+          return { type: "response", command: "set_thinking_level", success: true, data: { level: target } };
+        }
         await this._applyConfigOption("thought_level", target);
         return {
           type: "response",
@@ -2558,7 +3438,27 @@ class AntigravityAcpAdapter extends EventEmitter {
         if (!VALID_ACP_MODES.includes(mode)) {
           return { type: "response", command: "set_acp_mode", success: false, error: `不支持的 ACP 权限模式：${mode}` };
         }
+        if (this._remoteSessionPromise) {
+          await this._remoteSessionPromise.catch(() => { /* fallback to lazy state if background load failed */ });
+        }
         const previous = this.acpState.currentMode;
+        if (!this.remoteSessionReady && (this.acpHost || this.lazyOpen)) {
+          const effectiveMode = mode === INHERIT_ACP_MODE ? (this.initialServerMode || "default") : mode;
+          this.acpState = { ...this.acpState, currentMode: effectiveMode, acpMode: effectiveMode };
+          if (!cmd.fromDefaults) {
+            if (this.sessionId) await this._savePermission(mode, previous);
+            else this._pendingPermissionToSave = mode;
+          }
+          this.preferredMode = mode;
+          return {
+            type: "response",
+            command: "set_acp_mode",
+            success: true,
+            data: mode === INHERIT_ACP_MODE
+              ? { mode: INHERIT_ACP_MODE, effectiveMode }
+              : { mode: effectiveMode },
+          };
+        }
         if (mode === INHERIT_ACP_MODE) {
           const serverDefaultMode = this.initialServerMode || "default";
           if (this.acpState.currentMode !== serverDefaultMode) {
@@ -2595,8 +3495,16 @@ class AntigravityAcpAdapter extends EventEmitter {
 
       case "new_session": {
         const previousId = this.sessionId;
-        if (previousId) {
+        if (previousId && this.remoteSessionReady) {
           await this._rpcRequest("session/close", { sessionId: previousId }, 10000).catch(() => { /* ignore close error */ });
+        }
+        if (this.acpHost || this.lazyOpen) {
+          await this.open({
+            cwd: this.cwd,
+            initialModelId: this.acpState.currentModel?.id || null,
+            initialThinkingLevel: this.acpState.currentThinking || null,
+          });
+          return { type: "response", command: "new_session", success: true, data: { cancelled: false } };
         }
         this.messageCountSeed = 0;
         await this._openNewSession(this.cwd);
@@ -2607,7 +3515,19 @@ class AntigravityAcpAdapter extends EventEmitter {
       }
 
       case "sync_acp_orchestration": {
-        if (this.streaming || !this.sessionId) {
+        if (this.streaming) {
+          return { type: "response", command: "sync_acp_orchestration", success: false, busy: true };
+        }
+        if (!this.remoteSessionReady && (this.acpHost || this.lazyOpen)) {
+          this.emit("session_updated");
+          return {
+            type: "response",
+            command: "sync_acp_orchestration",
+            success: true,
+            data: { sessionFile: this.sessionFile, sessionId: this.sessionId, preservedHistory: (this.messageCountSeed || 0) > 0 },
+          };
+        }
+        if (!this.sessionId) {
           return { type: "response", command: "sync_acp_orchestration", success: false, busy: true };
         }
         const savedModelId = this.acpState.currentModel?.id || null;
@@ -2615,7 +3535,7 @@ class AntigravityAcpAdapter extends EventEmitter {
         const savedMode = this.preferredMode && this.preferredMode !== INHERIT_ACP_MODE
           ? this.preferredMode
           : null;
-        const hasHistory = this.messages.length > 0 || (this.messageCountSeed || 0) > 0;
+        const hasHistory = this.messages.length > 0 || this._memoryEvictedCount > 0 || (this.messageCountSeed || 0) > 0;
         const savedMessages = [...this.messages];
         const previousId = this.sessionId;
         const previousFile = this.sessionFile;
@@ -2654,8 +3574,12 @@ class AntigravityAcpAdapter extends EventEmitter {
         const targetFile = String(cmd.sessionPath || "").trim();
         if (!targetFile) return { type: "response", command: "switch_session", success: false, error: "缺少目标会话路径" };
         const previousId = this.sessionId;
-        if (previousId) {
+        if (previousId && this.remoteSessionReady) {
           await this._rpcRequest("session/close", { sessionId: previousId }, 10000).catch(() => { /* ignore close error */ });
+        }
+        if (this.acpHost || this.lazyOpen) {
+          await this.open({ cwd: this.cwd, resumeSessionFile: targetFile });
+          return { type: "response", command: "switch_session", success: true, data: { cancelled: false } };
         }
         await this._loadExistingSessionFile(targetFile);
         return { type: "response", command: "switch_session", success: true, data: { cancelled: false } };
@@ -2667,7 +3591,9 @@ class AntigravityAcpAdapter extends EventEmitter {
         if (!this.streaming || !cmd.message || this.pendingSteers.length >= 8) throw new Error("当前无法补充本轮消息");
         this.pendingSteers.push(cmd);
         try {
-          if (this.pendingSteers.length === 1) await this._rpcNotify("session/cancel", { sessionId: this.sessionId });
+          if (this.pendingSteers.length === 1 && this.sessionId) {
+            await this._rpcNotify("session/cancel", { sessionId: this.sessionId });
+          }
           return { type: "response", command: cmd.type, success: true, data: { disposition: "interrupt-and-resume" } };
         } catch (error) { this.pendingSteers = []; throw error; }
       }
@@ -2679,14 +3605,18 @@ class AntigravityAcpAdapter extends EventEmitter {
           this.pendingPermissions.delete(uiId);
           this._rpcRespond(pending.rpcId, { outcome: { outcome: "cancelled" } }).catch(() => { /* ignore */ });
         }
-        if (this.sessionId) {
+        if (this.streaming && this.activeTurn) {
+          this._clearAbortWatchdog();
+          this._abortWatchdog = setTimeout(() => this._forceAbortSettle(), this.abortWatchdogMs);
+        }
+        if (this.sessionId && (this.acpHost ? this.conn?.running : this.proc)) {
           await this._rpcNotify("session/cancel", { sessionId: this.sessionId }).catch(() => { /* ignore */ });
         }
         return { type: "response", command: "abort", success: true };
       }
 
       case "compact":
-        return this._startPromptTurn({ message: "/compact" });
+        return this._prepareDesktopPrompt({ message: "/compact" });
 
       case "get_fork_messages":
       case "fork":
@@ -2714,7 +3644,30 @@ class AntigravityAcpAdapter extends EventEmitter {
 
   stop() {
     this.pendingSteers = [];
+    this._clearAbortWatchdog();
     this._stopBrainTranscriptPolling();
+    this.remoteSessionReady = false;
+    this._remoteSessionPromise = null;
+    this._pendingResumeFile = null;
+    this._pendingResumeParsed = null;
+
+    if (this.acpHost) {
+      if (!this.started && !this.conn) return;
+      this._flushInterruptedTurnUsage();
+      this.transcript?.flushSync?.();
+      this.started = false;
+      this.streaming = false;
+      this.activeTurn = null;
+      this.pendingPermissions.clear();
+      const conn = this.conn;
+      this.conn = null;
+      this._hostConnectPromise = null;
+      conn?.stop({ closeSession: true });
+      this._rejectAll(createAcpStoppedError());
+      this.emit("exit", { code: 0, signal: null, stderr: "", intentional: true });
+      return;
+    }
+
     if (!this.proc) return;
     this._flushInterruptedTurnUsage();
     this.transcript?.flushSync?.();
@@ -2754,6 +3707,7 @@ module.exports = {
   readAcpSessionHeader,
   parseAcpConfigState,
   normalizeAcpToolCall,
+  classifyAcpToolMeta,
   extractAcpToolResult,
   formatPermissionPrompt,
 };

@@ -6,18 +6,19 @@ const { randomBytes } = require("node:crypto");
 const {
   createPairingSecret,
   encodeBase64Url,
-  encryptPayload,
+  encryptPayloadWithSize,
   decryptPayload,
   importPairingKey,
 } = require("./remote-crypto");
-const { RemoteSessionIndex } = require("./remote-sessions");
-const { RemoteDeviceRegistry, isDeviceId } = require("./remote-devices");
+const { RemoteSessionIndex, diffSessionIndex } = require("./remote-sessions");
+const { RemoteDeviceRegistry, isDeviceId, normalizePreferences } = require("./remote-devices");
+const { providerBackend } = require("./chat-kernels");
 const { RemoteDisplay } = require("./remote-display");
 const { readUsage } = require("./remote-usage");
 const { RemoteUploads } = require("./remote-uploads");
 const { CommandDetails } = require("./remote-debug");
 const { errorText } = require("./error-text");
-const { mobilePage, mobileEvent, remoteBundle, appendMobileEvent } = require("./remote-view");
+const { mobilePage, mobileEvent, mobileTurnPhase, remoteBundle, remoteSettings, appendMobileEvent } = require("./remote-view");
 
 // Only the fallback without secure storage has a time limit. Persisted pairings
 // survive restart until the user explicitly stops or revokes them.
@@ -25,22 +26,27 @@ const SESSION_ONLY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const RECONNECT_BASE_MS = 1000;
 const RECONNECT_MAX_MS = 30000;
 const HEARTBEAT_MS = 25000;
-// 事件合并窗口：流式 text_delta 在此窗口内只做一次加密发送，手机端一次渲染。
+const RESUME_PROBE_MS = 2000;
+// 事件合并窗口：首包 0ms 立即刷出，连续流式 delta 在此窗口内合并加密发送。
 const BATCH_WINDOW_MS = 30;
 // 会话清单合并窗口：状态抖动不至于每次都全量重发清单。
 const INDEX_WINDOW_MS = 250;
 const SESSION_ID_BYTES = 18;
 const MAX_USAGE_LOCAL_ID = 64;
+const MAX_CLIENT_MSG_ID_CHARS = 128;
 const MAX_PROMPT_IMAGES = 8;
 const MAX_PROMPT_CHARS = 64 * 1024;
 const MAX_SEEN_MESSAGE_IDS = 1024;
 // 断线续传窗口：保留最近 N 个已发布载荷，手机凭 lastSeq 补齐，超窗则全量快照。
-const OUTBOX_LIMIT = 200;
+const OUTBOX_LIMIT = 1000;
 const OUTBOX_BYTES = 12 * 1024 * 1024;
+const THINKING_CAP_BYTES = 24 * 1024;
+const PROTOCOL_VERSION = 3;
 const NOTIFY_SETTLED_MIN_MS = 60 * 1000;
 const EPOCH_BYTES = 8;
 const MAX_WATCHED_SESSIONS = 8;
 const MAX_PATH_CHARS = 1024;
+const IMMEDIATE_EVENTS = new Set(["agent_start", "agent_settled", "extension_ui_request", "__rpc_exit__"]);
 const REMOTE_ACTIONS = new Set(["switch_project", "switch_session", "new_session", "edit_message", "read_file", "download_file"]);
 // 手机可以在任意会话上直接执行的命令，均按会话文件定向路由。
 const SESSION_COMMANDS = new Set(["prompt", "steer", "abort", "extension_ui_response", "set_model", "set_thinking_level", "set_fast_mode", "set_plan_mode", "set_codex_permission", "set_acp_mode", "set_full_access", "agents_list", "agent_control", "history"]);
@@ -164,7 +170,8 @@ function validateRemoteAction(command, navigation, bundle) {
     // 不带 cwd 表示「在桌面当前项目里新建」；带了就必须是桌面已打开的项目。
     const cwd = typeof command.cwd === "string" ? command.cwd : "";
     if (cwd && !navigation.projects.includes(cwd)) throw new TypeError("远程项目不在桌面项目列表中");
-    return { type: command.type, cwd };
+    const preferred = normalizePreferences({ model: command.model, thinkingLevel: command.thinkingLevel });
+    return { type: command.type, cwd, ...(preferred ? { preferred } : {}) };
   }
   const text = typeof command.message === "string" ? command.message.trim() : "";
   if (!text || text.length > MAX_PROMPT_CHARS) throw new TypeError("编辑后的消息内容无效");
@@ -216,6 +223,9 @@ function sessionCommand(command, pendingUi) {
       throw new TypeError("远程消息内容无效");
     }
     const prompt = { type: command.type, message: command.message };
+    if (typeof command.clientMsgId === "string" && command.clientMsgId.trim() && command.clientMsgId.length <= MAX_CLIENT_MSG_ID_CHARS) {
+      prompt.clientMsgId = command.clientMsgId.trim();
+    }
     if (Array.isArray(command.images) && command.images.length) {
       if (command.images.length > MAX_PROMPT_IMAGES) throw new TypeError("本次操作不能附带这些图片");
       let size = 0;
@@ -270,6 +280,13 @@ class RemoteControlManager {
     this.setFullAccess = options.setFullAccess;
     this.changeRemoteSetting = options.changeRemoteSetting;
     this.composerTools = options.composerTools;
+    this.readInitialPage = options.readInitialPage || null;
+    this.readSessionHeader = options.readSessionHeader || null;
+    this.isSessionPooled = options.isSessionPooled || null;
+    this.getKernels = options.getKernels || null;
+    this.getAcpCache = options.getAcpCache || null;
+    this.navCacheTtlMs = Number.isFinite(options.navCacheTtlMs) && options.navCacheTtlMs > 0 ? options.navCacheTtlMs : 0;
+    this.navCache = null;
     this.readOlderPage = options.readOlderPage;
     this.queryUsage = options.queryUsage;
     this.uploads = options.attachmentRoot ? new RemoteUploads(options.attachmentRoot) : null;
@@ -282,9 +299,11 @@ class RemoteControlManager {
       onChange: () => this.powerChanged(), start: options.startDisplay,
       setTimeout: options.setTimeout, clearTimeout: options.clearTimeout,
     });
-    this.powerEvents = ["on-ac", "on-battery", "resume", "lock-screen", "unlock-screen"];
+    this.powerEvents = ["on-ac", "on-battery", "lock-screen", "unlock-screen"];
     this.onPower = () => { this.updatePower(); this.powerChanged(); };
+    this.onResume = () => { this.onPower(); this.probeOnResume(); };
     for (const event of this.powerEvents) this.power?.on(event, this.onPower);
+    this.power?.on("resume", this.onResume);
     this.readProjectFile = options.readProjectFile || null;
     this.readProjectFileChunk = options.readProjectFileChunk || null;
     this.editMessage = options.editMessage;
@@ -321,12 +340,18 @@ class RemoteControlManager {
     this.reconnectTimer = null;
     this.reconnectAttempt = 0;
     this.batchTimer = null;
+    this.batchImmediate = false;
+    this.lastBatchFlushAt = 0;
+    this.deviceBatchTimer = null;
     this.indexTimer = null;
     this.heartbeatTimer = null;
+    this.resumeProbeTimer = null;
     this.batch = new Map();
+    this.deviceBatch = new Map();
     this.outbox = [];
     this.bufferBytes = 0;
     this.delivery = Promise.resolve();
+    this.bulkDelivery = Promise.resolve();
     this.seq = 0;
     // 代际标记：桌面每起一次进程就换一个值。seq 是随进程从 0 重新数的，
     // 手机据此知道「对面换了一条新的流」，把自己的游标重置掉，
@@ -335,13 +360,22 @@ class RemoteControlManager {
     this.mobileCount = 0;
     this.lastError = "";
     this.lastSettledNotify = 0;
+    this.lastScreenKey = "";
+    this.lastPublishedIndex = null;
+    this.indexRevision = 0;
     this.pendingUi = new Map();
     this.seenMessageIds = new Set();
     this.sessionIndex = new RemoteSessionIndex({ now: this.now });
     this.commandDetails = new CommandDetails(this.now);
     this.deviceRegistry = new RemoteDeviceRegistry({ configStore: this.configStore, now: this.now });
     this.deviceSubs = new Map();
+    this.deviceCaps = new Map();
     this.lightSettingsDevices = new Set();
+    this.turnState = new Map();
+    this.backgroundMounts = new Map();
+    this.eventTick = 0;
+    this.unwatchedFileTick = new Map();
+    this.deviceSyncedTick = new Map();
   }
 
   registerIpc(ipcMain) {
@@ -393,8 +427,42 @@ class RemoteControlManager {
   powerChanged() {
     this.emitStatus();
     if (this.pairing && this.mobileCount) {
-      this.publish({ type: "screen_state", screen: this.screenStatus() }).catch(error => this.onError(error));
+      const screen = this.screenStatus();
+      const key = JSON.stringify(screen);
+      if (key === this.lastScreenKey) return;
+      this.lastScreenKey = key;
+      this.publish({ type: "screen_state", screen }).catch(error => this.onError(error));
     }
+  }
+
+  /** 系统休眠唤醒后立即探测已有中继连接，半开连接在 2 秒内强制重连。 */
+  probeOnResume() {
+    if (!this.pairing || this.expired()) return;
+    this.reconnectAttempt = 0;
+    this.clearTimer("reconnectTimer");
+    this.clearTimer("resumeProbeTimer");
+    this.connectAll();
+    const probing = [];
+    for (const [url, socket] of this.sockets.entries()) {
+      if (!socketOpen(socket)) continue;
+      const meta = this.socketMeta.get(url);
+      if (meta) meta.alive = false;
+      this.sendTo(url, { type: "ping" });
+      probing.push([url, socket]);
+    }
+    if (!probing.length) return;
+    this.resumeProbeTimer = this.later(RESUME_PROBE_MS, () => {
+      this.resumeProbeTimer = null;
+      if (!this.pairing) return;
+      for (const [url, socket] of probing) {
+        if (this.sockets.get(url) !== socket) continue;
+        const meta = this.socketMeta.get(url);
+        if (meta && meta.alive === false) {
+          try { if (typeof socket.close === "function") socket.close(); } catch { /* ignore */ }
+          this.onClose(url, socket);
+        }
+      }
+    });
   }
 
   setScreenMode(enabled) {
@@ -436,7 +504,7 @@ class RemoteControlManager {
     }
     if (!allowed()) return;
     return this.deliver({ type: "command_result", ephemeral: true, deviceId,
-      localId: String(localId || "").slice(0, MAX_USAGE_LOCAL_ID), response });
+      localId: String(localId || "").slice(0, MAX_USAGE_LOCAL_ID), response }, { bulk: true, toDeviceId: deviceId });
   }
 
   handleScreenCommand({ command, deviceId, localId, file }) {
@@ -625,7 +693,17 @@ class RemoteControlManager {
     this.outbox = [];
     this.bufferBytes = 0;
     this.deviceSubs.clear();
+    this.deviceCaps.clear();
     this.lightSettingsDevices.clear();
+    this.lastPublishedIndex = null;
+    this.lastScreenKey = "";
+    this.turnState.clear();
+    this.backgroundMounts.clear();
+    this.eventTick = 0;
+    this.unwatchedFileTick.clear();
+    this.deviceSyncedTick.clear();
+    this.deviceBatch.clear();
+    this.navCache = null;
     this.persist();
     this.updatePower();
     this.connectAll();
@@ -658,20 +736,32 @@ class RemoteControlManager {
     this.pairingRevision += 1;
     this.clearTimer("reconnectTimer");
     this.clearTimer("batchTimer");
+    this.clearTimer("deviceBatchTimer");
     this.clearTimer("indexTimer");
     this.clearTimer("heartbeatTimer");
+    this.clearTimer("resumeProbeTimer");
     this.closeSockets();
     this.pairing = null;
     this.updatePower({ wake: true });
     this.commandDetails.clear();
     this.mobileCount = 0;
     this.batch.clear();
+    this.deviceBatch.clear();
     this.outbox = [];
     this.bufferBytes = 0;
     this.seq = 0;
     this.reconnectAttempt = 0;
     this.deviceSubs.clear();
+    this.deviceCaps.clear();
     this.lightSettingsDevices.clear();
+    this.lastPublishedIndex = null;
+    this.lastScreenKey = "";
+    this.turnState.clear();
+    this.backgroundMounts.clear();
+    this.eventTick = 0;
+    this.unwatchedFileTick.clear();
+    this.deviceSyncedTick.clear();
+    this.navCache = null;
     this.pendingUi.clear();
     this.seenMessageIds.clear();
     this.lastError = "";
@@ -802,7 +892,9 @@ class RemoteControlManager {
     this.mobileCount = [...this.socketMeta.values()].reduce((sum, meta) => sum + (meta.mobileCount || 0), 0);
     if (!this.mobileCount) {
       this.deviceSubs.clear();
+      this.deviceCaps.clear();
       this.lightSettingsDevices.clear();
+      this.lastScreenKey = "";
       this.uploads?.cancel();
     }
     this.emitStatus();
@@ -827,9 +919,11 @@ class RemoteControlManager {
     }
   }
 
-  broadcastPlain(payload) {
+  broadcastPlain(payload, { onlyWithMobile = false } = {}) {
+    const filter = onlyWithMobile && this.mobileCount > 0 && this.sockets.size > 1;
     let sent = 0;
     for (const url of this.sockets.keys()) {
+      if (filter && !(this.socketMeta.get(url)?.mobileCount > 0)) continue;
       if (this.sendTo(url, payload)) sent += 1;
     }
     return sent;
@@ -936,33 +1030,89 @@ class RemoteControlManager {
     this.seenMessageIds.delete(this.seenMessageIds.values().next().value);
   }
 
-  async deliver(payload) {
+  capabilitiesOf(deviceId) {
+    return deviceId ? (this.deviceCaps.get(deviceId) || null) : null;
+  }
+
+  activeDeviceIds() {
+    const ids = new Set();
+    for (const meta of this.socketMeta.values()) {
+      if (meta?.phones) for (const id of meta.phones) ids.add(id);
+    }
+    for (const id of this.deviceSubs.keys()) ids.add(id);
+    if (!ids.size) {
+      for (const id of this.deviceCaps.keys()) ids.add(id);
+    }
+    return [...ids];
+  }
+
+  allConnectedDevicesSupport(flag, expected = true) {
+    if (!this.deviceCaps.size) return false;
+    const ids = this.activeDeviceIds();
+    if (!ids.length) return false;
+    return ids.every((id) => this.deviceCaps.get(id)?.[flag] === expected);
+  }
+
+  canCompress(toDeviceId, payload) {
+    if (!payload || ["device_ready", "device_rejected", "revoked"].includes(payload.type)) return false;
+    if (toDeviceId) return this.deviceCaps.get(toDeviceId)?.compress === "deflate";
+    return this.allConnectedDevicesSupport("compress", "deflate");
+  }
+
+  async deliver(payload, options = null) {
     const pairing = this.pairing;
     if (!pairing) return false;
-    // Keep seq order even if encrypting a large image takes longer than a
-    // subsequent text delta. Do not deliver to a later pairing.
-    const sent = this.delivery.then(async () => {
+    const toDeviceId = options?.toDeviceId || (payload.ephemeral && payload.deviceId ? payload.deviceId : "");
+    const compress = options?.compress ?? this.canCompress(toDeviceId, payload);
+    const bulk = options?.bulk === true;
+    // Keep seq order on the main lane while isolating large ephemeral file transfers on the bulk lane.
+    const lane = bulk ? "bulkDelivery" : "delivery";
+    const sent = this[lane].then(async () => {
       if (this.pairing !== pairing) return false;
-      const envelope = await encryptPayload(pairing.key, payload, this.randomBytes);
+      const { envelope, plainBytes } = await encryptPayloadWithSize(pairing.key, payload, this.randomBytes, { compress });
+      if (typeof options?.onSize === "function") options.onSize(plainBytes);
       if (this.pairing !== pairing) return false;
-      return this.broadcastPlain({ type: "data", data: envelope });
+      return this.broadcastPlain({ type: "data", data: envelope, ...(toDeviceId ? { toDeviceId } : {}) }, { onlyWithMobile: true });
     });
-    this.delivery = sent.catch(() => {});
+    this[lane] = sent.catch(() => {});
     return sent;
   }
 
-  async publish(payload) {
+  trimOutbox() {
+    while (this.outbox.length > OUTBOX_LIMIT || this.bufferBytes > OUTBOX_BYTES) {
+      const removed = this.outbox.shift();
+      this.bufferBytes -= (removed && removed.outboxBytes) || 0;
+    }
+  }
+
+  async publish(payload, options = null) {
     if (!this.pairing) return 0;
     this.seq += 1;
     const versioned = { ...payload, seq: this.seq, epoch: this.epoch };
-    const size = Buffer.byteLength(JSON.stringify(versioned));
-    Object.defineProperty(versioned, "outboxBytes", { value: size });
-    this.bufferBytes += size;
-    this.outbox.push(versioned);
-    while (this.outbox.length > OUTBOX_LIMIT || this.bufferBytes > OUTBOX_BYTES) {
-      this.bufferBytes -= this.outbox.shift().outboxBytes;
+    if (versioned.type === "screen_state") {
+      for (let i = this.outbox.length - 1; i >= 0; i -= 1) {
+        if (this.outbox[i]?.type === "screen_state") {
+          this.bufferBytes -= this.outbox[i].outboxBytes || 0;
+          this.outbox.splice(i, 1);
+        }
+      }
     }
-    await this.deliver(versioned);
+    let trackedBytes = 0;
+    Object.defineProperty(versioned, "outboxBytes", {
+      get: () => trackedBytes,
+      set: (value) => { trackedBytes = value; },
+    });
+    this.outbox.push(versioned);
+    this.trimOutbox();
+    await this.deliver(versioned, {
+      ...options,
+      onSize: (bytes) => {
+        if (!this.outbox.includes(versioned)) return;
+        versioned.outboxBytes = bytes;
+        this.bufferBytes += bytes;
+        this.trimOutbox();
+      },
+    });
     return versioned.seq;
   }
 
@@ -1003,7 +1153,9 @@ class RemoteControlManager {
 
   dropDevice(deviceId) {
     this.uploads?.cancel(deviceId);
+    this.deviceCaps.delete(deviceId);
     this.lightSettingsDevices.delete(deviceId);
+    this.deviceBatch.delete(deviceId);
     if (this.deviceSubs.delete(deviceId)) this.scheduleIndex();
   }
 
@@ -1012,21 +1164,66 @@ class RemoteControlManager {
     return entry ? entry.file : "";
   }
 
-  async buildIndex() {
-    const navigation = safeNavigation(this.getNavigation ? await this.getNavigation() : null);
+  invalidateNavCache() {
+    this.navCache = null;
+  }
+
+  async readNavigation({ force = false } = {}) {
+    if (!this.getNavigation) return safeNavigation(null);
+    if (!force && this.navCacheTtlMs > 0 && this.navCache && (this.now() - this.navCache.at) < this.navCacheTtlMs) {
+      return this.navCache.value;
+    }
+    const value = safeNavigation(await this.getNavigation());
+    if (this.navCacheTtlMs > 0) this.navCache = { at: this.now(), value };
+    return value;
+  }
+
+  async buildIndex({ forceNav = false } = {}) {
+    const navigation = await this.readNavigation({ force: forceNav });
     const channels = this.channelStates() || [];
     this.sessionIndex.syncAttention(this.pendingUiByFile() || new Map());
-    return this.sessionIndex.build({
+    const built = this.sessionIndex.build({
       navigation,
       channels,
       activeFile: this.activeFileFromChannels(channels),
       subscriptions: [...this.watched()],
     });
+    const diff = diffSessionIndex(this.lastPublishedIndex, built);
+    if (!this.lastPublishedIndex || diff.changed) {
+      built.revision = this.indexRevision + 1;
+    } else {
+      built.revision = this.indexRevision;
+    }
+    return built;
   }
 
-  async publishIndex() {
+  async publishIndex({ full = true, forceNav = false, clientRevision = null, deviceId = "" } = {}) {
     if (!this.pairing) return 0;
-    return this.publish({ type: "session_index", index: await this.buildIndex() });
+    const index = await this.buildIndex({ forceNav });
+    const diff = diffSessionIndex(this.lastPublishedIndex, index);
+    if (!this.lastPublishedIndex || diff.changed) {
+      this.indexRevision += 1;
+      index.revision = this.indexRevision;
+      if (diff.delta) diff.delta.revision = this.indexRevision;
+    } else {
+      index.revision = this.indexRevision;
+    }
+    if (full && Number.isSafeInteger(clientRevision) && this.lastPublishedIndex && !diff.changed
+        && clientRevision === index.revision && deviceId && this.capabilitiesOf(deviceId)?.deltaIndex) {
+      await this.deliver({
+        type: "session_index_unchanged",
+        ephemeral: true,
+        revision: index.revision,
+        deviceId,
+      }, { toDeviceId: deviceId });
+      return 0;
+    }
+    if (!full && this.lastPublishedIndex && !diff.changed) return 0;
+    this.lastPublishedIndex = index;
+    if (!full && diff.delta && this.allConnectedDevicesSupport("deltaIndex", true)) {
+      return this.publish({ type: "session_index_delta", ...diff.delta });
+    }
+    return this.publish({ type: "session_index", index });
   }
 
   scheduleIndex() {
@@ -1034,7 +1231,7 @@ class RemoteControlManager {
     this.indexTimer = this.later(INDEX_WINDOW_MS, () => {
       this.indexTimer = null;
       if (!this.mobileCount) return;
-      this.publishIndex().catch((error) => this.onError(error));
+      this.publishIndex({ full: false, forceNav: false }).catch((error) => this.onError(error));
     });
   }
 
@@ -1045,7 +1242,7 @@ class RemoteControlManager {
   }
 
   /** 挂载并下发某个会话的完整快照；桌面当前显示的会话不会因此改变。 */
-  async sendSessionSnapshot(file) {
+  async sendSessionSnapshot(file, options = null) {
     if (!this.pairing || !file) return 0;
     let bundle = null;
     let error = "";
@@ -1056,15 +1253,15 @@ class RemoteControlManager {
     } catch (failure) {
       error = messageOf(failure);
     }
-    return this.publish(this.snapshotPayload(file, bundle, error));
+    return this.publish(this.snapshotPayload(file, bundle, error, options));
   }
 
   /** Serialize only the mobile view, including the same capabilities for new and existing sessions. */
-  snapshotPayload(file, bundle, error = "") {
+  snapshotPayload(file, bundle, error = "", options = null) {
     return {
       type: "session_snapshot",
       file,
-      bundle: remoteBundle(bundle, this.commandDetails.history(file, bundle?.cwd)),
+      bundle: remoteBundle(bundle, this.commandDetails.history(file, bundle?.cwd), options),
       fileUploads: !!this.uploads,
       steerAttachments: true,
       composerTools: !!this.composerTools,
@@ -1073,6 +1270,88 @@ class RemoteControlManager {
       interactions: this.sessionPending(file),
       error,
     };
+  }
+
+  /** 两阶段会话打开：先直接读本地 JSONL 立即下发预览快照，后台再挂载 ACP 并补发 session_ready。 */
+  async sendFastPreviewAndMount(file, listed, caps) {
+    const pairing = this.pairing;
+    if (!pairing || !file) return 0;
+    let page = null;
+    let header = null;
+    try {
+      [page, header] = await Promise.all([
+        this.readInitialPage(file),
+        typeof this.readSessionHeader === "function" ? this.readSessionHeader(file).catch(() => null) : Promise.resolve(null),
+      ]);
+    } catch {
+      return this.sendSessionSnapshot(file, { omitSelector: !!caps?.lightEvents });
+    }
+    if (!page || this.pairing !== pairing) {
+      return this.sendSessionSnapshot(file, { omitSelector: !!caps?.lightEvents });
+    }
+    const cwd = header?.cwd || listed?.cwd || "";
+    const backend = header?.backend || listed?.backend || "pi";
+    const defaults = typeof this.composerDefaults === "function" ? (this.composerDefaults() || {}) : {};
+    const acpCache = typeof this.getAcpCache === "function" ? this.getAcpCache() : null;
+    const acpModes = defaults.acpModes || (Array.isArray(acpCache?.modes) ? acpCache.modes : undefined);
+    const previewModel = defaults.model && (!defaults.model.provider || providerBackend(defaults.model.provider) === backend)
+      ? defaults.model
+      : null;
+    const previewBundle = {
+      cwd,
+      state: {
+        sessionFile: file,
+        sessionName: listed?.name || listed?.title || "",
+        backend,
+        model: previewModel,
+        isStreaming: false,
+        thinkingLevel: previewModel ? (defaults.effort || "off") : "off",
+        ...(backend === "antigravity-acp" ? { acpMode: defaults.acpMode, acpModes } : {}),
+      },
+      history: {
+        revision: page.revision,
+        cursor: page.cursor,
+        hasMore: page.hasMore,
+        total: page.total,
+        remaining: page.remaining,
+        partialStart: page.partialStart,
+        partialEnd: page.partialEnd,
+      },
+      models: defaults.models || [],
+      providerNames: {},
+      thinkingLevels: defaults.thinkingLevels || defaults.levels || [],
+      messages: page.messages || [],
+    };
+    const omitSelector = !!(caps?.lightEvents) || backend !== "pi";
+    await this.publish({
+      ...this.snapshotPayload(file, previewBundle, "", { omitSelector }),
+      preview: true,
+    });
+    let mount = this.backgroundMounts.get(file);
+    if (!mount) {
+      mount = Promise.resolve().then(() => this.mountSession(file)).finally(() => {
+        if (this.backgroundMounts.get(file) === mount) this.backgroundMounts.delete(file);
+      });
+      this.backgroundMounts.set(file, mount);
+    }
+    mount.then(async (bundle) => {
+      if (this.pairing !== pairing || !this.isWatched(file) || !bundle) return;
+      const view = remoteBundle(bundle, null, { omitSelector });
+      const effectiveBackend = bundle.state?.backend || backend;
+      await this.publish({
+        type: "session_ready",
+        file,
+        settings: remoteSettings(bundle.state, bundle.thinkingLevels),
+        capabilities: { forkSupported: effectiveBackend === "pi" },
+        interactions: this.sessionPending(file),
+        ...(Array.isArray(view?.models) ? { models: view.models } : {}),
+        ...(view?.providerNames ? { providerNames: view.providerNames } : {}),
+      });
+    }, (error) => {
+      if (this.pairing !== pairing || !this.isWatched(file)) return;
+      this.publish({ type: "session_ready", file, error: messageOf(error) }).catch((err) => this.onError(err));
+    });
+    return undefined;
   }
 
   /** Register a validated session before the client receives its snapshot. */
@@ -1087,27 +1366,91 @@ class RemoteControlManager {
     this.emitStatus();
   }
 
-  async subscribe(deviceId, file) {
+  async subscribe(deviceId, file, { skipIndex = false } = {}) {
     if (!file) throw new TypeError("远程会话标识无效");
-    await this.checkSession(file);
+    const listed = await this.checkSession(file);
     this.watch(deviceId, file);
-    await this.sendSessionSnapshot(file);
-    this.scheduleIndex();
+    const caps = this.capabilitiesOf(deviceId);
+    const pooled = typeof this.isSessionPooled === "function"
+      ? this.isSessionPooled(file)
+      : this.channelStates().some((c) => c.file === file && !c.dead);
+    if (caps?.fastPreview && !pooled && typeof this.readInitialPage === "function" && typeof this.mountSession === "function") {
+      await this.sendFastPreviewAndMount(file, listed, caps);
+    } else {
+      await this.sendSessionSnapshot(file, caps?.lightEvents ? { omitSelector: true } : null);
+    }
+    if (!skipIndex) this.scheduleIndex();
     return undefined;
   }
 
-  unsubscribe(deviceId, file) {
+  unsubscribe(deviceId, file, { skipIndex = false } = {}) {
     this.uploads?.cancel(deviceId || "mobile", file);
     const set = this.deviceSubs.get(deviceId || "mobile");
     if (!set) return undefined;
     if (file) set.delete(file);
     else set.clear();
     this.emitStatus();
+    if (!skipIndex) this.scheduleIndex();
+    return undefined;
+  }
+
+  async switchWatch(payload) {
+    const fromFile = sessionFileOf(payload.fromFile);
+    const toFile = sessionFileOf(payload.toFile);
+    if (fromFile && fromFile !== toFile) this.unsubscribe(payload.deviceId, fromFile, { skipIndex: true });
+    if (toFile) return this.subscribeSafely({ deviceId: payload.deviceId, file: toFile });
     this.scheduleIndex();
     return undefined;
   }
 
-  handleDeviceHello(payload) {
+  serverCapabilities() {
+    return {
+      fastPreview: !!(this.readInitialPage && this.mountSession),
+      deltaIndex: true,
+      turnPhase: true,
+      lightEvents: true,
+      resync: true,
+      switchWatch: true,
+      streamThinking: true,
+      compress: "deflate",
+    };
+  }
+
+  resolvedDevicePreferences(deviceId, hint = null) {
+    const saved = deviceId ? this.deviceRegistry.getPreferences(deviceId) : null;
+    const parsedHint = normalizePreferences(hint);
+    if (!saved && !parsedHint) return null;
+    return normalizePreferences({
+      model: parsedHint?.model || saved?.model || null,
+      thinkingLevel: parsedHint?.thinkingLevel || saved?.thinkingLevel || "",
+    });
+  }
+
+  applyComposerPreference(defaults, preferred) {
+    if (!defaults || !preferred) return defaults;
+    const models = Array.isArray(defaults.models) ? defaults.models : [];
+    const next = { ...defaults };
+    if (preferred.model && models.length) {
+      const matched = models.find((m) => m && m.provider === preferred.model.provider && m.id === preferred.model.modelId);
+      if (matched) {
+        next.model = matched;
+        next.backend = providerBackend(matched.provider);
+        if (Array.isArray(matched.levels) && matched.levels.length) {
+          next.levels = matched.levels;
+          next.thinkingLevels = matched.levels;
+        }
+      }
+    }
+    if (preferred.thinkingLevel) {
+      const levels = Array.isArray(next.thinkingLevels) ? next.thinkingLevels : (Array.isArray(next.levels) ? next.levels : []);
+      if (!levels.length || levels.includes(preferred.thinkingLevel)) {
+        next.effort = preferred.thinkingLevel;
+      }
+    }
+    return next;
+  }
+
+  async handleDeviceHello(payload) {
     const seen = this.deviceRegistry.seen({
       id: payload.deviceId,
       name: payload.name,
@@ -1120,17 +1463,93 @@ class RemoteControlManager {
     }
     this.emitStatus();
     if (seen.revoked) return this.publish({ type: "revoked", deviceId: payload.deviceId });
-    if (payload.lightSettings === true && payload.deviceId) this.lightSettingsDevices.add(payload.deviceId);
-    else if (payload.deviceId) this.lightSettingsDevices.delete(payload.deviceId);
-    return this.publish({
+    const rawCaps = payload.capabilities && typeof payload.capabilities === "object" ? payload.capabilities : {};
+    const caps = {
+      protocol: Number(payload.protocol) || 2,
+      lightSettings: payload.lightSettings === true || rawCaps.lightSettings === true,
+      fastPreview: rawCaps.fastPreview === true,
+      deltaIndex: rawCaps.deltaIndex === true,
+      turnPhase: rawCaps.turnPhase === true,
+      lightEvents: rawCaps.lightEvents === true,
+      resync: rawCaps.resync === true,
+      switchWatch: rawCaps.switchWatch === true,
+      streamThinking: rawCaps.streamThinking === true,
+      compress: rawCaps.compress === "deflate" ? "deflate" : "",
+    };
+    if (payload.deviceId) {
+      this.deviceCaps.set(payload.deviceId, caps);
+      if (caps.lightSettings) this.lightSettingsDevices.add(payload.deviceId);
+      else this.lightSettingsDevices.delete(payload.deviceId);
+    }
+    const helloPrefs = normalizePreferences({
+      model: payload.preferredModel,
+      thinkingLevel: payload.preferredThinking,
+    });
+    const devicePrefs = this.resolvedDevicePreferences(payload.deviceId, helloPrefs);
+    let composerPayload;
+    if (payload.composer === true && this.prepareRemoteSession) {
+      const rawDefaults = typeof this.composerDefaults === "function" ? (this.composerDefaults(devicePrefs) || {}) : {};
+      const defaults = this.applyComposerPreference(rawDefaults, devicePrefs);
+      const kernels = defaults.kernels || (typeof this.getKernels === "function" ? this.getKernels() : null);
+      composerPayload = {
+        projects: this.getProjects(),
+        ...defaults,
+        ...(kernels ? { kernels } : {}),
+      };
+    }
+    const seqBeforeHello = this.seq;
+    const seq = await this.publish({
       type: "device_ready",
       deviceId: payload.deviceId,
+      epoch: this.epoch,
       screen: this.screenStatus(),
       hostName: this.hostName,
-      protocol: 2,
-      ...(payload.composer === true && this.prepareRemoteSession && { composer: { projects: this.getProjects(), ...this.composerDefaults() } }),
+      protocol: PROTOCOL_VERSION,
+      capabilities: this.serverCapabilities(),
+      ...(composerPayload ? { composer: composerPayload } : {}),
       device: seen.device,
     });
+    const subscribeFile = sessionFileOf(payload.subscribeFile);
+    let preWatched = false;
+    if (subscribeFile && payload.wantIndex === true) {
+      try {
+        await this.checkSession(subscribeFile);
+        this.watch(payload.deviceId, subscribeFile);
+        preWatched = true;
+      } catch {
+        preWatched = false;
+      }
+    }
+    if (payload.wantIndex === true) {
+      const validRevision = payload.lastEpoch === this.epoch ? payload.indexRevision : null;
+      await this.publishIndex({
+        full: true,
+        forceNav: false,
+        clientRevision: validRevision,
+        deviceId: payload.deviceId,
+      });
+    }
+    const lastSyncedTick = payload.deviceId ? (this.deviceSyncedTick.get(payload.deviceId) || 0) : 0;
+    const changedWhileUnwatched = !!(subscribeFile && (this.unwatchedFileTick.get(subscribeFile) || 0) > lastSyncedTick);
+    if (subscribeFile) {
+      let resumed = false;
+      if (!changedWhileUnwatched && payload.lastEpoch === this.epoch && Number.isFinite(payload.lastSeq) && payload.lastSeq > 0) {
+        try {
+          if (!preWatched) {
+            await this.checkSession(subscribeFile);
+            this.watch(payload.deviceId, subscribeFile);
+          }
+          resumed = await this.tryReplay(payload.lastSeq, { deviceId: payload.deviceId, maxSeq: seqBeforeHello });
+        } catch {
+          resumed = false;
+        }
+      }
+      if (!resumed) {
+        await this.subscribeSafely({ deviceId: payload.deviceId, file: subscribeFile, skipIndex: payload.wantIndex === true });
+      }
+    }
+    if (payload.deviceId) this.deviceSyncedTick.set(payload.deviceId, this.eventTick);
+    return seq;
   }
 
   expired() {
@@ -1158,22 +1577,67 @@ class RemoteControlManager {
     return true;
   }
 
-  transmitEvent(file, event) {
+  flushDeviceBatch(onlyFile = "") {
+    if (!onlyFile) this.clearTimer("deviceBatchTimer");
+    if (!this.deviceBatch.size) return;
+    for (const [targetDevice, files] of [...this.deviceBatch.entries()]) {
+      for (const [groupFile, events] of [...files.entries()]) {
+        if (onlyFile && groupFile !== onlyFile) continue;
+        files.delete(groupFile);
+        if (!events.length) continue;
+        // 定向思考流不占全局 seq、不进共享 outbox，避免干扰其他设备的序号连续性或泄漏思考内容。
+        this.deliver({ type: "events", ephemeral: true, file: groupFile, deviceId: targetDevice, events }, { toDeviceId: targetDevice })
+          .catch((error) => this.onError(error));
+      }
+      if (!files.size) this.deviceBatch.delete(targetDevice);
+    }
+  }
+
+  flushEventBatch() {
+    this.batchTimer = null;
+    this.batchImmediate = false;
+    this.lastBatchFlushAt = this.now();
+    // 先把挂起的定向思考增量排入 delivery 队列，确保它们严格早于 text_start / agent_settled 到达。
+    this.flushDeviceBatch();
+    const groups = [...this.batch.entries()];
+    this.batch.clear();
+    for (const [groupFile, events] of groups) {
+      if (!events.length) continue;
+      this.publish({ type: "events", file: groupFile, events }).catch((error) => this.onError(error));
+    }
+  }
+
+  transmitEvent(file, event, { immediate = false } = {}) {
     if (!this.pairing) return;
     const key = file || "";
     const list = this.batch.get(key) || [];
     appendMobileEvent(list, event);
     this.batch.set(key, list);
-    if (this.batchTimer) return;
-    this.batchTimer = this.later(BATCH_WINDOW_MS, () => {
-      this.batchTimer = null;
-      const groups = [...this.batch.entries()];
-      this.batch.clear();
-      for (const [groupFile, events] of groups) {
-        if (!events.length) continue;
-        this.publish({ type: "events", file: groupFile, events }).catch((error) => this.onError(error));
+    const leading = immediate || IMMEDIATE_EVENTS.has(event.type) || (this.now() - this.lastBatchFlushAt >= BATCH_WINDOW_MS);
+    if (this.batchTimer) {
+      if (leading && !this.batchImmediate) {
+        this.clearTimer("batchTimer");
+        this.batchImmediate = true;
+        this.batchTimer = this.later(0, () => this.flushEventBatch());
       }
-    });
+      return;
+    }
+    const delay = leading ? 0 : BATCH_WINDOW_MS;
+    this.batchImmediate = delay === 0;
+    this.batchTimer = this.later(delay, () => this.flushEventBatch());
+  }
+
+  /** 向开启了 streamThinking 的特定设备定向推送思考增量，未开启的设备绝不收到原文。 */
+  transmitDeviceEvent(deviceId, file, event) {
+    if (!this.pairing || !deviceId) return;
+    const byFile = this.deviceBatch.get(deviceId) || new Map();
+    const key = file || "";
+    const list = byFile.get(key) || [];
+    appendMobileEvent(list, event);
+    byFile.set(key, list);
+    this.deviceBatch.set(deviceId, byFile);
+    if (this.deviceBatchTimer) return;
+    this.deviceBatchTimer = this.later(BATCH_WINDOW_MS, () => this.flushDeviceBatch());
   }
 
   async sendSnapshot() {
@@ -1208,7 +1672,7 @@ class RemoteControlManager {
       }
       if (this.pairing !== pairing) return;
       return this.deliver({ type: "command_result", ephemeral: true, deviceId,
-        localId: String(localId || "").slice(0, 64), response });
+        localId: String(localId || "").slice(0, 64), response }, { bulk: true, toDeviceId: deviceId });
     }
     if (payload.type === "command" && payload.command?.type === "command_details") {
       const { deviceId, file, localId, command } = payload;
@@ -1222,7 +1686,7 @@ class RemoteControlManager {
       }
       // Details are fetched on expansion only. Never replay them as chat history.
       return this.deliver({ type: "command_result", ephemeral: true, deviceId,
-        localId: String(localId || "").slice(0, 64), response });
+        localId: String(localId || "").slice(0, 64), response }, { bulk: true, toDeviceId: deviceId });
     }
     if (payload.type === "command" && ["screen_status", "set_screen_mode"].includes(payload.command?.type)) {
       return this.handleScreenCommand(payload);
@@ -1231,17 +1695,28 @@ class RemoteControlManager {
     if (payload.type === "command" && payload.command?.type === "prepare_session")
       return this.prepareComposer(payload);
     if (payload.type === "request_snapshot") return this.sendSnapshot();
-    if (payload.type === "request_index") return this.publishIndex();
+    if (payload.type === "request_index") {
+      return this.publishIndex({
+        full: true,
+        forceNav: true,
+        clientRevision: payload.indexRevision,
+        deviceId: payload.deviceId || "",
+      });
+    }
     if (payload.type === "subscribe") return this.subscribeSafely(payload);
     if (payload.type === "unsubscribe") return this.unsubscribe(payload.deviceId, sessionFileOf(payload.file));
-    if (payload.type === "resync" && Number.isFinite(payload.lastSeq)) return this.replay(payload.lastSeq);
+    if (payload.type === "switch_watch") return this.switchWatch(payload);
+    if (payload.type === "resync" && Number.isFinite(payload.lastSeq)) {
+      return this.replay(payload.lastSeq, { epoch: payload.epoch, deviceId: payload.deviceId || "" });
+    }
     if (payload.type !== "command") return undefined;
     if (sessionFileOf(payload.file)) return this.handleSessionCommand(payload);
     this.syncPendingUi();
     const localId = typeof payload.localId === "string" ? payload.localId.slice(0, 64) : "";
+    const isReadAction = payload.command && (payload.command.type === "read_file" || payload.command.type === "download_file");
     try {
       if (REMOTE_ACTIONS.has(payload.command && payload.command.type)) {
-        return await this.handleRemoteAction(payload.command, localId);
+        return await this.handleRemoteAction(payload.command, localId, payload.deviceId || "");
       }
       const command = remoteCommand(payload.command, this.pendingUi);
       const response = await this.sendCommand(command);
@@ -1251,7 +1726,18 @@ class RemoteControlManager {
       }
       return await this.publish({ type: "command_result", localId, response });
     } catch (error) {
-      return await this.publish({ type: "command_result", localId, response: { success: false, error: messageOf(error) } });
+      const errorResponse = { success: false, error: messageOf(error) };
+      if (isReadAction) {
+        const deviceId = payload.deviceId || "";
+        return await this.deliver({
+          type: "command_result",
+          ephemeral: true,
+          ...(deviceId ? { deviceId } : {}),
+          localId,
+          response: errorResponse,
+        }, { bulk: true, toDeviceId: deviceId });
+      }
+      return await this.publish({ type: "command_result", localId, response: errorResponse });
     }
   }
 
@@ -1268,7 +1754,13 @@ class RemoteControlManager {
       const { cwd } = command;
       if (typeof cwd !== "string" || !cwd || !this.getProjects().includes(cwd))
         throw new Error("远程项目不在桌面项目列表中");
-      const { file, backend, bundle } = await this.prepareRemoteSession(deviceId, cwd, command.interactive === true);
+      const preferred = this.resolvedDevicePreferences(deviceId, {
+        model: command.model,
+        thinkingLevel: command.thinkingLevel,
+      });
+      const { file, backend, bundle } = preferred
+        ? await this.prepareRemoteSession(deviceId, cwd, command.interactive === true, preferred)
+        : await this.prepareRemoteSession(deviceId, cwd, command.interactive === true);
       if (!allowed() || this.deviceSubs.get(deviceId) !== page) return;
       if (!this.getProjects().includes(cwd)) throw new Error("项目已从电脑移除");
       const snapshot = this.snapshotPayload(file, bundle);
@@ -1305,18 +1797,19 @@ class RemoteControlManager {
     }
     if (this.pairing !== pairing) return;
     return this.deliver({ type: "command_result", deviceId, ephemeral: true,
-      localId: String(localId || "").slice(0, 64), response });
+      localId: String(localId || "").slice(0, 64), response }, { bulk: true, toDeviceId: deviceId });
   }
 
   async subscribeSafely(payload) {
     try {
-      return await this.subscribe(payload.deviceId, sessionFileOf(payload.file));
+      return await this.subscribe(payload.deviceId, sessionFileOf(payload.file), { skipIndex: payload.skipIndex === true });
     } catch (error) {
       return this.publish({
         type: "session_snapshot",
         file: sessionFileOf(payload.file),
         bundle: null,
         interactions: [],
+        ...(error?.code === "REMOTE_SESSION_MISSING" ? { sessionMissing: true } : {}),
         error: messageOf(error),
       });
     }
@@ -1372,11 +1865,39 @@ class RemoteControlManager {
         if (!this.setFullAccess) throw new Error("当前桌面版本不支持远程设置完全权限");
         this.setFullAccess(command.enabled, command.confirmed);
         response = { success: true, data: { fullAccess: command.enabled } };
-        this.refreshPhones();
+        const watchedFiles = [...this.watched()];
+        const allLight = watchedFiles.length > 0 && watchedFiles.every((f) => {
+          const watchers = this.watchersOf(f);
+          return watchers.length > 0 && watchers.every((id) => this.lightSettingsDevices.has(id));
+        });
+        if (allLight) {
+          for (const watchedFile of watchedFiles) {
+            let settings = { fullAccess: command.enabled };
+            try {
+              const bundle = typeof this.getSessionBundle === "function" ? await this.getSessionBundle(watchedFile) : null;
+              if (bundle?.state) settings = remoteSettings(bundle.state, bundle.thinkingLevels);
+            } catch { /* fallback to minimal fullAccess update */ }
+            await this.publish({ type: "session_settings", file: watchedFile, settings });
+          }
+        } else {
+          this.refreshPhones();
+        }
       } else if (setting && this.changeRemoteSetting) {
         const result = await this.changeRemoteSetting(file, command, allowed);
         const { bundle: changedBundle, ...clean } = result && typeof result === "object" ? result : {};
         response = clean;
+        if (response?.success && payload.deviceId) {
+          if (command.type === "set_model") {
+            const appliedModel = response.data?.settings?.model || changedBundle?.state?.model
+              || { provider: command.provider, id: command.modelId };
+            this.deviceRegistry.rememberPreferences(payload.deviceId, {
+              model: { provider: appliedModel.provider || command.provider, modelId: appliedModel.id || appliedModel.modelId || command.modelId },
+            });
+          } else if (command.type === "set_thinking_level") {
+            const appliedThinking = response.data?.settings?.thinkingLevel || command.level;
+            this.deviceRegistry.rememberPreferences(payload.deviceId, { thinkingLevel: appliedThinking });
+          }
+        }
         const nextFile = response?.success ? response.data?.file : "";
         if (allowed() && nextFile === file) {
           const settings = response.data?.settings;
@@ -1394,6 +1915,7 @@ class RemoteControlManager {
             await this.sendSessionSnapshot(file);
           }
         } else if (allowed() && nextFile && nextFile !== file) {
+          this.invalidateNavCache();
           if (changedBundle && this.lightSettingsDevices.has(payload.deviceId)) {
             this.watch(payload.deviceId, nextFile);
             response = {
@@ -1404,9 +1926,19 @@ class RemoteControlManager {
           this.scheduleIndex();
         }
       } else {
-        if (localId && (command.type === "prompt" || command.type === "steer")) command.__clientMessageId = localId;
+        const clientMsgId = command.clientMsgId || "";
+        if ((localId || clientMsgId) && (command.type === "prompt" || command.type === "steer")) {
+          command.__clientMessageId = clientMsgId || localId;
+        }
         const result = await this.sendCommand({ ...command, __sessionFile: file });
-        response = { success: !!result?.success, error: result?.error };
+        const disposition = result?.data?.disposition;
+        response = {
+          success: !!result?.success,
+          error: result?.error,
+          ...((clientMsgId || disposition)
+            ? { data: { ...(clientMsgId ? { clientMsgId } : {}), ...(disposition ? { disposition } : {}) } }
+            : {}),
+        };
       }
       if (response && response.success && command.type === "extension_ui_response") {
         this.pendingUi.delete(command.id);
@@ -1418,29 +1950,47 @@ class RemoteControlManager {
         type: "command_result",
         file,
         localId,
-        response: { success: false, error: messageOf(error) },
+        response: {
+          success: false,
+          ...(error?.code === "REMOTE_SESSION_MISSING" ? { sessionMissing: true } : {}),
+          error: messageOf(error),
+        },
       });
     }
   }
 
-  async replay(lastSeq) {
-    const missed = this.outbox.filter((entry) => entry.seq > lastSeq);
-    if (!missed.length || missed.length >= OUTBOX_LIMIT || missed[0].seq !== lastSeq + 1) return this.greetMobile();
+  async tryReplay(lastSeq, { deviceId = "", maxSeq = this.seq } = {}) {
+    if (lastSeq >= maxSeq) return true;
+    const missed = this.outbox.filter((entry) => entry.seq > lastSeq && entry.seq <= maxSeq);
+    if (!missed.length || missed.length >= OUTBOX_LIMIT || missed[0].seq !== lastSeq + 1) return false;
     for (const entry of missed) {
+      if (["device_ready", "device_rejected", "revoked"].includes(entry.type)) continue;
+      if (entry.deviceId && deviceId && entry.deviceId !== deviceId) continue;
       try {
-        await this.deliver(entry);
+        await this.deliver(entry, deviceId ? { toDeviceId: deviceId } : null);
       } catch (error) {
         this.onError(error);
-        return this.greetMobile();
+        return false;
       }
     }
+    return true;
+  }
+
+  async replay(lastSeq, { epoch = "", deviceId = "" } = {}) {
+    if (epoch && epoch !== this.epoch) return this.greetMobile();
+    const ok = await this.tryReplay(lastSeq, { deviceId });
+    if (!ok) return this.greetMobile();
     return undefined;
   }
 
   async requireListedSession(file) {
     const session = this.listedSession ? await this.listedSession(file)
       : safeNavigation(await this.getNavigation()).sessions.find(item => item.file === file);
-    if (!session?.cwd) throw new TypeError("远程会话不在桌面会话列表中");
+    if (!session?.cwd) {
+      const error = new TypeError("远程会话不在桌面会话列表中");
+      error.code = "REMOTE_SESSION_MISSING";
+      throw error;
+    }
     return session;
   }
 
@@ -1451,9 +2001,13 @@ class RemoteControlManager {
   }
 
   /** 由桌面会话池单独创建，不打断本地导航。旧客户端适配器仍可走原有接口。 */
-  async createSession(cwd) {
+  async createSession(cwd, deviceId = "", preferred = null) {
+    this.invalidateNavCache();
+    const resolvedPref = this.resolvedDevicePreferences(deviceId, preferred);
     if (this.createRemoteSession) {
-      const result = await this.createRemoteSession(cwd);
+      const result = resolvedPref
+        ? await this.createRemoteSession(cwd, resolvedPref.model || null, resolvedPref.thinkingLevel || null)
+        : await this.createRemoteSession(cwd);
       this.scheduleIndex();
       return result;
     }
@@ -1466,27 +2020,37 @@ class RemoteControlManager {
     return { file, cwd: sessionFileOf(bundle && bundle.cwd) || cwd };
   }
 
-  async handleRemoteAction(input, localId = "") {
+  async handleRemoteAction(input, localId = "", deviceId = "") {
     const isEdit = input && input.type === "edit_message";
     const isRead = input && (input.type === "read_file" || input.type === "download_file");
     try {
       const [rawBundle, rawNavigation] = await Promise.all([
         isEdit ? this.getSnapshot() : null,
-        isRead ? this.requireListedSession(input.file).then(session => ({ sessions: [session] })) : this.getNavigation(),
+        isRead ? this.requireListedSession(input.file).then(session => ({ sessions: [session] })) : this.readNavigation({ force: true }),
       ]);
       const bundle = isEdit ? remoteBundle(rawBundle) : null;
       const command = validateRemoteAction(input, safeNavigation(rawNavigation), bundle);
       let response;
       if (command.type === "switch_project") response = await this.switchProject(command.cwd);
-      else if (command.type === "switch_session") response = await this.switchSession(command.file);
-      else if (command.type === "new_session") response = await this.createSession(command.cwd);
+      else if (command.type === "switch_session") { this.invalidateNavCache(); response = await this.switchSession(command.file); }
+      else if (command.type === "new_session") response = await this.createSession(command.cwd, deviceId, command.preferred || null);
       else if (command.type === "read_file") response = await this.readProjectFile(command);
       else if (command.type === "download_file") response = await this.readProjectFileChunk(command);
-      else response = await this.editMessage(command);
+      else { this.invalidateNavCache(); response = await this.editMessage(command); }
+      if (isRead) {
+        // 文件预览与分块下载只给请求设备，绝不进入 outbox 挤掉流式事件或广播给其他手机。
+        await this.deliver({
+          type: "command_result",
+          ephemeral: true,
+          ...(deviceId ? { deviceId } : {}),
+          localId,
+          response: { success: true, data: response },
+        }, { bulk: true, toDeviceId: deviceId });
+        return undefined;
+      }
       await this.publish({ type: "command_result", localId, response: { success: true, data: response } });
       if (command.type === "new_session" && this.createRemoteSession) return undefined;
-      // 读文件不改变桌面状态，没必要顺带推一份快照回去。
-      if (!isEdit && !isRead) return this.sendSnapshot();
+      if (!isEdit) return this.sendSnapshot();
       return undefined;
     } finally {
       if (isEdit) {
@@ -1509,10 +2073,48 @@ class RemoteControlManager {
   }
 
   /** 所有频道的事件都进索引，只有手机正在查看的会话才推流。 */
-  forwardChannelEvent({ sessionFile, cwd, event }) {
+  forwardChannelEvent({ sessionFile, cwd, backend, event }) {
     if (!event || !this.pairing) return;
     if (event.type === "extension_ui_request" && !["confirm", "select", "input", "editor"].includes(event.method)) return;
     const file = sessionFileOf(sessionFile);
+    if (event.type === "session_meta_update") {
+      if (file && this.sessionIndex.updateMeta(file, { title: event.title, backend: event.backend || backend })) {
+        this.invalidateNavCache();
+        this.scheduleIndex();
+      }
+      if (!this.mobileCount) {
+        if (file) this.unwatchedFileTick.set(file, ++this.eventTick);
+        return;
+      }
+      const mirror = !this.mountSession && this.isActive(file);
+      const watching = this.isWatched(file);
+      if (!mirror && !watching) {
+        if (file) this.unwatchedFileTick.set(file, ++this.eventTick);
+        return;
+      }
+      if (mirror || watching) {
+        const rawSettings = event.settings || (event.model || event.thinkingLevel || event.acpMode
+          ? {
+            ...(event.backend ? { backend: event.backend } : {}),
+            ...(event.model ? { model: event.model } : {}),
+            ...(event.thinkingLevel !== undefined ? { thinkingLevel: event.thinkingLevel } : {}),
+            ...(event.acpMode !== undefined ? { acpMode: event.acpMode } : {}),
+            ...(Array.isArray(event.acpModes) ? { acpModes: event.acpModes } : {}),
+          }
+          : null);
+        const settings = rawSettings ? remoteSettings(rawSettings, event.thinkingLevels, { partial: true }) : null;
+        const payload = {
+          type: "session_meta_update",
+          file,
+          ...(typeof event.title === "string" && event.title.trim() ? { title: event.title.trim().slice(0, 200) } : {}),
+          ...(settings ? { settings } : {}),
+        };
+        if (payload.title || payload.settings) {
+          this.publish(payload).catch((error) => this.onError(error));
+        }
+      }
+      return;
+    }
     const command = this.commandDetails.record(file, event, cwd);
     if (file && this.sessionIndex.ingest(file, event)) this.scheduleIndex();
     if (event.type === "extension_ui_request" && event.id) {
@@ -1525,23 +2127,106 @@ class RemoteControlManager {
       this.pendingUi.delete(event.id);
       this.scheduleIndex();
     }
-    if (event.type === "agent_settled") {
+    if (event.type === "agent_settled" || event.type === "__rpc_exit__") {
+      this.turnState.delete(file);
       this.scheduleIndex();
-      if (!event.aborted) this.notify("settled", file);
+      if (event.type === "agent_settled" && !event.aborted) this.notify("settled", file);
     }
-    if (!this.mobileCount) return;
+    if (!this.mobileCount) {
+      if (file) this.unwatchedFileTick.set(file, ++this.eventTick);
+      return;
+    }
     const mirror = !this.mountSession && this.isActive(file);
     const watching = this.isWatched(file);
     if (event.type === "session_start") {
+      this.invalidateNavCache();
       this.scheduleIndex();
       if (mirror) this.sendSnapshot().catch((error) => this.onError(error));
       else if (watching) this.sendSessionSnapshot(file).catch((error) => this.onError(error));
+      else if (file) this.unwatchedFileTick.set(file, ++this.eventTick);
       return;
     }
-    if (mirror || watching) {
-      const view = mobileEvent(event, cwd, null, command);
-      if (view) this.transmitEvent(file, view);
+    if (!mirror && !watching) {
+      if (file) this.unwatchedFileTick.set(file, ++this.eventTick);
+      return;
     }
+
+    let state = this.turnState.get(file);
+    if (event.type === "agent_start" || (event.type === "message_start" && event.message?.role === "assistant")) {
+      state = { streamedText: false, thinkingBytes: 0, lastPhase: "", lastPhaseLabel: "", lastPhaseTarget: "" };
+      this.turnState.set(file, state);
+    } else if (!state) {
+      state = { streamedText: false, thinkingBytes: 0, lastPhase: "", lastPhaseLabel: "", lastPhaseTarget: "" };
+      this.turnState.set(file, state);
+    }
+    if (event.type === "message_update" && event.assistantMessageEvent?.type === "text_delta" && event.assistantMessageEvent.delta) {
+      state.streamedText = true;
+    }
+
+    const watchers = this.watchersOf(file);
+    const anyTurnPhase = watchers.some((id) => this.deviceCaps.get(id)?.turnPhase === true);
+    if (anyTurnPhase) {
+      const phase = mobileTurnPhase(event, cwd, this.now());
+      if (phase) {
+        const samePhase = phase.phase === state.lastPhase
+          && (phase.phase !== "tool" || (phase.label === state.lastPhaseLabel && (phase.target || "") === state.lastPhaseTarget));
+        if (!samePhase) {
+          state.lastPhase = phase.phase;
+          state.lastPhaseLabel = phase.label || "";
+          state.lastPhaseTarget = phase.target || "";
+          this.transmitEvent(file, phase);
+        }
+      }
+    }
+
+    const changeType = event.type === "message_update" ? event.assistantMessageEvent?.type : "";
+    if (changeType === "thinking_start" || changeType === "thinking_delta" || changeType === "thinking_end") {
+      const thinkingWatchers = watchers.filter((id) => this.deviceCaps.get(id)?.streamThinking === true);
+      if (thinkingWatchers.length) {
+        let allowed = true;
+        let eventToSend = event;
+        if (changeType === "thinking_delta" && typeof event.assistantMessageEvent.delta === "string") {
+          const remaining = THINKING_CAP_BYTES - state.thinkingBytes;
+          if (remaining <= 0) {
+            allowed = false;
+          } else {
+            const deltaBytes = Buffer.byteLength(event.assistantMessageEvent.delta);
+            if (deltaBytes > remaining) {
+              const clipped = Buffer.from(event.assistantMessageEvent.delta).subarray(0, remaining).toString("utf8");
+              eventToSend = { ...event, assistantMessageEvent: { ...event.assistantMessageEvent, delta: clipped } };
+              state.thinkingBytes = THINKING_CAP_BYTES;
+            } else {
+              state.thinkingBytes += deltaBytes;
+            }
+          }
+        }
+        if (allowed) {
+          const thinkingView = mobileEvent(eventToSend, cwd, null, null, { streamThinking: true });
+          if (thinkingView) {
+            for (const targetDevice of thinkingWatchers) {
+              this.transmitDeviceEvent(targetDevice, file, thinkingView);
+            }
+          }
+        }
+      }
+      return;
+    }
+
+    if (event.type === "agent_end" || event.type === "agent_settled" || event.type === "__rpc_exit__"
+        || (event.type === "message_update" && event.assistantMessageEvent?.type === "text_start")) {
+      this.flushDeviceBatch(file);
+    }
+
+    const allLightEvents = watchers.length > 0 && watchers.every((id) => this.deviceCaps.get(id)?.lightEvents === true);
+    const view = mobileEvent(event, cwd, null, command, {
+      lightEvents: allLightEvents,
+      deltaComplete: !!(allLightEvents && state.streamedText),
+      omitSelector: allLightEvents || (!!backend && backend !== "pi"),
+    });
+    if (event.type === "message_end" && event.message?.role === "assistant") {
+      state.streamedText = false;
+    }
+    if (view) this.transmitEvent(file, view);
   }
 
   syncPendingUi() {
@@ -1556,12 +2241,13 @@ class RemoteControlManager {
     // 退出只断线；只有用户主动关闭远程或撤销密钥才清除持久化配对。
     this.coordinator?.shutdown();
     this.pairingRevision += 1;
-    for (const name of ["reconnectTimer", "batchTimer", "indexTimer", "heartbeatTimer"]) this.clearTimer(name);
+    for (const name of ["reconnectTimer", "batchTimer", "deviceBatchTimer", "indexTimer", "heartbeatTimer", "resumeProbeTimer"]) this.clearTimer(name);
     this.closeSockets();
     this.pairing = null;
     this.updatePower({ wake: true });
     this.commandDetails.clear();
     for (const event of this.powerEvents) this.power?.off(event, this.onPower);
+    this.power?.off("resume", this.onResume);
   }
 }
 

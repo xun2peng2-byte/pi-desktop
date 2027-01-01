@@ -30,23 +30,67 @@ function createRemoteChannels({
     };
   }
 
-  async function resolveTarget(file, { needModels = false, needLevels = false, needState = false } = {}) {
+  function liveModelsOf(channel, cached) {
+    if (Array.isArray(cached?.models) && cached.models.length) return cached.models;
+    const acpModels = Array.isArray(channel.client?.acpState?.models) ? channel.client.acpState.models : [];
+    const googleModels = kernels?.googleModels?.() || [];
+    const codexModels = kernels?.codex?.()?.models || [];
+    const combined = [...acpModels, ...googleModels, ...codexModels];
+    return combined.length ? combined : null;
+  }
+
+  function liveLevelsOf(channel, cached) {
+    if (Array.isArray(cached?.thinkingLevels) && cached.thinkingLevels.length) return cached.thinkingLevels;
+    const acpLevels = channel.client?.acpState?.thinkingLevels;
+    if (Array.isArray(acpLevels) && acpLevels.length) return acpLevels;
+    return null;
+  }
+
+  function liveRawStateOf(channel, cached) {
+    if (cached?.state) return cached.state;
+    const acp = channel.client?.acpState;
+    if (acp) {
+      return {
+        sessionFile: channel.sessionFile,
+        sessionId: channel.sessionId || channel.client?.sessionId,
+        model: acp.currentModel || channel.settings?.model || null,
+        thinkingLevel: acp.currentThinking || channel.settings?.thinkingLevel || "off",
+        acpMode: acp.currentMode || acp.acpMode,
+        acpModes: acp.modes || acp.acpModes,
+        selectionError: acp.selectionError ?? channel.selectionError,
+      };
+    }
+    return null;
+  }
+
+  async function resolveTarget(file, { needModels = false, needLevels = false, needState = false, wantedModel = null } = {}) {
     const pooled = pool.get(file);
     if (pooled && !pooled.dead && pooled.client.running) {
       idleTarget(pooled, file);
       pooled.lastActive = now();
       const cached = pooled.bundleCache?.value;
-      const hasModels = !needModels || Array.isArray(cached?.models);
-      const hasLevels = !needLevels || Array.isArray(cached?.thinkingLevels) || !!pooled.thinkingLevelsPromise;
-      const hasState = !needState || !!cached?.state;
+      const models = liveModelsOf(pooled, cached);
+      const levelsImmediate = liveLevelsOf(pooled, cached);
+      const rawState = liveRawStateOf(pooled, cached);
+      const hasModels = !needModels
+        || (Array.isArray(cached?.models) && cached.models.length > 0)
+        || (Array.isArray(models) && wantedModel
+          && models.some(m => m.provider === wantedModel.provider && m.id === wantedModel.modelId));
+      const hasLevels = !needLevels || Array.isArray(levelsImmediate) || !!pooled.thinkingLevelsPromise;
+      const hasState = !needState || !!rawState;
       if (hasModels && hasLevels && hasState) {
-        const thinkingLevels = needLevels && !Array.isArray(cached?.thinkingLevels) && pooled.thinkingLevelsPromise
+        const thinkingLevels = needLevels && !Array.isArray(levelsImmediate) && pooled.thinkingLevelsPromise
           ? await pooled.thinkingLevelsPromise
-          : cached?.thinkingLevels;
-        const stateData = liveStateOf(pooled, cached?.state);
+          : levelsImmediate;
+        const stateData = liveStateOf(pooled, rawState);
         return {
           channel: pooled,
-          bundle: cached ? { ...cached, state: stateData, thinkingLevels } : { state: stateData, thinkingLevels },
+          bundle: {
+            ...(cached || {}),
+            ...(models ? { models } : {}),
+            state: stateData,
+            thinkingLevels,
+          },
         };
       }
     }
@@ -110,7 +154,7 @@ function createRemoteChannels({
       }
       liveState = liveStateOf(channel, rawState);
     } else {
-      const bundle = await channelBundle(channel, { stateResponse: next.stateResponse });
+      const bundle = await channelBundle(channel, { stateResponse: next.stateResponse, remote: true });
       liveState = bundle.state;
       thinkingLevels = bundle.thinkingLevels;
     }
@@ -127,7 +171,7 @@ function createRemoteChannels({
     return { file: channel.sessionFile, cwd: channel.cwd, backend: channel.backend };
   }
 
-  async function launchRemoteSession(cwd, model = null) {
+  async function launchRemoteSession(cwd, model = null, thinkingLevel = null) {
     const target = cwd || state.currentCwd;
     if (!target) throw new Error("请先在电脑上打开一个项目");
     if (!model) await kernels.prepare();
@@ -137,7 +181,12 @@ function createRemoteChannels({
       channel.remoteOnly = true;
       channel.spare = false;
     } else {
-      channel = await spawnChannel(target, { backend, initialModelId: model?.modelId, remoteOnly: true });
+      channel = await spawnChannel(target, {
+        backend,
+        initialModelId: model?.modelId,
+        ...(thinkingLevel ? { initialThinkingLevel: thinkingLevel } : {}),
+        remoteOnly: true,
+      });
     }
     if (!channel) throw new Error("没有可用的会话，请稍后再试");
     let stateResponse = channel.initialStateResponse || null;
@@ -146,6 +195,10 @@ function createRemoteChannels({
         const updated = await apply(channel, { type: "set_model", ...model });
         stateResponse = updated.stateResponse || null;
       }
+      if (thinkingLevel && channel.settings?.thinkingLevel !== thinkingLevel) {
+        const updated = await apply(channel, { type: "set_thinking_level", level: thinkingLevel }).catch(() => null);
+        if (updated?.stateResponse) stateResponse = updated.stateResponse;
+      }
       return { channel, stateResponse };
     } catch (error) {
       disposeChannel(channel, "failed mobile session");
@@ -153,13 +206,13 @@ function createRemoteChannels({
     }
   }
 
-  async function createRemoteSession(cwd, model = null) {
-    const { channel } = await launchRemoteSession(cwd, model);
+  async function createRemoteSession(cwd, model = null, thinkingLevel = null) {
+    const { channel } = await launchRemoteSession(cwd, model, thinkingLevel);
     return summary(channel);
   }
 
   async function changeRemoteSetting(file, command, allowed = () => true) {
-    const needs = command.type === "set_model" ? { needModels: true }
+    const needs = command.type === "set_model" ? { needModels: true, wantedModel: { provider: command.provider, modelId: command.modelId } }
       : command.type === "set_thinking_level" ? { needLevels: true }
       : ["set_fast_mode", "set_codex_permission", "set_acp_mode"].includes(command.type) ? { needState: true }
       : {};
@@ -209,7 +262,7 @@ function createRemoteChannels({
         if (channel.remoteOnly && channel.freshEmpty && !channel.settings?.messageCount) {
           disposeChannel(channel, "replaced empty mobile kernel");
         }
-        const nextBundle = await channelBundle(nextChannel, stateResponse ? { stateResponse } : {});
+        const nextBundle = await channelBundle(nextChannel, stateResponse ? { stateResponse, remote: true } : { remote: true });
         return { success: true, data: summary(nextChannel), bundle: nextBundle };
       }
       const updated = await apply(channel, { type: "set_model", ...resolved });

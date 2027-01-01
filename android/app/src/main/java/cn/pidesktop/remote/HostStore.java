@@ -2,6 +2,7 @@ package cn.pidesktop.remote;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Handler;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 
@@ -9,6 +10,9 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.security.KeyStore;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -18,12 +22,40 @@ import javax.crypto.spec.GCMParameterSpec;
 /** The roster is encrypted as a unit. No pairing link, session text or OAuth token is stored in clear. */
 final class HostStore extends HostRoster {
     private static final String ALIAS = "pi.remote.hosts.v1";
+    static final ExecutorService STORE_IO = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "pi-store");
+        t.setDaemon(true);
+        return t;
+    });
+    private final Context appContext;
     private final SharedPreferences prefs;
+    private volatile SecretKey cachedKey;
     private boolean loadFailed;
     private int revision;
 
     HostStore(Context context) {
-        prefs = context.getSharedPreferences("remote", Context.MODE_PRIVATE);
+        appContext = context.getApplicationContext();
+        prefs = appContext.getSharedPreferences("remote", Context.MODE_PRIVATE);
+        load();
+    }
+
+    private HostStore(Context context, boolean deferLoad) {
+        appContext = context.getApplicationContext();
+        prefs = appContext.getSharedPreferences("remote", Context.MODE_PRIVATE);
+        if (!deferLoad) load();
+    }
+
+    /** Load Keystore + encrypted roster off the main thread to avoid cold-start frame stalls. */
+    static void loadAsync(Context context, Handler main, Consumer<HostStore> callback) {
+        Context app = context.getApplicationContext();
+        STORE_IO.execute(() -> {
+            HostStore store = new HostStore(app, true);
+            store.load();
+            main.post(() -> callback.accept(store));
+        });
+    }
+
+    private void load() {
         String record = prefs.getString("pcs", "");
         if (record.isEmpty()) return;
         try {
@@ -35,7 +67,8 @@ final class HostStore extends HostRoster {
             restore(parsed);
         } catch (Exception invalidated) {
             loadFailed = true;
-            hosts.clear(); active = null;
+            hosts.clear();
+            active = null;
         }
     }
 
@@ -45,42 +78,59 @@ final class HostStore extends HostRoster {
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
         revision++;
+        cachedKey = null;
         ks.deleteEntry(ALIAS);
         prefs.edit().remove("pcs").apply();
+        SessionCache.clearAll(appContext);
         loadFailed = false;
-        hosts.clear(); active = null;
+        hosts.clear();
+        active = null;
     }
 
-    private SecretKey key(boolean create) throws Exception {
+    private synchronized SecretKey key(boolean create) throws Exception {
+        if (cachedKey != null) return cachedKey;
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
-        if (ks.containsAlias(ALIAS)) return (SecretKey) ks.getKey(ALIAS, null);
+        if (ks.containsAlias(ALIAS)) {
+            cachedKey = (SecretKey) ks.getKey(ALIAS, null);
+            return cachedKey;
+        }
         if (!create) throw new IllegalStateException();
         KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
         generator.init(new KeyGenParameterSpec.Builder(ALIAS,
                 KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setKeySize(256).build());
-        return generator.generateKey();
+        cachedKey = generator.generateKey();
+        return cachedKey;
     }
 
-    /** Encrypt an immutable roster snapshot. Metadata refreshes may only use an existing key. */
-    private String encrypt(String value, boolean create) throws Exception {
+    /** Encrypt an immutable JSON payload using the same AndroidKeyStore key (used by HostStore & SessionCache). */
+    String encryptRecord(String value, boolean create) throws Exception {
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE, key(create));
         byte[] data = cipher.doFinal(Wire.utf8(value));
         return Wire.obj("iv", Wire.encode(cipher.getIV()), "value", Wire.encode(data)).toString();
     }
 
+    /** Decrypt a record previously written with {@link #encryptRecord}. */
+    String decryptRecord(String record) throws Exception {
+        JSONObject stored = new JSONObject(record);
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.DECRYPT_MODE, key(false),
+                new GCMParameterSpec(128, Wire.decode(stored.getString("iv"))));
+        return Wire.string(cipher.doFinal(Wire.decode(stored.getString("value"))));
+    }
+
     /** Keep keystore and disk writes off the input path. A newer roster edit always wins. */
-    void saveMetadata(android.os.Handler main) {
+    void saveMetadata(Handler main) {
         int request = ++revision;
         String before = prefs.getString("pcs", null);
         try {
             String value = snapshot().toString();
-            java.util.concurrent.ForkJoinPool.commonPool().execute(() -> {
+            STORE_IO.execute(() -> {
                 try {
-                    String encrypted = encrypt(value, false);
+                    String encrypted = encryptRecord(value, false);
                     main.post(() -> {
                         if (request == revision && java.util.Objects.equals(before, prefs.getString("pcs", null)))
                             prefs.edit().putString("pcs", encrypted).apply();
@@ -94,7 +144,7 @@ final class HostStore extends HostRoster {
     @Override void save() throws Exception {
         if (loadFailed) throw new IllegalStateException();
         revision++;
-        String next = hosts.isEmpty() ? null : encrypt(snapshot().toString(), true);
+        String next = hosts.isEmpty() ? null : encryptRecord(snapshot().toString(), true);
         String previous = prefs.getString("pcs", null);
         if (!prefs.edit().putString("pcs", next).commit()) {
             prefs.edit().putString("pcs", previous).apply();

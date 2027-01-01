@@ -1208,10 +1208,17 @@ function applyPinStateUpdate(update) {
   if (!update || typeof update !== "object") return;
   let listChanged = false;
   let optionsChanged = false;
+  let missingPinned = false;
   if (Array.isArray(update.pinned)) {
     const next = new Set(update.pinned.filter(Boolean));
     if (next.size !== state.pinned.size || [...next].some((file) => !state.pinned.has(file))) listChanged = true;
     state.pinned = next;
+    for (const file of next) {
+      if (!findSessionByFile(file)) {
+        missingPinned = true;
+        break;
+      }
+    }
   }
   if (Array.isArray(update.archived)) {
     const next = new Set(update.archived.filter(Boolean));
@@ -1227,6 +1234,7 @@ function applyPinStateUpdate(update) {
   }
   if (optionsChanged) renderSidebarOptionsState();
   if (listChanged) renderSessionList();
+  if (missingPinned) refreshSessionsDebounced();
 }
 
 function showArchiveUndoToast(title, onUndo) {
@@ -1619,24 +1627,62 @@ function updateSidebarRunPhases() {
 }
 
 function applyRunningSessions(running, render = true) {
-  const items = running
+  const items = (Array.isArray(running) ? running : [])
     .filter((item) => item && item.file)
     .map((item) => ({
       file: item.file,
       cwd: item.cwd || "",
       phase: item.phase || null,
       startedAt: Number.isFinite(item.startedAt) ? item.startedAt : null,
+      title: typeof item.title === "string" ? item.title.trim() : "",
+      backend: typeof item.backend === "string" ? item.backend : "",
     }));
+  const prevRunning = state.runningSessions;
   const next = new Map(items.map((item) => [item.file, item.cwd]));
   const details = new Map(items.map((item) => [item.file, item]));
-  const membershipChanged = next.size !== state.runningSessions.size ||
-    items.some(({ file, cwd, phase }) => state.runningSessions.get(file) !== cwd ||
+  const membershipChanged = next.size !== prevRunning.size ||
+    items.some(({ file, cwd, phase }) => prevRunning.get(file) !== cwd ||
       (phase === "waiting") !== (state.runDetails.get(file)?.phase === "waiting"));
-  const detailsChanged = details.size !== state.runDetails.size || items.some(({ file, phase, startedAt }) => {
+  const detailsChanged = details.size !== state.runDetails.size || items.some(({ file, phase, startedAt, title, backend }) => {
     const old = state.runDetails.get(file);
-    return !old || old.phase !== phase || old.startedAt !== startedAt;
+    return !old || old.phase !== phase || old.startedAt !== startedAt || (old.title || "") !== title || (old.backend || "") !== backend;
   });
-  if (!membershipChanged && !detailsChanged) return;
+  let sessionsChanged = false;
+  let needsRefresh = false;
+  for (const item of items) {
+    if (String(item.file).startsWith("ephemeral-")) continue;
+    const existing = findSessionByFile(item.file);
+    const becameRunning = !prevRunning.has(item.file);
+    if (!existing) {
+      if (upsertSessionEntry({
+        file: item.file,
+        cwd: item.cwd,
+        title: item.title,
+        backend: item.backend,
+        mtime: item.startedAt || Date.now(),
+        touch: true,
+        render: false,
+      })) sessionsChanged = true;
+      needsRefresh = true;
+    } else {
+      const targetMtime = item.startedAt || (becameRunning ? Date.now() : 0);
+      const shouldTouch = becameRunning || (targetMtime > (existing.mtime || 0));
+      const shouldUpdateTitle = !!(item.title && !isGenericSessionTitle(item.title) && !existing.name && isGenericSessionTitle(existing.title));
+      const shouldUpdateBackend = !!(item.backend && !existing.backend);
+      if (shouldTouch || shouldUpdateTitle || shouldUpdateBackend) {
+        if (upsertSessionEntry({
+          file: item.file,
+          cwd: item.cwd,
+          title: item.title,
+          backend: item.backend,
+          mtime: targetMtime || Date.now(),
+          touch: shouldTouch,
+          render: false,
+        })) sessionsChanged = true;
+      }
+    }
+  }
+  if (!membershipChanged && !detailsChanged && !sessionsChanged) return;
   state.runningSessions = next;
   state.runDetails = details;
   for (const file of state.runStarts.keys()) {
@@ -1648,8 +1694,9 @@ function applyRunningSessions(running, render = true) {
   const activeRun = state.activeFile && details.get(state.activeFile);
   if (activeRun) setRunPhase(activeRun.phase, { startedAt: activeRun.startedAt });
   else if (state.activeFile && !next.has(state.activeFile)) setRunPhase(null);
-  if (render && membershipChanged) renderSessionList();
+  if (render && (membershipChanged || sessionsChanged)) renderSessionList();
   else if (render) updateSidebarRunPhases();
+  if (needsRefresh) refreshSessionsDebounced();
 }
 
 /** 启动/切换项目后拉取一次运行状态（之后由主进程推送增量更新） */
@@ -1723,34 +1770,103 @@ async function deleteSession(session) {
 // （新建空会话不插占位条目：没发消息的会话不入列表，离开时自动清理。）
 const pendingStubs = new Map(); // sessionFile -> { entry, addedAt }
 const STUB_TTL = 10 * 60 * 1000;
+const GENERIC_SESSION_TITLES = new Set(["", "会话", "未命名会话", "新会话", "(empty session)"]);
+
+function isGenericSessionTitle(title) {
+  return GENERIC_SESSION_TITLES.has(typeof title === "string" ? title.trim() : "");
+}
+
+function upsertSessionEntry({
+  file,
+  cwd = "",
+  title = "",
+  name = "",
+  backend = "",
+  mtime = null,
+  touch = true,
+  forceTitle = false,
+  render = true,
+} = {}) {
+  if (typeof file !== "string" || !file || file.startsWith("ephemeral-")) return false;
+  const cleanTitle = typeof title === "string" ? title.trim() : "";
+  const cleanName = typeof name === "string" ? name.trim() : "";
+  const resolvedMtime = Number.isFinite(mtime) && mtime > 0 ? mtime : Date.now();
+  const existing = findSessionByFile(file);
+  if (existing) {
+    let changed = false;
+    let needSort = false;
+    if (cwd && !existing.cwd) {
+      existing.cwd = cwd;
+      changed = true;
+    }
+    if (backend && !existing.backend) {
+      existing.backend = backend;
+      changed = true;
+    }
+    if (cleanName) {
+      if (existing.name !== cleanName || existing.title !== cleanName) {
+        existing.name = cleanName;
+        existing.title = cleanName;
+        changed = true;
+      }
+    } else if (cleanTitle && !isGenericSessionTitle(cleanTitle)) {
+      if (forceTitle) {
+        if (existing.name !== cleanTitle || existing.title !== cleanTitle) {
+          existing.name = cleanTitle;
+          existing.title = cleanTitle;
+          changed = true;
+        }
+      } else if (!existing.name && isGenericSessionTitle(existing.title)) {
+        existing.title = cleanTitle;
+        changed = true;
+      }
+    }
+    if (touch) {
+      const nextMtime = Math.max(existing.mtime || 0, resolvedMtime);
+      if (nextMtime > (existing.mtime || 0)) {
+        existing.mtime = nextMtime;
+        changed = true;
+        needSort = true;
+      }
+    }
+    const stub = pendingStubs.get(file);
+    if (stub && stub.entry !== existing) stub.entry = existing;
+    if (needSort) {
+      state.sessions = [...state.sessions].sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
+    }
+    if (changed && render) renderSessionList();
+    return changed;
+  }
+  const resolvedTitle = cleanName || cleanTitle || "(empty session)";
+  const entry = {
+    file,
+    id: null,
+    cwd: cwd || "",
+    timestamp: new Date(resolvedMtime).toISOString(),
+    ...(backend ? { backend } : {}),
+    name: cleanName || (forceTitle && cleanTitle && !isGenericSessionTitle(cleanTitle) ? cleanTitle : null),
+    title: resolvedTitle,
+    mtime: resolvedMtime,
+    size: 0,
+  };
+  pendingStubs.set(file, { entry, addedAt: Date.now() });
+  state.sessions = [entry, ...state.sessions].sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
+  if (render) renderSessionList();
+  return true;
+}
 
 function upsertCurrentSessionEntry(title) {
   const file = state.activeFile;
   if (!file || file.startsWith("ephemeral-")) return;
-  const now = Date.now();
-  const existing = findSessionByFile(file);
-  if (existing) {
-    existing.mtime = now;
-    if (title && !existing.name && (!existing.title || existing.title === "(empty session)")) {
-      existing.title = title;
-    }
-    // 列表按最近使用排序：提到最前
-    state.sessions = [existing, ...state.sessions.filter((s) => s !== existing)];
-  } else {
-    const entry = {
-      file,
-      id: null,
-      cwd: state.cwd,
-      timestamp: new Date(now).toISOString(),
-      name: null,
-      title: title || "(empty session)",
-      mtime: now,
-      size: 0,
-    };
-    pendingStubs.set(file, { entry, addedAt: now });
-    state.sessions = [entry, ...state.sessions];
-  }
-  renderSessionList();
+  upsertSessionEntry({
+    file,
+    cwd: state.cwd || "",
+    title: title || "",
+    backend: state.session?.backend || "",
+    mtime: Date.now(),
+    touch: true,
+    render: true,
+  });
 }
 
 /** 离开当前会话前快照：之后据此判断是否需要「空会话自动清理」
@@ -1823,14 +1939,41 @@ async function fetchSessionSnapshot() {
   const res = await api.listSessions();
   if (!res || !res.ok) return false;
   const now = Date.now();
-  // 占位条目：文件已在磁盘出现（用真实数据）或超时（从未落盘）则移除
+  const incoming = Array.isArray(res.sessions) ? res.sessions.map((session) => ({ ...session })) : [];
+  const byFile = new Map(incoming.map((session) => [session.file, session]));
+  // 占位条目：文件已在磁盘出现（用真实数据，保留已知非空标题和较新活跃时间）或超时（从未落盘）则移除
   if (pendingStubs.size) {
-    const saved = new Set(res.sessions.map(session => session.file));
     for (const [file, stub] of pendingStubs) {
-      if (now - stub.addedAt > STUB_TTL || saved.has(file)) pendingStubs.delete(file);
+      const disk = byFile.get(file);
+      if (disk) {
+        if (stub.entry) {
+          if (stub.entry.name && !disk.name) {
+            disk.name = stub.entry.name;
+            disk.title = stub.entry.title || stub.entry.name;
+          } else if (stub.entry.title && !isGenericSessionTitle(stub.entry.title) && !disk.name && isGenericSessionTitle(disk.title)) {
+            disk.title = stub.entry.title;
+          }
+          if (stub.entry.mtime && stub.entry.mtime > (disk.mtime || 0)) disk.mtime = stub.entry.mtime;
+          if (stub.entry.backend && !disk.backend) disk.backend = stub.entry.backend;
+        }
+        pendingStubs.delete(file);
+      } else if (now - stub.addedAt > STUB_TTL && !state.runningSessions.has(file)) {
+        pendingStubs.delete(file);
+      }
     }
   }
-  state.sessions = pendingStubs.size ? [...pendingStubs.values()].map(s => s.entry).concat(res.sessions) : res.sessions;
+  const merged = pendingStubs.size ? [...pendingStubs.values()].map((s) => s.entry).concat(incoming) : incoming;
+  for (const session of merged) {
+    const run = state.runDetails?.get(session.file);
+    if (!run) continue;
+    if (run.startedAt && run.startedAt > (session.mtime || 0)) session.mtime = run.startedAt;
+    if (run.title && !isGenericSessionTitle(run.title) && !session.name && isGenericSessionTitle(session.title)) {
+      session.title = run.title;
+    }
+    if (run.backend && !session.backend) session.backend = run.backend;
+  }
+  merged.sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
+  state.sessions = merged;
   if (Array.isArray(res.pinned)) state.pinned = new Set(res.pinned);
   if (Array.isArray(res.archived)) state.archived = new Set(res.archived);
   if (typeof res.autoPin === "boolean") state.autoPin = res.autoPin;

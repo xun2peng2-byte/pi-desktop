@@ -65,7 +65,14 @@ function createKernelRouter({ codexKernel, antigravityAcp, getKernelMode, getLas
       }
     }
     if (provider === GOOGLE || (provider === ULTRA && targetMode === "auto")) {
-      if (!googleModels().length) await antigravityAcp?.warmStatus?.();
+      if (!googleModels().length) {
+        if (provider === GOOGLE && antigravityAcp?.canBootstrap?.()) {
+          // Preferred Antigravity ACP launches directly through the shared host;
+          // avoid burning a throwaway status probe ahead of spawnChannel.
+          return;
+        }
+        await antigravityAcp?.warmStatus?.();
+      }
     }
   }
 
@@ -93,10 +100,17 @@ function createKernelRouter({ codexKernel, antigravityAcp, getKernelMode, getLas
 
   function describe() {
     const { installed, connected, sameAccount, version, error } = codex();
+    const googleSnap = antigravityAcp?.cachedSnapshot?.() || null;
+    const googleConnected = googleSnap ? !!googleSnap.connected : googleModels().length > 0;
+    const googleInstalled = googleSnap ? !!googleSnap.installed : (googleConnected || !!antigravityAcp?.canBootstrap?.());
     return {
       mode: mode(),
       codex: { installed, connected, sameAccount, version, error },
-      google: { connected: googleModels().length > 0 },
+      google: {
+        installed: googleInstalled,
+        connected: googleConnected,
+        error: googleSnap?.error || null,
+      },
     };
   }
 

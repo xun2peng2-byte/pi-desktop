@@ -78,6 +78,28 @@ class CommandDetails {
     }
   }
 
+  backfillArgs(row, toolName, args) {
+    if (!row || !args || typeof args !== "object") return false;
+    const tool = activityToolName({ name: toolName || row.toolName });
+    const shell = COMMANDS.has(tool);
+    const nextLabel = commandLabel(toolName || row.toolName, args);
+    const nextCommand = clean(shell ? args.command || args.cmd : args.action, 1024);
+    let changed = false;
+    if (nextCommand && nextCommand !== row.command) {
+      row.command = nextCommand;
+      changed = true;
+    }
+    if (nextLabel && nextLabel !== row.label) {
+      row.label = nextLabel;
+      changed = true;
+    }
+    if (!shell && args.action) {
+      row.outputAllowed = tool === "browser" ? BROWSER_LOGS.has(args.action) && !args.includeBody : args.action !== "inspect";
+      row.canPreview = args.action === "screenshot";
+    }
+    return changed;
+  }
+
   start(file, id, name, args, time, completed) {
     const label = commandLabel(name, args);
     if (!label || !id || !file) return null;
@@ -85,7 +107,7 @@ class CommandDetails {
     const shell = COMMANDS.has(tool);
     const action = args?.action;
     const row = {
-      ref: randomUUID(), label, time, running: !completed, revision: 0, failed: false,
+      ref: randomUUID(), label, toolName: name, time, running: !completed, revision: 0, failed: false,
       command: clean(shell ? args?.command || args?.cmd : action, 1024),
       outputAllowed: shell || (tool === "browser" ? BROWSER_LOGS.has(action) && !args?.includeBody : action !== "inspect"),
       canPreview: !shell && action === "screenshot",
@@ -139,18 +161,35 @@ class CommandDetails {
       if (!row) row = this.start(file, id, event.toolName, event.args, this.now());
       return row && this.summary(row);
     }
+    if (!row && type === "tool_execution_update" && event.args) {
+      row = this.start(file, id, event.toolName, event.args, this.now());
+      if (row) {
+        const output = row.outputAllowed ? logText(event.partialResult) : "";
+        if (output) row.output = output;
+        return this.summary(row);
+      }
+    }
     if (!row?.running) return null;
     if (type === "tool_execution_end") {
+      if (event.args) this.backfillArgs(row, event.toolName, event.args);
       this.finish(row, event.result, event.isError, cwd, this.now());
       return this.summary(row);
     }
-    if (type !== "tool_execution_update" || !row.outputAllowed) return null;
-    const now = this.now();
-    if (row.lastUpdate != null && now - row.lastUpdate < 500) return null;
-    const output = logText(event.partialResult);
-    if (!output || output === row.output) return null;
-    row.output = output;
-    row.lastUpdate = now;
+    if (type !== "tool_execution_update") return null;
+    const argsChanged = event.args ? this.backfillArgs(row, event.toolName, event.args) : false;
+    let outputChanged = false;
+    if (row.outputAllowed) {
+      const now = this.now();
+      if (argsChanged || row.lastUpdate == null || now - row.lastUpdate >= 500) {
+        const output = logText(event.partialResult);
+        if (output && output !== row.output) {
+          row.output = output;
+          row.lastUpdate = now;
+          outputChanged = true;
+        }
+      }
+    }
+    if (!argsChanged && !outputChanged) return null;
     row.revision++;
     return this.summary(row);
   }

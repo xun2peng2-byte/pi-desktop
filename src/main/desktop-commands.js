@@ -3,23 +3,40 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
 
+const CACHE_TTL_MS = 30000;
 let cache;
+let refreshInflight = null;
+
+function refreshDesktopCommands() {
+  if (refreshInflight) return refreshInflight;
+  refreshInflight = (async () => {
+    const { resources } = await require("./resource-scan").scanResources();
+    const commands = [];
+    for (const type of ["skills", "prompts"]) {
+      for (const item of resources[type] || []) {
+        if (!item.enabled || item.missing || !item.path || !item.name || item.size > 128 * 1024) continue;
+        const source = type === "skills" ? "skill" : "prompt";
+        const name = (source === "skill" ? "skill:" : "") + item.name;
+        if (/[\s/\\]/.test(name) || commands.some(c => c.name === name)) continue;
+        commands.push({ name, source, description: item.desc || "", sourceInfo: { path: item.path } });
+      }
+    }
+    cache = { time: Date.now(), commands };
+    return commands;
+  })().finally(() => {
+    refreshInflight = null;
+  });
+  return refreshInflight;
+}
 
 async function desktopCommands(refresh = false) {
-  if (!refresh && cache && Date.now() - cache.time < 30000) return cache.commands;
-  const { resources } = await require("./resource-scan").scanResources();
-  const commands = [];
-  for (const type of ["skills", "prompts"]) {
-    for (const item of resources[type] || []) {
-      if (!item.enabled || item.missing || !item.path || !item.name || item.size > 128 * 1024) continue;
-      const source = type === "skills" ? "skill" : "prompt";
-      const name = (source === "skill" ? "skill:" : "") + item.name;
-      if (/[\s/\\]/.test(name) || commands.some(c => c.name === name)) continue;
-      commands.push({ name, source, description: item.desc || "", sourceInfo: { path: item.path } });
-    }
+  if (!refresh && cache) {
+    if (Date.now() - cache.time < CACHE_TTL_MS) return cache.commands;
+    // Stale-while-revalidate: serve cached commands immediately and refresh in background.
+    refreshDesktopCommands().catch(() => { /* ignore background scan failure */ });
+    return cache.commands;
   }
-  cache = { time: Date.now(), commands };
-  return commands;
+  return refreshDesktopCommands();
 }
 
 async function commandContext(message, native = []) {

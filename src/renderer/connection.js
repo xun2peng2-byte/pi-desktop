@@ -98,9 +98,14 @@ function applyConnectData(data, { retainConversation = false, adoptDraft = false
   if (!preservePreparingSend) {
     setRequestStatus(connectedStreaming ? "streaming" : "idle", { runId: data.runId || null, clientMessageId: null, error: null });
   }
+  const runDetail = state.activeFile && state.runDetails?.get ? state.runDetails.get(state.activeFile) : null;
+  const resolvedPhase = connectedStreaming
+    ? (data.liveTurn?.phase || runDetail?.phase || "thinking")
+    : null;
   setStreaming(connectedStreaming);
   queueState().running = connectedStreaming;
-  setRunPhase(connectedStreaming ? "thinking" : null);
+  if (runDetail?.startedAt) setRunPhase(resolvedPhase, { startedAt: runDetail.startedAt });
+  else setRunPhase(resolvedPhase);
   setStatusEntry("compaction", null);
   setStatusEntry("retry", null);
   state.queue = { steering: [], followUp: [] };
@@ -120,12 +125,21 @@ function applyConnectData(data, { retainConversation = false, adoptDraft = false
     resetTurnNavigator();
     buildBlocksFromMessages(data.messages || [], { ...history, isStreaming: connectedStreaming });
     rebuildChat();
+    if (connectedStreaming && data.liveTurn && typeof hydrateLiveTurn === "function") {
+      hydrateLiveTurn(data.liveTurn, { runId: data.runId || null });
+    }
     refreshRunMetrics(); // 历史块建好后重算轮/步，避免沿用上一个会话的计数
     resetSessionFileChanges();
     // 识别中的会话切走再切回：本地预渲染块在重建后恢复显示
     restorePendingVisionBlocks();
-  } else if (typeof rebindSessionFileChanges === "function") {
-    rebindSessionFileChanges(state.activeFile);
+  } else {
+    if (connectedStreaming && data.liveTurn && typeof hydrateLiveTurn === "function") {
+      hydrateLiveTurn(data.liveTurn, { runId: data.runId || null });
+      refreshRunMetrics();
+    }
+    if (typeof rebindSessionFileChanges === "function") {
+      rebindSessionFileChanges(state.activeFile);
+    }
   }
   if (retainConversation && readingRestore) restoreChatPosition(readingRestore);
   adoptLiveRunStats(); // 重挂到正在运行的会话：接管最后一轮的统计块继续实时跳动

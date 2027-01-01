@@ -90,8 +90,59 @@ function resolveEventPhase(event) {
   }
 }
 
+function extractUserTitleSnippet(message) {
+  if (!message) return "";
+  const raw = typeof messageText === "function" ? messageText(message).trim() : "";
+  if (!raw) return "";
+  if (typeof isAutoContinueMessage === "function" && isAutoContinueMessage(raw)) return "";
+  const parsed = typeof parseUserMessage === "function" ? parseUserMessage(raw) : { text: raw };
+  const visible = String(parsed?.text || raw).trim();
+  if (visible) return visible.split("\n")[0].slice(0, 120);
+  const refs = [
+    ...(Array.isArray(parsed?.contextReferences) ? parsed.contextReferences : []),
+    ...(Array.isArray(parsed?.databaseReferences) ? parsed.databaseReferences : []),
+  ]
+    .map((ref) => String(ref?.label || ref?.name || "").trim())
+    .filter(Boolean);
+  return refs.length ? refs.map((label) => `@${label}`).join(" ").slice(0, 120) : "";
+}
+
 function handleBackgroundSessionEvent(__sf, eventFile, event) {
-  if (event.type === "extension_ui_request" && ["select", "confirm", "input", "editor"].includes(event.method)) {
+  if (event.type === "agent_start") {
+    const existing = typeof findSessionByFile === "function" ? findSessionByFile(__sf) : null;
+    const run = state.runDetails?.get(__sf);
+    if (typeof upsertSessionEntry === "function") {
+      upsertSessionEntry({
+        file: __sf,
+        cwd: existing?.cwd || run?.cwd || "",
+        title: existing ? "" : (run?.title || ""),
+        backend: existing?.backend || run?.backend || "",
+        mtime: run?.startedAt || Date.now(),
+        touch: true,
+        render: true,
+      });
+    }
+    if (typeof refreshSessionsDebounced === "function") refreshSessionsDebounced();
+  } else if (event.type === "message_start" && event.message?.role === "user") {
+    const snippet = extractUserTitleSnippet(event.message);
+    const existing = typeof findSessionByFile === "function" ? findSessionByFile(__sf) : null;
+    const run = state.runDetails?.get(__sf);
+    if (run && snippet && SESSION_TITLE_FALLBACK.has(String(run.title || "").trim())) {
+      run.title = snippet;
+    }
+    if (typeof upsertSessionEntry === "function") {
+      upsertSessionEntry({
+        file: __sf,
+        cwd: existing?.cwd || run?.cwd || "",
+        title: snippet,
+        backend: existing?.backend || run?.backend || "",
+        mtime: Number.isFinite(event.message.timestamp) ? event.message.timestamp : Date.now(),
+        touch: true,
+        render: true,
+      });
+    }
+    if (typeof refreshSessionsDebounced === "function") refreshSessionsDebounced();
+  } else if (event.type === "extension_ui_request" && ["select", "confirm", "input", "editor"].includes(event.method)) {
     notifyDone();
     NotificationCenter.showApproval({ sessionFile: __sf, sessionTitle: sessionTitleOf(__sf) });
   } else if (event.type === "agent_settled" || event.type === "auto_retry_failed") {
@@ -306,6 +357,19 @@ function handleMessageStartEvent(event, meta = {}) {
           status: "completed",
         };
         appendBlock(userBlock);
+        if (state.activeFile && typeof upsertSessionEntry === "function") {
+          const snippet = extractUserTitleSnippet(message);
+          upsertSessionEntry({
+            file: state.activeFile,
+            cwd: state.cwd || "",
+            title: snippet,
+            backend: state.session?.backend || "",
+            mtime: Number.isFinite(message.timestamp) ? message.timestamp : Date.now(),
+            touch: true,
+            render: true,
+          });
+          if (typeof refreshSessionsDebounced === "function") refreshSessionsDebounced();
+        }
       }
       // steer 插队提问：上一段统计先定格，再为本问题另起一段
       if (runSummary && runSummary.statsBlock && !runSummary.statsBlock.finalized) finalizeRunStats({});
@@ -638,7 +702,7 @@ function handleEvent(raw) {
   }
 
   // 用户主动停止后的迟到事件防线：既按 __runId 拦截，也拦截停止后未开启新 agent_start 的旧流式事件。
-  if (event.type !== "agent_start" && !String(event.type || "").startsWith("__")) {
+  if (event.type !== "agent_start" && event.type !== "session_meta_update" && !String(event.type || "").startsWith("__")) {
     if (__runId && state.suppressedRunIds && state.suppressedRunIds.has(__runId)) return;
     if (
       (!__sf || __sf === state.activeFile) &&
@@ -692,6 +756,69 @@ function handleEvent(raw) {
   // 置顶列表与自动置顶开关跨窗口同步（主窗口、小窗、手机远程发消息共享同一份状态）。
   if (event.type === "__pin_state__") {
     if (typeof applyPinStateUpdate === "function") applyPinStateUpdate(event);
+    return;
+  }
+
+  // 远程或后台会话新建/更新：立即在侧栏对齐条目并延迟刷新磁盘快照。
+  if (event.type === "__sessions_changed__") {
+    const changedFile = event.file || __sf;
+    if (changedFile && typeof upsertSessionEntry === "function") {
+      const existing = typeof findSessionByFile === "function" ? findSessionByFile(changedFile) : null;
+      const run = state.runDetails?.get(changedFile);
+      const incomingTitle = [event.name, event.title, event.sessionName]
+        .find((value) => typeof value === "string" && value.trim())?.trim() || "";
+      if (run && incomingTitle && SESSION_TITLE_FALLBACK.has(String(run.title || "").trim())) {
+        run.title = incomingTitle;
+      }
+      upsertSessionEntry({
+        file: changedFile,
+        cwd: event.cwd || existing?.cwd || run?.cwd || "",
+        title: incomingTitle,
+        name: typeof event.name === "string" ? event.name.trim() : "",
+        backend: event.backend || existing?.backend || run?.backend || "",
+        mtime: Number.isFinite(event.mtime) ? event.mtime : Date.now(),
+        touch: true,
+        forceTitle: !!(typeof event.name === "string" && event.name.trim()),
+        render: true,
+      });
+    } else if (typeof renderSessionList === "function") {
+      renderSessionList();
+    }
+    if (typeof refreshSessionsDebounced === "function") refreshSessionsDebounced();
+    return;
+  }
+
+  // 会话元数据更新（如 Antigravity ACP 自动生成标题）：前台与后台会话均实时更新侧栏与顶栏标题。
+  if (event.type === "session_meta_update") {
+    const targetFile = __sf || event.file || state.activeFile;
+    const nextTitle = [event.name, event.title, event.sessionName]
+      .find((value) => typeof value === "string" && value.trim())?.trim() || "";
+    if (targetFile && nextTitle) {
+      const existing = typeof findSessionByFile === "function" ? findSessionByFile(targetFile) : null;
+      const run = state.runDetails?.get(targetFile);
+      if (run) run.title = nextTitle;
+      if (typeof upsertSessionEntry === "function") {
+        upsertSessionEntry({
+          file: targetFile,
+          cwd: event.cwd || existing?.cwd || run?.cwd || (targetFile === state.activeFile ? (state.cwd || "") : ""),
+          title: nextTitle,
+          name: nextTitle,
+          backend: event.backend || existing?.backend || run?.backend || "",
+          mtime: existing?.mtime || run?.startedAt || Date.now(),
+          touch: false,
+          forceTitle: true,
+          render: true,
+        });
+      }
+      if (targetFile === state.activeFile) {
+        if (state.session) state.session = { ...state.session, sessionName: nextTitle };
+        if (typeof els !== "undefined" && els?.sessionName && (typeof document === "undefined" || document.activeElement !== els.sessionName)) {
+          els.sessionName.value = nextTitle;
+        }
+        if (typeof updateSessionIdentity === "function") updateSessionIdentity();
+        if (typeof window !== "undefined" && window.WorkspaceTabs) window.WorkspaceTabs.render();
+      }
+    }
     return;
   }
 

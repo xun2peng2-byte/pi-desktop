@@ -7,9 +7,13 @@ import android.os.Looper;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
 import okhttp3.OkHttpClient;
@@ -30,15 +34,22 @@ final class Relay {
         void alive();
         /** Whether results of commands sent before an interruption are still expected. */
         boolean awaitingResults();
+        /** Optional pipelined startup hints for protocol v3 hello_device. */
+        JSONObject helloHints();
+        /** Negotiated capabilities, whether hello_device already pipelined index/subscribe, and whether epoch matched. */
+        void onConnected(JSONObject capabilities, boolean pipelined, String pipelinedFile, boolean sameEpoch);
         void receive(JSONObject payload);
         void refresh();
         void sendFailed(String id);
     }
 
-    private static final int PROBE_MS = 3000;
+    static final int PROBE_MS = 1200;
+    private static final int AUTH_TIMEOUT_MS = 6000;
+    private static final int RESYNC_DEBOUNCE_MS = 50;
+    private static final int MAX_PENDING_CATCHUP = 64;
     private static final OkHttpClient CLIENT = new OkHttpClient.Builder()
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .pingInterval(25, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
             .followRedirects(false)
             .followSslRedirects(false).build();
 
@@ -48,16 +59,19 @@ final class Relay {
     private final Wire.Host host;
     private final Wire wire;
     private final LinkedHashSet<Long> sequences = new LinkedHashSet<>();
+    private final List<JSONObject> pendingCatchup = new ArrayList<>();
     private final Runnable retry = this::connect;
-    private final Runnable sync = () -> refreshIfOnline();
+    private final Runnable sync = this::syncGap;
     private final Runnable probeTimeout = () -> reconnect("网络连接失败");
     private final Runnable authTimeout = () -> reconnect("电脑没有响应");
     private volatile WebSocket socket;
     private String epoch = "";
     private long lastSeq;
+    private long gapSinceSeq;
     private volatile long relaySeq;
     private int attempts;
-    private boolean online, closed, greeting, opening;
+    private boolean online, closed, greeting, opening, networkOffline, desktopResync;
+    private String helloSubscribedFile = "";
 
     Relay(Wire.Host computer, Listener listener) {
         this.host = computer;
@@ -65,10 +79,18 @@ final class Relay {
         this.wire = new Wire(computer);
     }
 
+    String currentEpoch() { return epoch; }
+    long currentLastSeq() { return lastSeq; }
+    boolean isNetworkOffline() { return networkOffline; }
+
     void connect() {
         if (closed) return;
+        if (networkOffline) {
+            detach();
+            listener.interrupted("等待网络连接");
+            return;
+        }
         detach();
-        lastSeq = 0;
         opening = true;
         listener.interrupted("正在连接");
         try {
@@ -86,6 +108,9 @@ final class Relay {
         online = false;
         opening = false;
         greeting = false;
+        desktopResync = false;
+        wire.setCompressDeflate(false);
+        pendingCatchup.clear();
         main.removeCallbacks(retry);
         main.removeCallbacks(sync);
         main.removeCallbacks(authTimeout);
@@ -95,8 +120,25 @@ final class Relay {
 
     /** Reconnect now instead of waiting for the backoff. */
     void restart() {
+        networkOffline = false;
         attempts = 0;
         connect();
+    }
+
+    /** Respond immediately to Android ConnectivityManager transitions. */
+    void networkChanged(boolean available) {
+        if (closed) return;
+        networkOffline = !available;
+        if (!available) {
+            detach();
+            listener.interrupted("网络已断开");
+        } else if (!online && !opening && !greeting) {
+            attempts = 0;
+            connect();
+        } else if (online) {
+            // Network switched (e.g. Wi-Fi <-> 5G); quickly verify existing socket.
+            probe();
+        }
     }
 
     void pause() { detach(); }
@@ -107,7 +149,10 @@ final class Relay {
         if (current == null) return;
         main.removeCallbacks(probeTimeout);
         main.postDelayed(probeTimeout, PROBE_MS);
-        current.send("{\"type\":\"ping\"}");
+        if (!current.send("{\"type\":\"ping\"}")) {
+            main.removeCallbacks(probeTimeout);
+            reconnect("网络连接失败");
+        }
     }
 
     void close() {
@@ -119,16 +164,36 @@ final class Relay {
     private void reconnect(String reason) {
         if (closed) return;
         detach();
-        // The first retry is immediate. Only repeated failures back off.
-        int delay = attempts == 0 ? 0 : Math.min(30, 1 << Math.min(5, attempts - 1));
+        if (networkOffline) {
+            listener.interrupted("网络已断开");
+            return;
+        }
+        // First retry is immediate; subsequent retries use capped exponential backoff + jitter.
+        long delayMs;
+        if (attempts == 0) {
+            delayMs = 0;
+        } else {
+            long baseMs = Math.min(20, 1 << Math.min(4, attempts - 1)) * 1000L;
+            delayMs = baseMs + ThreadLocalRandom.current().nextInt(0, 400);
+        }
         attempts++;
-        listener.interrupted(delay == 0 ? reason : reason + " · " + delay + " 秒后重试");
-        main.postDelayed(retry, delay * 1000L);
+        int shownSec = (int) Math.max(1, Math.round(delayMs / 1000.0));
+        listener.interrupted(delayMs == 0 ? reason : reason + " · " + shownSec + " 秒后重试");
+        main.postDelayed(retry, delayMs);
     }
 
     private void stop(String reason) {
         detach();
         listener.status(reason, false);
+    }
+
+    private void syncGap() {
+        if (!online) return;
+        if (desktopResync && !epoch.isEmpty() && gapSinceSeq > 0) {
+            send(obj("type", "resync", "lastSeq", gapSinceSeq, "epoch", epoch));
+        } else {
+            listener.refresh();
+        }
     }
 
     private void refreshIfOnline() {
@@ -145,9 +210,36 @@ final class Relay {
         } else if (!online && !greeting) {
             greeting = true;
             listener.interrupted("正在验证设备");
-            write(obj("type", "hello_device", "composer", true, "lightSettings", true, "name", Build.MODEL,
-                    "platform", "Android " + Build.VERSION.RELEASE));
-            main.postDelayed(authTimeout, 15000);
+            JSONObject caps = obj(
+                    "fastPreview", true,
+                    "deltaIndex", true,
+                    "turnPhase", true,
+                    "lightEvents", true,
+                    "resync", true,
+                    "switchWatch", true,
+                    "streamThinking", true,
+                    "compress", "deflate"
+            );
+            JSONObject hello = obj(
+                    "type", "hello_device",
+                    "protocol", 3,
+                    "composer", true,
+                    "lightSettings", true,
+                    "capabilities", caps,
+                    "name", Build.MODEL,
+                    "platform", "Android " + Build.VERSION.RELEASE
+            );
+            helloSubscribedFile = "";
+            JSONObject hints = listener.helloHints();
+            if (hints != null) {
+                for (Iterator<String> keys = hints.keys(); keys.hasNext(); ) {
+                    String k = keys.next();
+                    try { hello.put(k, hints.get(k)); } catch (Exception ignored) {}
+                }
+                helloSubscribedFile = hints.optString("subscribeFile");
+            }
+            write(hello);
+            main.postDelayed(authTimeout, AUTH_TIMEOUT_MS);
         }
     }
 
@@ -188,18 +280,57 @@ final class Relay {
                 return;
             }
             main.removeCallbacks(authTimeout);
+            String readyEpoch = value.optString("epoch");
+            boolean sameEpoch = !readyEpoch.isEmpty() && readyEpoch.equals(epoch);
+            if (online && (sameEpoch || readyEpoch.isEmpty())) {
+                if (value.has("seq")) {
+                    long n = value.optLong("seq");
+                    sequences.add(n);
+                    lastSeq = Math.max(lastSeq, n);
+                }
+                return;
+            }
+            JSONObject caps = value.optJSONObject("capabilities");
+            boolean compress = caps != null && "deflate".equals(caps.optString("compress"));
+            wire.setCompressDeflate(compress);
+            desktopResync = caps != null && caps.optBoolean("resync");
+            boolean pipelined = value.optInt("protocol") >= 3;
+            if (!readyEpoch.isEmpty() && !readyEpoch.equals(epoch)) {
+                sequences.clear();
+                epoch = readyEpoch;
+                lastSeq = 0;
+            }
+            if (value.has("seq")) {
+                long n = value.optLong("seq");
+                sequences.add(n);
+                lastSeq = Math.max(lastSeq, n);
+            }
             online = true;
             attempts = 0;
             listener.status("已连接", true);
-            listener.refresh();
+            listener.receive(value);
+            listener.onConnected(caps, pipelined, helloSubscribedFile, sameEpoch);
+            if (!pendingCatchup.isEmpty()) {
+                List<JSONObject> buffered = new ArrayList<>(pendingCatchup);
+                pendingCatchup.clear();
+                for (JSONObject item : buffered) {
+                    String itemEpoch = item.optString("epoch");
+                    if (!itemEpoch.isEmpty() && !epoch.isEmpty() && !itemEpoch.equals(epoch)) continue;
+                    payload(item);
+                }
+            }
+            return;
         }
         if (!online) return;
-        if ("command_result".equals(type) && value.optBoolean("ephemeral")
-                && host.device.equals(value.optString("deviceId"))) {
+        if (value.optBoolean("ephemeral") && host.device.equals(value.optString("deviceId", host.device))) {
             listener.receive(value);
             return;
         }
-        if (!value.has("seq")) return;
+        if (!value.has("seq")) {
+            // Protocol v3 unicast/direct responses without seq (e.g. session_index_unchanged, session_ready)
+            if (isDirectType(type)) listener.receive(value);
+            return;
+        }
         String current = value.optString("epoch");
         if (!current.equals(epoch)) {
             sequences.clear();
@@ -210,12 +341,30 @@ final class Relay {
         if (!sequences.add(n)) return;
         if (sequences.size() > 1024) sequences.remove(sequences.iterator().next());
         if (lastSeq > 0 && n > lastSeq + 1) {
-            // Refresh state after a gap instead of replaying user commands.
+            gapSinceSeq = lastSeq;
             main.removeCallbacks(sync);
-            main.postDelayed(sync, 900);
+            main.postDelayed(sync, desktopResync ? RESYNC_DEBOUNCE_MS : 450);
         }
         lastSeq = Math.max(lastSeq, n);
         listener.receive(value);
+    }
+
+    private static boolean isDirectType(String type) {
+        return switch (type) {
+            case "session_index", "session_index_delta", "session_index_unchanged",
+                    "session_snapshot", "session_ready", "session_settings",
+                    "session_meta_update", "events", "screen_state", "command_result",
+                    "agent_status", "automation_result", "phone_notice" -> true;
+            default -> false;
+        };
+    }
+
+    private static boolean isReplayableCatchup(String type) {
+        return switch (type) {
+            case "events", "session_settings", "session_meta_update", "session_ready",
+                    "session_index_delta", "agent_status", "automation_result", "phone_notice" -> true;
+            default -> false;
+        };
     }
 
     private final class Callbacks extends WebSocketListener {
@@ -226,9 +375,9 @@ final class Relay {
         }
 
         @Override public void onOpen(WebSocket ws, Response response) {
-            // The snapshot restores the page. Missed frames matter only for unanswered commands.
+            // Always send lastRelaySeq so micro-reconnects catch up missed streaming events and results.
             ws.send(obj("type", "hello", "sessionId", host.sessionId, "role", "mobile",
-                    "deviceId", host.device, "lastRelaySeq", listener.awaitingResults() ? relaySeq : 0).toString());
+                    "deviceId", host.device, "lastRelaySeq", relaySeq).toString());
         }
 
         @Override public void onMessage(WebSocket ws, String text) {
@@ -242,6 +391,8 @@ final class Relay {
                             post(ws, () -> peer(frame.optBoolean("connected")));
                     }
                     case "presence" -> {
+                        long serverSeq = frame.optLong("relaySeq", -1);
+                        if (serverSeq >= 0 && serverSeq < relaySeq) relaySeq = serverSeq;
                         JSONArray devices = frame.getJSONArray("devices");
                         boolean desktop = false;
                         for (int i = 0; i < devices.length(); i++)
@@ -260,11 +411,17 @@ final class Relay {
                     });
                     case "data" -> {
                         read(ws, frame.getJSONObject("data"), false);
-                        relaySeq = frame.optLong("relaySeq", relaySeq);
+                        long seq = frame.optLong("relaySeq", 0);
+                        if (seq > relaySeq) relaySeq = seq;
                     }
                     case "catchup" -> {
                         JSONArray missed = frame.getJSONArray("items");
-                        for (int i = 0; i < missed.length(); i++) read(ws, missed.getJSONObject(i).getJSONObject("data"), true);
+                        for (int i = 0; i < missed.length(); i++) {
+                            JSONObject item = missed.getJSONObject(i);
+                            read(ws, item.getJSONObject("data"), true);
+                            long seq = item.optLong("relaySeq", 0);
+                            if (seq > relaySeq) relaySeq = seq;
+                        }
                     }
                     case "resync_required" -> post(ws, Relay.this::refreshIfOnline);
                 }
@@ -277,8 +434,17 @@ final class Relay {
             final JSONObject message;
             synchronized (wire) { message = wire.decrypt(envelope); }
             if (message == null) return;
-            if (!missed) post(ws, () -> payload(message));
-            else if ("command_result".equals(message.optString("type"))) post(ws, () -> listener.receive(message));
+            String type = message.optString("type");
+            if (!missed) {
+                post(ws, () -> payload(message));
+            } else if ("command_result".equals(type)) {
+                post(ws, () -> listener.receive(message));
+            } else if (isReplayableCatchup(type)) {
+                post(ws, () -> {
+                    if (online) payload(message);
+                    else if (pendingCatchup.size() < MAX_PENDING_CATCHUP) pendingCatchup.add(message);
+                });
+            }
         }
 
         @Override public void onClosing(WebSocket ws, int code, String reason) {

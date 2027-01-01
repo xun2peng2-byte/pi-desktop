@@ -635,3 +635,82 @@ test("provider-manager renders fresh cachedUsage on first paint without extra us
   });
   assert.match(elements.get("pv-agy-usage").innerHTML, /12\.3%/);
 });
+
+test("AppConfigStore persists thinkingLevels/acpModes and skips no-op antigravityAcpCache writes", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-agy-noop-cache-"));
+  try {
+    const file = path.join(dir, "config.json");
+    const store = new AppConfigStore(file);
+    let writes = 0;
+    const origWrite = store.writeFileAtomic.bind(store);
+    store.writeFileAtomic = (cfg) => { writes += 1; return origWrite(cfg); };
+
+    const snap = {
+      connected: true,
+      version: "1.6.7",
+      models: [{ provider: "antigravity-acp", id: "gemini-4-neon", name: "Neon", reasoning: true }],
+      modes: [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }],
+      thinkingLevels: ["low", "medium", "high"],
+    };
+    store.setAntigravityAcpCache(snap);
+    assert.equal(writes, 1);
+    const loaded = store.getAntigravityAcpCache();
+    assert.deepEqual(loaded.thinkingLevels, ["low", "medium", "high"]);
+    assert.deepEqual(loaded.models[0].levels, ["low", "medium", "high"]);
+    assert.equal(loaded.acpModes.length, 2);
+
+    // Writing identical snapshot must skip disk write completely.
+    store.setAntigravityAcpCache({ ...snap });
+    assert.equal(writes, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("antigravity service reuses warm shared host for refresh status and gates background usage when busy", async () => {
+  let acpSpawns = 0;
+  let usageSpawns = 0;
+  let busy = true;
+
+  const service = createAntigravityAcpService({
+    binaryPath: "/fake/agy",
+    existsSync: () => true,
+    isRuntimeBusy: () => busy,
+    now: () => 500_000,
+    setTimeoutFn: (fn) => { fn(); return { unref() {} }; },
+    clearTimeoutFn: () => {},
+    spawnFn: (_bin, args) => {
+      const proc = createFakeProc();
+      if (args[0] === "acp") {
+        acpSpawns += 1;
+        wireFakeAcpProbe(proc, { version: "1.6.7", modelId: "gemini-4-neon" });
+      } else if (args[0] === "usage") {
+        usageSpawns += 1;
+        queueMicrotask(() => {
+          proc.stdout.write(`${makeUsagePayload(0.95)}\n`);
+          proc.emit("close", 0, null);
+        });
+      }
+      return proc;
+    },
+  });
+
+  try {
+    await service.warmHost();
+    assert.equal(acpSpawns, 1);
+    const refreshed = await service.status({ refresh: true });
+    assert.equal(refreshed.connected, true);
+    assert.equal(acpSpawns, 1, "refresh status must reuse the already-warm shared host");
+
+    // While an ACP channel is busy, scheduleUsageRefresh must not spawn agy usage.
+    assert.equal(service.scheduleUsageRefresh(), false);
+    assert.equal(usageSpawns, 0);
+
+    busy = false;
+    assert.equal(service.scheduleUsageRefresh(), true);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(usageSpawns, 1);
+  } finally {
+    service.dispose();
+  }
+});

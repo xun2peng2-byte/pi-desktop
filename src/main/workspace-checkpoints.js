@@ -104,12 +104,14 @@ class WorkspaceCheckpoints {
   }
 
   // 只检查将写入临时索引的文件。不能先 git add 再检查，否则大对象已经进入仓库。
+  // 返回 { fits: boolean, dirtyCount: number }，工作区完全干净时可跳过 git add -A。
   async fitsGitBudget(root, pathspec, env) {
     const output = await this.gitCommand(
       ["ls-files", "-z", "--modified", "--others", "--exclude-standard", "--", pathspec],
       root, { env, timeoutMs: 1500 });
     const files = output.split("\0").filter(Boolean);
-    if (files.length > 3000) return false;
+    if (files.length > 3000) return { fits: false, dirtyCount: files.length };
+    if (!files.length) return { fits: true, dirtyCount: 0 };
     let total = 0;
     for (let start = 0; start < files.length; start += 32) {
       const entries = await Promise.all(files.slice(start, start + 32).map(async file => {
@@ -119,19 +121,33 @@ class WorkspaceCheckpoints {
       for (const entry of entries) {
         if (!entry?.isFile()) continue;
         total += entry.size;
-        if (entry.size > MAX_GIT_FILE || total > MAX_GIT_CHANGES) return false;
+        if (entry.size > MAX_GIT_FILE || total > MAX_GIT_CHANGES) return { fits: false, dirtyCount: files.length };
       }
     }
-    return true;
+    return { fits: true, dirtyCount: files.length };
+  }
+
+  async resolveGitContext(cwd) {
+    // 合并 --show-toplevel 与 --git-path index 为单次 git 调用，减少一次 Windows 子进程开销。
+    const res = await this.git.runGit(["rev-parse", "--show-toplevel", "--git-path", "index"], cwd);
+    if (res.code !== 0) return null;
+    const lines = res.stdout.trim().split(/\r?\n/).filter(Boolean);
+    if (!lines.length) return null;
+    const root = lines[0].trim();
+    const indexPath = (lines[1] || "").trim();
+    return { root, indexPath };
   }
 
   async snapshot(cwd, label) {
-    const root = await this.git.repoRoot(cwd);
+    const gitCtx = await this.resolveGitContext(cwd);
+    const root = gitCtx ? gitCtx.root : await this.git.repoRoot(cwd);
     if (!root) {
       return local.backup(cwd, this.dataDir).catch(error => { this.logger(error.message); return null; });
     }
-    const resolvedRoot = await this.fs.promises.realpath(root).catch(() => this.path.resolve(root));
-    const resolvedCwd = await this.fs.promises.realpath(cwd).catch(() => this.path.resolve(cwd));
+    const [resolvedRoot, resolvedCwd] = await Promise.all([
+      this.fs.promises.realpath(root).catch(() => this.path.resolve(root)),
+      this.fs.promises.realpath(cwd).catch(() => this.path.resolve(cwd)),
+    ]);
     const relative = this.path.relative(resolvedRoot, resolvedCwd);
     if (relative === ".." || relative.startsWith(`..${this.path.sep}`) || this.path.isAbsolute(relative)) return null;
     const pathspec = relative ? relative.replace(/\\/g, "/") : ".";
@@ -140,8 +156,10 @@ class WorkspaceCheckpoints {
     const env = { GIT_INDEX_FILE: index, GIT_LITERAL_PATHSPECS: "1" };
     const ref = `refs/pi-desktop/checkpoints/${crypto.randomUUID().replace(/-/g, "")}`;
     try {
-      const indexPath = (await this.gitCommand(["rev-parse", "--git-path", "index"], root)).trim();
-      const sourceIndex = this.path.isAbsolute(indexPath) ? indexPath : this.path.resolve(root, indexPath);
+      const indexPath = gitCtx?.indexPath || (await this.gitCommand(["rev-parse", "--git-path", "index"], root)).trim();
+      const sourceIndex = this.path.isAbsolute(indexPath)
+        ? indexPath
+        : this.path.resolve(gitCtx?.indexPath ? cwd : root, indexPath);
       try {
         await this.fs.promises.copyFile(sourceIndex, index);
       } catch (error) {
@@ -149,11 +167,15 @@ class WorkspaceCheckpoints {
         const head = await this.git.runGit(["rev-parse", "--verify", "HEAD"], root);
         await this.gitCommand(head.code === 0 ? ["read-tree", "HEAD"] : ["read-tree", "--empty"], root, { env });
       }
-      if (!await this.fitsGitBudget(root, pathspec, env)) {
+      const budget = await this.fitsGitBudget(root, pathspec, env);
+      if (!budget.fits) {
         this.logger("工作区变更过大，跳过本次检查点");
         return null;
       }
-      await this.gitCommand(["add", "-A", "--", pathspec], root, { env, timeoutMs: 2000 });
+      // 仅当有未暂存/已删除/未跟踪改动时才调用 git add -A（ls-files --modified 已包含已删除跟踪文件）。
+      if (budget.dirtyCount > 0) {
+        await this.gitCommand(["add", "-A", "--", pathspec], root, { env, timeoutMs: 2000 });
+      }
       const tree = (await this.gitCommand(["write-tree"], root, { env })).trim();
       const identity = {
         ...env,

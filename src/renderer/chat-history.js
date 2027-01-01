@@ -761,3 +761,136 @@ function buildBlocksFromMessages(messages, options) {
   state.currentActivityGroup = built.lastActivityGroup;
   replayTodoFromMessages(messages, { reset: true });
 }
+
+function cloneLiveAssistantMessage(message) {
+  if (!message || typeof message !== "object") return null;
+  const content = Array.isArray(message.content)
+    ? message.content.map((part) => {
+      if (!part || typeof part !== "object") return part;
+      return {
+        ...part,
+        ...(part.arguments && typeof part.arguments === "object" ? { arguments: { ...part.arguments } } : {}),
+      };
+    })
+    : [];
+  return { ...message, role: "assistant", content };
+}
+
+function liveMessageCharLength(message) {
+  if (!message || !Array.isArray(message.content)) return 0;
+  let total = 0;
+  for (const part of message.content) {
+    if (!part) continue;
+    if (typeof part.text === "string") total += part.text.length;
+    else if (typeof part.thinking === "string") total += part.thinking.length;
+  }
+  return total;
+}
+
+function isLiveAssistantAtTail(assistantMessage) {
+  if (!assistantMessage || !Array.isArray(state.blocks) || !state.blocks.length) return false;
+  const lastUserIdx = state.blocks.findLastIndex((block) => block && block.kind === "user");
+  const tail = state.blocks.slice(lastUserIdx + 1);
+  const lastAssistant = tail.findLast((block) => block && block.kind === "assistant");
+  if (!lastAssistant || !lastAssistant.message || lastAssistant.streaming) return false;
+  if (assistantMessage.timestamp && lastAssistant.message.timestamp === assistantMessage.timestamp) {
+    return JSON.stringify(lastAssistant.message.content || []) === JSON.stringify(assistantMessage.content || []);
+  }
+  return false;
+}
+
+/**
+ * 中途切入正在运行的会话（如手机端发起的 Antigravity ACP 轮次）：
+ * 把主进程快照中的进行中助手消息与运行中工具恢复到当前视图，
+ * 后续增量 message_update / tool_execution_update / tool_execution_end / message_end 无缝衔接。
+ */
+function hydrateLiveTurn(liveTurn, { runId = null } = {}) {
+  if (!liveTurn || typeof liveTurn !== "object") return;
+  const assistantMessage = cloneLiveAssistantMessage(liveTurn.assistantMessage);
+  let hydratedAny = false;
+
+  if (assistantMessage && !isLiveAssistantAtTail(assistantMessage)) {
+    const hasVisibleProse = typeof PiThinkingFilter !== "undefined" && PiThinkingFilter?.visibleMessageText
+      ? !!PiThinkingFilter.visibleMessageText(assistantMessage).trim()
+      : assistantMessage.content.some((part) => part && part.type === "text" && String(part.text || "").trim());
+    if (!state.currentAssistant) {
+      if (typeof assistantMessageVisible === "function" && assistantMessageVisible(assistantMessage, { hasVisibleProse })) {
+        if (typeof closeCurrentActivityGroup === "function") closeCurrentActivityGroup();
+      }
+      const block = typeof newAssistantBlock === "function"
+        ? newAssistantBlock(assistantMessage, true)
+        : { kind: "assistant", message: assistantMessage, streaming: true };
+      block.runId = runId || state.request?.runId || null;
+      block.status = "streaming";
+      block.hasVisibleProse = hasVisibleProse;
+      if (typeof assistantMessageVisible === "function" && assistantMessageVisible(assistantMessage, { hasVisibleProse })) {
+        block.activityBoundaryApplied = true;
+      }
+      state.currentAssistant = block;
+      appendBlock(block);
+      hydratedAny = true;
+    } else if (!state.currentAssistant.frozen) {
+      if (liveMessageCharLength(assistantMessage) > liveMessageCharLength(state.currentAssistant.message)) {
+        state.currentAssistant.message = assistantMessage;
+        if (hasVisibleProse) state.currentAssistant.hasVisibleProse = true;
+        rerenderBlock(state.currentAssistant);
+        hydratedAny = true;
+      }
+    }
+  }
+
+  const activeTools = Array.isArray(liveTurn.activeTools) ? liveTurn.activeTools : [];
+  for (const tool of activeTools) {
+    if (!tool || typeof tool !== "object") continue;
+    const toolCallId = tool.toolCallId || tool.id;
+    if (!toolCallId) continue;
+    const toolName = tool.toolName || tool.name || "tool";
+    const args = (tool.args && typeof tool.args === "object" ? { ...tool.args }
+      : (tool.arguments && typeof tool.arguments === "object" ? { ...tool.arguments } : {}));
+    const partialOutput = tool.partialResult != null && typeof resultText === "function"
+      ? resultText(tool.partialResult)
+      : (typeof tool.partialResult === "string" ? tool.partialResult : "");
+    const partialDetails = (tool.partialResult && typeof tool.partialResult === "object" && tool.partialResult.details) || null;
+    const startedAt = Number.isFinite(tool.startedAt) ? tool.startedAt : Date.now();
+    let block = state.toolBlocks.get(toolCallId);
+    if (!block) {
+      block = {
+        id: typeof nextBlockId === "function" ? nextBlockId() : undefined,
+        kind: "tool",
+        toolCallId,
+        name: toolName,
+        args,
+        status: "running",
+        startedAt,
+        lastActivityAt: Date.now(),
+        duration: null,
+        output: partialOutput,
+        details: partialDetails,
+        streaming: false,
+      };
+      state.toolBlocks.set(toolCallId, block);
+      if (typeof isPlanCardBlock === "function" && isPlanCardBlock(block)) {
+        if (typeof closeCurrentActivityGroup === "function") closeCurrentActivityGroup();
+        appendBlock(block);
+      } else if (typeof appendToolBlock === "function") {
+        appendToolBlock(block, { startedAt });
+      } else {
+        appendBlock(block);
+      }
+      hydratedAny = true;
+    } else {
+      if (block.status === "waiting") block.status = "running";
+      if (!block.startedAt) block.startedAt = startedAt;
+      if (partialOutput && !block.output) block.output = partialOutput;
+      if (partialDetails && !block.details) block.details = partialDetails;
+      rerenderBlock(block, { scroll: false });
+      hydratedAny = true;
+    }
+    if (typeof liveToolCalls !== "undefined" && liveToolCalls?.add) liveToolCalls.add(toolCallId);
+  }
+
+  if (hydratedAny) {
+    state.activeMsgCount = Math.max(state.activeMsgCount || 0, 1);
+    if (typeof updateRunIndicator === "function") updateRunIndicator();
+  }
+}

@@ -1,10 +1,14 @@
 package cn.pidesktop.remote;
 
 import android.graphics.Rect;
+import android.graphics.Typeface;
 import android.os.Build;
 import android.os.SystemClock;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.PopupWindow;
 import android.widget.ScrollView;
@@ -15,21 +19,21 @@ import android.window.OnBackInvokedDispatcher;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 import static cn.pidesktop.remote.Ui.M;
 import static cn.pidesktop.remote.Ui.W;
 
 /**
- * A small menu above the composer, leaving the text visible. It never takes window focus, so the keyboard, the cursor and
- * any text being composed stay as they are. Plugins and skills load on their own page.
+ * Composer menus and grouped Model/Kernel bottom sheet with Antigravity official login status.
  */
 final class ComposerMenu {
     enum Kind { ADD, PROJECT, PERMISSION, MODEL, EFFORT }
     private static final int WIDTH = 232, WIDE = 272, MAX_HEIGHT = 300, MIN_HEIGHT = 108, REOPEN_GUARD_MS = 300;
-    /** From Android 16 on, back arrives as a callback. Older versions send it as a key. */
     static final boolean BACK_CALLBACK = Build.VERSION.SDK_INT >= 36;
     private final MainActivity a;
     private final Chat chat;
@@ -39,13 +43,12 @@ final class ComposerMenu {
     private final LinearLayout body;
     private final ScrollView scroll;
     final Kind kind;
-    /** The page that back returns to, or null on the first page. */
     private Runnable previous;
     private long closedAt;
     private boolean homeIdle;
     private OnBackInvokedCallback backCallback;
     private final Runnable resize = this::position;
-    private final View.OnLayoutChangeListener layout = (v,l,t,r,b,ol,ot,or,ob) -> position();
+    private final View.OnLayoutChangeListener layout = (v, l, t, r, b, ol, ot, or, ob) -> position();
 
     ComposerMenu(MainActivity activity, Chat owner, View anchor, Kind kind) {
         this.kind = kind;
@@ -73,6 +76,201 @@ final class ComposerMenu {
         });
     }
 
+    /** Grouped kernel/model picker bottom sheet with Antigravity login badge and quick search. */
+    static void openModelSheet(MainActivity a, Chat chat) {
+        Ui ui = a.ui;
+        Conversation data = chat.data;
+        Ui.Sheet sheet = ui.new Sheet("选择模型");
+        LinearLayout body = sheet.body;
+        ui.pad(body, 6, 0);
+
+        List<JSONObject> allModels = new ArrayList<>();
+        Set<String> dedupe = new HashSet<>();
+        boolean hasAgy = false, hasCodex = false, hasPi = false;
+        for (int i = 0; i < data.models.length(); i++) {
+            JSONObject m = data.models.optJSONObject(i);
+            if (m == null || m.optString("id").isEmpty() || m.optString("provider").isEmpty()) continue;
+            String key = m.optString("provider") + "/" + m.optString("id");
+            if (!dedupe.add(key)) continue;
+            allModels.add(m);
+            String k = kernelBucket(m.optString("provider"));
+            if ("agy".equals(k)) hasAgy = true;
+            else if ("codex".equals(k)) hasCodex = true;
+            else hasPi = true;
+        }
+
+        String activeProvider = data.model.optString("provider");
+        String activeId = data.model.optString("id");
+        String defaultBucket = kernelBucket(activeProvider);
+        if (allModels.isEmpty() || ("agy".equals(defaultBucket) && !hasAgy)
+                || ("codex".equals(defaultBucket) && !hasCodex) || ("pi".equals(defaultBucket) && !hasPi)) {
+            defaultBucket = hasAgy ? "agy" : hasCodex ? "codex" : hasPi ? "pi" : "all";
+        }
+        final String[] selectedTab = new String[]{defaultBucket};
+        final String[] filter = new String[]{""};
+
+        // Antigravity official login status banner or selectionError warning
+        JSONObject googleKernel = data.kernels != null ? data.kernels.optJSONObject("google") : null;
+        if (!data.selectionError.isEmpty() || googleKernel != null) {
+            boolean err = !data.selectionError.isEmpty()
+                    || (googleKernel != null && !googleKernel.optString("error").isEmpty());
+            boolean connected = googleKernel != null && googleKernel.optBoolean("connected");
+            String msg = !data.selectionError.isEmpty() ? data.selectionError
+                    : err ? "Antigravity 官方登录异常 · " + googleKernel.optString("error")
+                    : connected ? "Antigravity 官方登录 · 已连接"
+                    : (googleKernel != null && !googleKernel.optBoolean("installed", true))
+                    ? "电脑未检测到 Antigravity CLI" : "Antigravity 官方登录 · 未登录";
+            TextView banner = ui.add(body, ui.text(msg, 13, err ? ui.warn : connected ? ui.accent : ui.muted, true), M, W);
+            banner.setBackground(ui.shape(err ? ui.warningSurface : connected ? ui.tint : ui.soft, 14, 0));
+            ui.pad(banner, 12, 10);
+            ui.margin(banner, 6, 2, 6, 10);
+        }
+
+        // Kernel segmented tabs when more than one kernel has models
+        int kernelCount = (hasAgy ? 1 : 0) + (hasCodex ? 1 : 0) + (hasPi ? 1 : 0);
+        LinearLayout tabBar = null;
+        List<String> tabKeys = new ArrayList<>();
+        List<String> tabLabels = new ArrayList<>();
+        if (kernelCount > 1) {
+            if (hasAgy) { tabKeys.add("agy"); tabLabels.add("Antigravity"); }
+            if (hasCodex) { tabKeys.add("codex"); tabLabels.add("Codex"); }
+            if (hasPi) { tabKeys.add("pi"); tabLabels.add("Pi"); }
+            tabKeys.add("all"); tabLabels.add("全部");
+            tabBar = ui.add(body, ui.row(), M, W);
+            tabBar.setBackground(ui.shape(ui.soft, 16, 0));
+            ui.pad(tabBar, 3, 3);
+            ui.margin(tabBar, 6, 0, 6, 10);
+        }
+
+        // Optional quick search when model list is long
+        if (allModels.size() > 8) {
+            LinearLayout searchBox = ui.add(body, ui.row(), M, 42);
+            searchBox.setBackground(ui.shape(ui.soft, 14, 0));
+            ui.pad(searchBox, 12, 0);
+            ui.margin(searchBox, 6, 0, 6, 10);
+            ui.add(searchBox, ui.icon("search", ui.muted, 16), 18, 20);
+            ui.gap(searchBox, 8);
+            EditText query = ui.add(searchBox, ui.input("筛选模型"), 0, M, 1);
+            query.setSingleLine(true);
+            query.setTextSize(14);
+            // Listener attached after list container is created below.
+            searchBox.setTag(query);
+        }
+
+        LinearLayout listBox = ui.add(body, ui.col(), M, W);
+        final LinearLayout finalTabBar = tabBar;
+        Runnable renderList = () -> {
+            listBox.removeAllViews();
+            if (chat.isCodex() && ("codex".equals(selectedTab[0]) || "all".equals(selectedTab[0]))) {
+                LinearLayout speed = ui.add(listBox, ui.row(), M, 46);
+                ui.pad(speed, 12, 0);
+                speed.setBackground(ui.ripple(data.fastMode ? ui.tint : ui.soft, 14, 0));
+                ui.margin(speed, 6, 0, 6, 8);
+                ui.add(speed, ui.icon("fast", data.fastMode ? ui.accent : ui.muted, 18), 22, 22);
+                ui.gap(speed, 10);
+                ui.add(speed, ui.label(chat.speedLabel(), 14, data.fastMode ? ui.accent : ui.ink, true), 0, W, 1);
+                boolean fastOk = data.model.optBoolean("fastAvailable");
+                ui.enable(speed, fastOk);
+                speed.setOnClickListener(v -> {
+                    sheet.dialog.dismiss();
+                    if (a.current(chat)) chat.setFast(!data.fastMode);
+                });
+            }
+            String q = filter[0].toLowerCase(Locale.ROOT).trim();
+            int shown = 0;
+            for (boolean currentFirst : new boolean[]{true, false}) {
+                for (JSONObject m : allModels) {
+                    String provider = m.optString("provider"), id = m.optString("id");
+                    String bucket = kernelBucket(provider);
+                    if (!"all".equals(selectedTab[0]) && !selectedTab[0].equals(bucket)) continue;
+                    boolean active = activeProvider.equals(provider) && activeId.equals(id);
+                    if (active != currentFirst) continue;
+                    String name = m.optString("displayName", m.optString("name", id));
+                    String source = providerLabel(provider, data);
+                    if (!q.isEmpty() && !(name + " " + id + " " + source).toLowerCase(Locale.ROOT).contains(q)) continue;
+                    shown++;
+                    LinearLayout row = ui.add(listBox, ui.row(), M, W);
+                    ui.pad(row, 14, 10);
+                    row.setMinimumHeight(ui.dp(50));
+                    row.setBackground(ui.ripple(active ? ui.tint : 0, 14, 0));
+                    LinearLayout labels = ui.add(row, ui.col(), 0, W, 1);
+                    ui.add(labels, ui.text(name, 15, active ? ui.accent : ui.ink, active), M, W);
+                    String sub = source + (!name.equals(id) ? "  ·  " + id : "");
+                    ui.gap(labels, 2);
+                    ui.add(labels, ui.label(sub, 12, ui.muted, false), M, W);
+                    if (active) ui.add(row, ui.icon("check", ui.accent, 17), 22, 24);
+                    row.setOnClickListener(v -> {
+                        sheet.dialog.dismiss();
+                        if (!active && a.current(chat))
+                            chat.change(Wire.obj("type", "set_model", "provider", provider, "modelId", id));
+                    });
+                }
+            }
+            if (shown == 0) {
+                String empty = !q.isEmpty() ? "没有匹配的模型"
+                        : !data.issue.isEmpty() ? data.issue
+                        : data.ready ? "请先在电脑端登录模型服务。" : a.connectionLabel();
+                TextView h = ui.add(listBox, ui.text(empty, 13, ui.muted, false), M, W);
+                ui.pad(h, 14, 12);
+            } else {
+                TextView note = ui.add(listBox, ui.text("切换到其他内核会在同一项目新建会话，原会话保留。", 12, ui.muted, false), M, W);
+                ui.pad(note, 14, 10);
+            }
+        };
+
+        if (finalTabBar != null) {
+            for (int i = 0; i < tabKeys.size(); i++) {
+                String key = tabKeys.get(i);
+                TextView tab = ui.add(finalTabBar, ui.label(tabLabels.get(i), 13, ui.muted, false), 0, 38, 1);
+                tab.setGravity(Gravity.CENTER);
+                styleTab(ui, tab, key.equals(selectedTab[0]));
+                tab.setOnClickListener(v -> {
+                    selectedTab[0] = key;
+                    for (int n = 0; n < finalTabBar.getChildCount(); n++) {
+                        styleTab(ui, (TextView) finalTabBar.getChildAt(n), tabKeys.get(n).equals(key));
+                    }
+                    renderList.run();
+                });
+            }
+        }
+
+        for (int i = 0; i < body.getChildCount(); i++) {
+            if (body.getChildAt(i).getTag() instanceof EditText query) {
+                query.addTextChangedListener(new TextWatcher() {
+                    @Override public void beforeTextChanged(CharSequence s, int st, int c, int af) {}
+                    @Override public void onTextChanged(CharSequence s, int st, int b, int c) {}
+                    @Override public void afterTextChanged(Editable s) { filter[0] = s.toString(); renderList.run(); }
+                });
+            }
+        }
+
+        renderList.run();
+        sheet.show();
+    }
+
+    private static void styleTab(Ui ui, TextView tab, boolean active) {
+        tab.setSelected(active);
+        tab.setBackground(ui.ripple(active ? ui.bg : 0, 13, 0));
+        tab.setTextColor(active ? ui.accent : ui.muted);
+        tab.setTypeface(Typeface.create(active ? "sans-serif-medium" : "sans-serif", Typeface.NORMAL));
+    }
+
+    private static String kernelBucket(String provider) {
+        return switch (provider) {
+            case "antigravity-acp" -> "agy";
+            case "codex-app-server", "codex" -> "codex";
+            default -> "pi";
+        };
+    }
+
+    private static String providerLabel(String provider, Conversation data) {
+        return switch (provider) {
+            case "codex-app-server" -> "Codex";
+            case "antigravity-acp" -> "Antigravity";
+            default -> data.providers.optString(provider, provider);
+        };
+    }
+
     private void position() {
         if (!a.current(chat) || !anchor.isAttachedToWindow()) { close(); return; }
         Rect frame = new Rect();
@@ -81,7 +279,6 @@ final class ComposerMenu {
         anchor.getLocationOnScreen(xy);
         int gap = ui.dp(8);
         int width = Math.min(ui.dp(kind == Kind.PERMISSION || kind == Kind.MODEL || kind == Kind.PROJECT ? WIDE : WIDTH), frame.width() - 2 * gap);
-        // In landscape the menu may cover the composer, but it never closes the keyboard.
         int available = Math.max(ui.dp(MIN_HEIGHT), Math.min(ui.dp(MAX_HEIGHT), xy[1] - frame.top - 2 * gap));
         scroll.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(available, View.MeasureSpec.AT_MOST));
@@ -112,7 +309,6 @@ final class ComposerMenu {
         return row;
     }
 
-    /** A row that finishes the menu. */
     private void item(String icon, String name, boolean active, boolean enabled, Runnable tap) {
         row(icon, name, active, enabled, () -> {
             close();
@@ -124,7 +320,6 @@ final class ComposerMenu {
     void open() {
         chat.layout.addOnLayoutChangeListener(layout);
         showPage();
-        // With gesture back, the keyboard would otherwise take the event before the menu.
         if (BACK_CALLBACK && popup.isShowing()) {
             backCallback = this::back;
             a.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
@@ -132,7 +327,6 @@ final class ComposerMenu {
         }
     }
 
-    /** Fill in first-paint menus without closing them or resetting a confirmation page. */
     void refresh() {
         if (kind == Kind.ADD && previous != null) tools();
         else if (previous == null) showPage();
@@ -141,7 +335,7 @@ final class ComposerMenu {
     private void showPage() {
         switch (kind) {
             case PERMISSION -> permissions();
-            case MODEL -> models();
+            case MODEL -> { close(); openModelSheet(a, chat); }
             case EFFORT -> levels();
             case PROJECT -> projects();
             default -> home();
@@ -149,11 +343,8 @@ final class ComposerMenu {
     }
 
     boolean showing() { return popup.isShowing(); }
-
-    /** The outside touch that closed the menu also clicks the button, which must not reopen it. */
     boolean justClosed() { return SystemClock.uptimeMillis() - closedAt < REOPEN_GUARD_MS; }
 
-    /** Returns to the first page, or closes the menu from there. */
     void back() {
         if (previous != null) previous.run();
         else close();
@@ -168,7 +359,8 @@ final class ComposerMenu {
     private void permissions() {
         page(null);
         Conversation data = chat.data;
-        if (!data.ready) {
+        boolean hasCachedAcp = chat.isAcp() && data.acpModes.length() > 0;
+        if (!data.ready && !hasCachedAcp) {
             hint(data.issue.isEmpty() ? "会话权限由电脑确认" : data.issue);
             position();
             return;
@@ -194,7 +386,7 @@ final class ComposerMenu {
                     "「" + a.selected.name + "」上所有项目的 AI 都可直接执行命令、联网、读写项目外文件、调用工具和修改数据库，高危操作也不再询问。"
                             + "计划模式和数据源只读保护仍然有效，可随时关闭。",
                     "开启完全权限", () -> chat.fullAccess(true)));
-        else hint("更新电脑端 PI Desktop 后，可在这里开启完全权限。");
+        else if (data.ready) hint("更新电脑端 PI Desktop 后，可在这里开启完全权限。");
         position();
     }
 
@@ -238,52 +430,6 @@ final class ComposerMenu {
         row.setOnClickListener(v -> tap.run());
     }
 
-    private void models() {
-        page(null);
-        Conversation data = chat.data;
-        if (chat.isCodex()) {
-            LinearLayout speed = row("fast", chat.speedLabel(), false, data.model.optBoolean("fastAvailable"), this::speeds);
-            ui.add(speed, ui.icon("right", ui.muted, 16), 20, 24);
-        }
-        String provider = data.model.optString("provider"), id = data.model.optString("id");
-        Set<String> seen = new HashSet<>();
-        // The current model comes first, so it is visible without scrolling.
-        for (boolean current : new boolean[]{true, false}) {
-            for (int i = 0; i < data.models.length(); i++) {
-                JSONObject model = data.models.optJSONObject(i);
-                if (model == null || model.optString("id").isEmpty() || model.optString("provider").isEmpty()) continue;
-                boolean active = provider.equals(model.optString("provider")) && id.equals(model.optString("id"));
-                if (active == current && seen.add(model.optString("provider") + "/" + model.optString("id"))) model(model, active);
-            }
-        }
-        if (!seen.isEmpty()) hint("切换到其他内核会在同一项目新建会话，原会话保留。");
-        else if (!data.issue.isEmpty()) hint(data.issue);
-        else hint(data.ready ? "请先在电脑端登录模型服务。" : a.connectionLabel());
-        position();
-    }
-
-    private void model(JSONObject model, boolean active) {
-        String provider = model.optString("provider"), id = model.optString("id");
-        String source = switch (provider) {
-            case "codex-app-server" -> "Codex";
-            case "antigravity-acp" -> "Google";
-            default -> chat.data.providers.optString(provider, provider);
-        };
-        choice(model.optString("name", id), source, active, active ? ui.accent : ui.ink, () -> finish(() -> {
-            if (!active) chat.change(Wire.obj("type", "set_model", "provider", provider, "modelId", id));
-        }));
-    }
-
-    private void speeds() {
-        page(this::models);
-        row("back", "速度", false, true, this::models);
-        boolean fast = chat.data.fastMode;
-        choice("标准", "", !fast, fast ? ui.ink : ui.accent, () -> finish(() -> chat.setFast(false)));
-        choice("Fast", "可能更快消耗订阅额度", fast,
-                fast ? ui.accent : ui.ink, () -> finish(() -> chat.setFast(true)));
-        position();
-    }
-
     private void levels() {
         page(null);
         for (int i = 0; i < chat.data.levels.length(); i++) {
@@ -296,7 +442,6 @@ final class ComposerMenu {
         position();
     }
 
-    /** A streaming repaint must not dismiss the attachment menu or interrupt text composition. */
     void sync() {
         if (kind == Kind.ADD && previous == null && canPick()) {
             if (homeIdle != chat.available()) home();
@@ -305,12 +450,10 @@ final class ComposerMenu {
         if (!chat.available()) close();
     }
 
-    /** Attachment selection is local and remains available while the model is working. */
     private boolean canPick() {
         return a.current(chat) && (chat.unstarted() || a.usable() && chat.data.ready && !chat.busy());
     }
 
-    /** Recheck selection at tap time in case the session changed under the popup. */
     private void picker(String icon, String name, String source) {
         boolean enabled = canPick() && chat.draftState.attachments.size() < Attachment.MAX_COUNT
                 && (!source.equals("files") || chat.unstarted() || chat.data.fileUploads);
@@ -321,7 +464,6 @@ final class ComposerMenu {
         });
     }
 
-    /** Render attachment actions independently of settings that require an idle session. */
     private void home() {
         page(null);
         Conversation data = chat.data;

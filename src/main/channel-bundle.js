@@ -75,8 +75,21 @@ function mergeExtraModels(baseModels, extraModels) {
   return merged;
 }
 
+async function flushClientTranscript(client) {
+  if (!client) return;
+  const pending = [];
+  if (typeof client.transcript?.flush === "function") {
+    pending.push(Promise.resolve().then(() => client.transcript.flush()).catch(() => { /* ignore flush error */ }));
+  }
+  if (client.session?.writes && typeof client.session.writes.then === "function") {
+    pending.push(Promise.resolve(client.session.writes).catch(() => { /* ignore write queue error */ }));
+  }
+  if (pending.length) await Promise.all(pending);
+}
+
 function createChannelBundleBuilder({ fs, historyStore, readModelsConfig, getExtraModels = null, onThinkingLevels = null }) {
   async function initialChannelHistory(channel) {
+    await flushClientTranscript(channel.client);
     const file = channel.sessionFile;
     if (file && file.endsWith(".jsonl") && fs.existsSync(file)) {
       return historyStore.readInitialPage(file, { leafId: channel.leafId });
@@ -87,26 +100,10 @@ function createChannelBundleBuilder({ fs, historyStore, readModelsConfig, getExt
     return { messages, cursor: 0, hasMore: false, total: messages.length, remaining: 0 };
   }
 
-  /** 实际拉取一个会话的首屏界面数据。 */
-  async function buildChannelBundle(channel, stateResponse) {
+  /** 实际拉取一个会话的首屏界面数据。remote=true 时跳过 get_commands 与 get_session_stats。 */
+  async function buildChannelBundle(channel, stateResponse, { remote = false } = {}) {
     const c = channel.client;
     const bundleSessionFile = channel.sessionFile;
-    // 模型列表与斜杠命令按频道缓存，打开选择器时可通过 readChannelModels 更新目录。
-    // 切换模型只需重读思考级别（thinkingLevelsPromise），避免重复拉取模型目录和命令。
-    if (!channel.staticExtrasPromise) {
-      channel.staticExtrasPromise = Promise.all([
-        c.sendCommand({ type: "get_available_models" }, { timeoutMs: 30000 }),
-        c.sendCommand({ type: "get_commands" }, { timeoutMs: 30000 }),
-      ])
-        .then(([modelsRes, commandsRes]) => ({
-          models: modelsRes.success ? modelsRes.data.models : [],
-          commands: commandsRes.success ? commandsRes.data.commands : [],
-        }))
-        .catch(() => {
-          channel.staticExtrasPromise = null; // 失败下次重试
-          return { models: [], commands: [] };
-        });
-    }
     if (!channel.thinkingLevelsPromise) {
       channel.thinkingLevelsPromise = c.sendCommand({ type: "get_available_thinking_levels" }, { timeoutMs: 30000 })
         .then((levelsRes) => (levelsRes.success && Array.isArray(levelsRes.data?.levels) ? levelsRes.data.levels : ["off"]))
@@ -115,22 +112,57 @@ function createChannelBundleBuilder({ fs, historyStore, readModelsConfig, getExt
           return ["off"];
         });
     }
-    if (!channel.extrasPromise) {
-      channel.extrasPromise = Promise.all([channel.staticExtrasPromise, channel.thinkingLevelsPromise])
-        .then(([staticExtras, thinkingLevels]) => ({
-          models: staticExtras.models,
-          commands: staticExtras.commands,
-          thinkingLevels,
-        }));
+    let modelsPromise;
+    let commandsPromise;
+    if (remote) {
+      if (channel.staticExtrasPromise) {
+        modelsPromise = channel.staticExtrasPromise.then((e) => e.models);
+      } else if (Array.isArray(c.acpState?.models) && c.acpState.models.length) {
+        modelsPromise = Promise.resolve(c.acpState.models);
+      } else {
+        modelsPromise = c.sendCommand({ type: "get_available_models" }, { timeoutMs: 30000 })
+          .then((res) => (res?.success && Array.isArray(res.data?.models) ? res.data.models : []))
+          .catch(() => []);
+      }
+      commandsPromise = Promise.resolve([]);
+    } else {
+      // 模型列表与斜杠命令按频道缓存，打开选择器时可通过 readChannelModels 更新目录。
+      // 切换模型只需重读思考级别（thinkingLevelsPromise），避免重复拉取模型目录和命令。
+      if (!channel.staticExtrasPromise) {
+        channel.staticExtrasPromise = Promise.all([
+          c.sendCommand({ type: "get_available_models" }, { timeoutMs: 30000 }),
+          c.sendCommand({ type: "get_commands" }, { timeoutMs: 30000 }),
+        ])
+          .then(([modelsRes, commandsRes]) => ({
+            models: modelsRes.success ? modelsRes.data.models : [],
+            commands: commandsRes.success ? commandsRes.data.commands : [],
+          }))
+          .catch(() => {
+            channel.staticExtrasPromise = null; // 失败下次重试
+            return { models: [], commands: [] };
+          });
+      }
+      if (!channel.extrasPromise) {
+        channel.extrasPromise = Promise.all([channel.staticExtrasPromise, channel.thinkingLevelsPromise])
+          .then(([staticExtras, thinkingLevels]) => ({
+            models: staticExtras.models,
+            commands: staticExtras.commands,
+            thinkingLevels,
+          }));
+      }
+      modelsPromise = channel.extrasPromise.then((e) => e.models);
+      commandsPromise = channel.extrasPromise.then((e) => e.commands);
     }
-    const [stateRes, history, statsRes, extras] = await Promise.all([
+    const [stateRes, history, statsRes, rawModels, commands, thinkingLevels] = await Promise.all([
       Promise.resolve(stateResponse),
       initialChannelHistory(channel),
-      c.sendCommand({ type: "get_session_stats" }, { timeoutMs: 30000 }),
-      channel.extrasPromise,
+      remote ? Promise.resolve(null) : c.sendCommand({ type: "get_session_stats" }, { timeoutMs: 30000 }),
+      modelsPromise,
+      commandsPromise,
+      channel.thinkingLevelsPromise,
     ]);
-    if (typeof onThinkingLevels === "function" && Array.isArray(extras.thinkingLevels) && extras.thinkingLevels.length) {
-      try { onThinkingLevels(channel, extras.thinkingLevels); } catch { /* 持久化失败不阻断 */ }
+    if (typeof onThinkingLevels === "function" && Array.isArray(thinkingLevels) && thinkingLevels.length) {
+      try { onThinkingLevels(channel, thinkingLevels); } catch { /* 持久化失败不阻断 */ }
     }
     const stateFile = stateRes && stateRes.success && stateRes.data && stateRes.data.sessionFile;
     if (channel.sessionFile !== bundleSessionFile || (stateFile && stateFile !== bundleSessionFile)) {
@@ -148,7 +180,7 @@ function createChannelBundleBuilder({ fs, historyStore, readModelsConfig, getExt
       if (name) providerNames[id] = name;
       providerMeta[id] = { family: family || id, keyLabel };
     }
-    const models = filterConfiguredModels(extras.models, configuredProviders);
+    const models = filterConfiguredModels(rawModels, configuredProviders);
     const extra = typeof getExtraModels === "function" ? getExtraModels(channel, models) : null;
     if (extra && extra.providerNames && typeof extra.providerNames === "object") {
       Object.assign(providerNames, extra.providerNames);
@@ -160,6 +192,18 @@ function createChannelBundleBuilder({ fs, historyStore, readModelsConfig, getExt
       ? mergeExtraModels(models, filterConfiguredModels(extra.models, configuredProviders))
       : models;
     applyBuiltinProviderNames(providerNames, combinedModels);
+    const isStreaming = !!(channel.streaming || c.streaming || (stateRes && stateRes.success && stateRes.data && stateRes.data.isStreaming));
+    let liveTurn = null;
+    if (isStreaming && typeof c.getLiveTurnSnapshot === "function") {
+      const snapshot = c.getLiveTurnSnapshot();
+      if (snapshot && typeof snapshot === "object") {
+        liveTurn = {
+          phase: typeof snapshot.phase === "string" && snapshot.phase ? snapshot.phase : (channel.runPhase || "thinking"),
+          assistantMessage: snapshot.assistantMessage || null,
+          activeTools: Array.isArray(snapshot.activeTools) ? snapshot.activeTools : [],
+        };
+      }
+    }
     return {
       cwd: channel.cwd,
       integration: channel.integration || null,
@@ -174,11 +218,12 @@ function createChannelBundleBuilder({ fs, historyStore, readModelsConfig, getExt
         partialStart: history.partialStart,
         partialEnd: history.partialEnd,
       },
+      liveTurn,
       models: combinedModels,
       providerNames,
       providerMeta,
-      thinkingLevels: extras.thinkingLevels,
-      commands: extras.commands,
+      thinkingLevels,
+      commands,
       stats: statsRes && statsRes.success ? statsRes.data : null,
       errors: [stateRes]
         .filter((r) => !r || !r.success)

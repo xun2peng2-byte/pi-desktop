@@ -29,7 +29,7 @@ final class Drafts {
         Map<String, Draft> sessions = byHost.get(host);
         if (sessions == null) return;
         Draft draft = sessions.get(file);
-        if (!draft.pending() && draft.queue.isEmpty()) sessions.remove(file);
+        if (draft != null && !draft.pending() && draft.queue.isEmpty()) sessions.remove(file);
     }
 
     void move(Wire.Host host, String from, String to) {

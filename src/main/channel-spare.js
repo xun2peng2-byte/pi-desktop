@@ -16,6 +16,7 @@ function createChannelSpares(ctx) {
     smokeLog,
     getFindIdleProjectChannel,
     getPreferredBackend = null,
+    hasSharedAcpHost = null,
     channelBundle = null,
   } = ctx;
 
@@ -66,6 +67,8 @@ function createChannelSpares(ctx) {
 
   function ensureSpare(cwd) {
     const targetBackend = preferredBackend();
+    // 共享 AntigravityAcpHost 下逻辑会话懒打开耗时 <5ms，无需再预起备用进程。
+    if (targetBackend === "antigravity-acp" && typeof hasSharedAcpHost === "function" && hasSharedAcpHost()) return;
     const key = spareKey(cwd, targetBackend);
     if (!cwd || !projectNeedsSpare(cwd) || findSpare(cwd, targetBackend) || spareInflight.has(key)) return;
     // 已有空闲频道时不必再热一个：newSession 直接接管它。

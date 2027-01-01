@@ -219,3 +219,385 @@ test("ACP mappings retain path hints, tool details, fallback catalogs and metere
   assert.equal(sumPendingStepUsages([{ usage }, { usage }]).totalTokens, 30);
   assert.equal(subtractAcpUsage(usage, { input: 3, output: 4, cacheRead: 2 }).totalTokens, 6);
 });
+
+test("AntigravityAcpHost multiplexes sessions, supports lazy open/prepareServer, and recovers from crashes", async t => {
+  const { AntigravityAcpHost, AntigravityAcpServer } = require("../src/main/antigravity-acp-host");
+  const { readAcpSessionHeader, classifyAcpToolMeta } = require("../src/main/antigravity-acp-client");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-acp-host-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 4 }));
+
+  let spawns = 0;
+  let seq = 0;
+  let activeProc = null;
+  const promptsBySession = new Map();
+  const rpcCalls = [];
+
+  const createMockProc = () => {
+    spawns += 1;
+    const proc = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+    });
+    const send = (obj) => proc.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...obj })}\n`);
+    const opts = () => ["model", "thought_level", "mode"].map((id, i) => ({
+      id, category: id,
+      currentValue: ["gemini-4-neon", "high", "default"][i],
+      options: [
+        ["gemini-4-neon", "gemini-4-carbon"], ["low", "medium", "high"], ["default", "plan", "accept-edits", "auto"],
+      ][i].map((value) => ({ value, name: value })),
+    }));
+    const sessionOpts = new Map();
+    proc.kill = () => { proc.emit("exit", 0, null); proc.emit("close"); };
+    proc.stdin.setEncoding("utf8").on("data", (chunk) => {
+      for (const line of chunk.split(/\r?\n/).filter(Boolean)) {
+        const req = JSON.parse(line);
+        rpcCalls.push(req);
+        if (req.method === "initialize") {
+          send({ id: req.id, result: { agentInfo: { version: "1.6.7" }, agentCapabilities: { promptCapabilities: { image: true } } } });
+        } else if (req.method === "session/new" || req.method === "session/load") {
+          const sid = req.params.sessionId || `host-sess-${++seq}`;
+          const o = opts();
+          sessionOpts.set(sid, o);
+          send({ id: req.id, result: { sessionId: sid, configOptions: o } });
+        } else if (req.method === "session/set_config_option") {
+          const o = sessionOpts.get(req.params.sessionId) || opts();
+          const target = o.find((x) => x.id === req.params.configId);
+          if (target) target.currentValue = req.params.value;
+          send({ id: req.id, result: { configOptions: o } });
+        } else if (req.method === "session/close") {
+          send({ id: req.id, result: {} });
+        } else if (req.method === "session/prompt") {
+          promptsBySession.set(req.params.sessionId, { id: req.id, send });
+        }
+      }
+    });
+    activeProc = proc;
+    return proc;
+  };
+
+  const host = new AntigravityAcpHost(() => new AntigravityAcpServer({
+    binaryPath: process.execPath, cwd: root, spawnFn: createMockProc, useBudget: false,
+  }));
+  t.after(() => host.dispose());
+
+  const cachedSnap = {
+    connected: true, version: "1.6.7",
+    models: [
+      { provider: "antigravity-acp", id: "gemini-4-neon", name: "Neon", reasoning: true, levels: ["low", "medium", "high"] },
+      { provider: "antigravity-acp", id: "gemini-4-carbon", name: "Carbon", reasoning: true, levels: ["low", "medium", "high"] },
+    ],
+    modes: [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }],
+    thinkingLevels: ["low", "medium", "high"],
+  };
+  const fakeService = { cachedSnapshot: () => cachedSnap, cachedModels: () => cachedSnap.models };
+
+  const a = new AntigravityAcpAdapter({ sessionsRoot: root, antigravityDataDir: root, transcriptPollMs: 0, acpHost: host, antigravityAcp: fakeService });
+  const b = new AntigravityAcpAdapter({ sessionsRoot: root, antigravityDataDir: root, transcriptPollMs: 0, acpHost: host, antigravityAcp: fakeService });
+  const eventsA = [], eventsB = [];
+  a.on("event", (e) => eventsA.push(e));
+  b.on("event", (e) => eventsB.push(e));
+  t.after(() => { a.stop(); b.stop(); });
+
+  a.start({ cwd: root, initialModelId: "gemini-4-carbon", initialThinkingLevel: "medium" });
+  b.start({ cwd: root, initialModelId: "gemini-4-neon" });
+
+  // Lazy open resolves immediately from cache with ZERO process spawns and stable sessionFile.
+  const stateA = (await a.sendCommand({ type: "get_state" })).data;
+  const stateB = (await b.sendCommand({ type: "get_state" })).data;
+  assert.equal(spawns, 0);
+  assert.equal(stateA.model.id, "gemini-4-carbon");
+  assert.equal(stateB.model.id, "gemini-4-neon");
+  assert.equal(stateA.thinkingLevel, "medium");
+  assert.deepEqual(a.acpState.models[0].levels, ["low", "medium", "high"]);
+  assert.equal(a.acpState.acpMode, "default");
+
+  // prepareServer warms the single shared host once across both adapters.
+  await Promise.all([a.prepareServer(), b.prepareServer()]);
+  assert.equal(spawns, 1);
+
+  // Prompting attaches sessions on the SAME host, propagates clientMsgId, and isolates streaming updates by sessionId.
+  const resA = await a.prompt("hello A", { clientMsgId: "cid-a-1" });
+  const resB = await b.prompt("hello B", { clientMsgId: "cid-b-1" });
+  assert.equal(resA.success, true);
+  assert.equal(resB.success, true);
+  assert.equal(spawns, 1);
+  assert.equal(a.sessionFile, stateA.sessionFile, "sessionFile stays stable after lazy session/new");
+  assert.equal(eventsA.find((e) => e.type === "message_start" && e.message.role === "user").clientMsgId, "cid-a-1");
+  assert.equal(eventsA.find((e) => e.type === "message_end" && e.message.role === "user").message.clientMsgId, "cid-a-1");
+
+  const pA = promptsBySession.get(a.sessionId);
+  const pB = promptsBySession.get(b.sessionId);
+  pA.send({ method: "session/update", params: { sessionId: a.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "only-A" } } } });
+  pB.send({ method: "session/update", params: { sessionId: b.sessionId, update: { sessionUpdate: "tool_call", toolCallId: "t1", name: "grep_search", rawInput: { Query: "needle", SearchPath: path.join(root, "src") } } } });
+  pA.send({ method: "session/update", params: { sessionId: a.sessionId, update: { sessionUpdate: "session_info_update", title: "Renamed A" } } });
+  await new Promise((r) => setImmediate(r));
+
+  assert.ok(eventsA.some((e) => e.assistantMessageEvent?.delta === "only-A"));
+  assert.ok(!eventsB.some((e) => e.assistantMessageEvent?.delta === "only-A"));
+  assert.ok(eventsA.some((e) => e.type === "session_meta_update" && e.title === "Renamed A"));
+  const toolStartB = eventsB.find((e) => e.type === "tool_execution_start");
+  assert.equal(toolStartB.toolName, "grep");
+  assert.equal(toolStartB.kind, "search");
+  assert.ok(toolStartB.title);
+  assert.equal(classifyAcpToolMeta("read_url", { url: "https://example.com/docs" }, {}, root).kind, "fetch");
+
+  const doneA = once(a, "event").then(() => {});
+  pA.send({ id: pA.id, result: { stopReason: "end_turn" } });
+  pB.send({ id: pB.id, result: { stopReason: "end_turn" } });
+  await doneA;
+  await new Promise((r) => setTimeout(r, 20));
+  await a.transcript.flush();
+
+  // Verify readAcpSessionHeader skips huge base64 lines without crashing and preserves metadata.
+  fs.appendFileSync(a.sessionFile, JSON.stringify({
+    type: "message",
+    message: { role: "user", content: [{ type: "image", data: "A".repeat(8192), mimeType: "image/png" }] },
+    id: "big-img-1",
+    parentId: null,
+    timestamp: new Date().toISOString(),
+  }) + "\n");
+  const parsedHeader = await readAcpSessionHeader(a.sessionFile);
+  assert.equal(parsedHeader.lastEntryId, "big-img-1");
+  assert.equal(parsedHeader.sessionName, "Renamed A");
+  assert.equal(parsedHeader.lastModelId, "gemini-4-carbon");
+  assert.ok(parsedHeader.userMessages >= 2);
+
+  // Unexpected host crash notifies active adapters and next acquisition recovers cleanly.
+  const exitSeen = once(a, "exit");
+  activeProc.emit("exit", 1, "SIGKILL");
+  const [exitInfo] = await exitSeen;
+  assert.equal(exitInfo.intentional, false);
+  assert.equal(host.isRunning(), false);
+
+  const c = new AntigravityAcpAdapter({ sessionsRoot: root, antigravityDataDir: root, transcriptPollMs: 0, acpHost: host, antigravityAcp: fakeService });
+  t.after(() => c.stop());
+  c.start({ cwd: root });
+  await c.prepareServer();
+  assert.equal(spawns, 2);
+  assert.equal(host.isRunning(), true);
+});
+
+test("ACP abort watchdog guarantees settle when session/cancel hangs and _resumeSteer runs desktop context", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-acp-watchdog-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 4 }));
+  const proc = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+  const send = (obj) => proc.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...obj })}\n`);
+  const contextCalls = [];
+  let promptIds = [];
+  let cancelCount = 0;
+  proc.kill = () => { proc.emit("exit", 0, null); proc.emit("close"); };
+  proc.stdin.setEncoding("utf8").on("data", (chunk) => {
+    for (const line of chunk.split(/\r?\n/).filter(Boolean)) {
+      const req = JSON.parse(line);
+      if (req.method === "initialize") send({ id: req.id, result: { agentInfo: { version: "1.6.7" }, agentCapabilities: {} } });
+      else if (req.method === "session/new") send({ id: req.id, result: { sessionId: "watch-1", configOptions: [] } });
+      else if (req.method === "session/prompt") promptIds.push(req.id);
+      else if (req.method === "session/cancel") {
+        cancelCount += 1;
+        // First cancel (steer) responds normally; second cancel (abort) hangs forever to test watchdog!
+        if (cancelCount === 1) send({ id: promptIds.at(-1), result: { stopReason: "cancelled" } });
+      }
+    }
+  });
+  const desktop = {
+    attach: async () => ({ type: "http", name: "pi-desktop-session", url: "http://127.0.0.1:1/mcp/x", headers: [] }),
+    isPlan: () => false,
+    guidance: () => "",
+    context: async (msg) => { contextCalls.push(msg); return `ctx:${msg}`; },
+  };
+  const client = new AntigravityAcpAdapter({
+    sessionsRoot: root, antigravityDataDir: root, transcriptPollMs: 0,
+    abortWatchdogMs: 40, binaryPath: process.execPath, spawnFn: () => proc, desktop,
+  });
+  const events = [];
+  client.on("event", (e) => events.push(e));
+  t.after(() => client.stop());
+  client.start({ cwd: root });
+
+  await client.prompt("initial");
+  await client.steer("follow up", { clientMsgId: "steer-1" });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(contextCalls, ["initial", "follow up"], "_resumeSteer must invoke desktop.context");
+
+  const settledPromise = new Promise((resolve) => {
+    const onEv = (e) => { if (e.type === "agent_settled") { client.off("event", onEv); resolve(e); } };
+    client.on("event", onEv);
+  });
+  await client.abort();
+  const settled = await settledPromise;
+  assert.equal(settled.aborted, true);
+  assert.equal(client.streaming, false);
+  // Follow-up prompt works immediately after watchdog recovery.
+  const next = await client.prompt("after watchdog");
+  assert.equal(next.success, true);
+});
+
+test("host.dispose() settles active adapters, _resumeSteer failure emits settle, tool_execution_end keeps late args, and concurrent set_* waits for background session/load", async t => {
+  const { AntigravityAcpHost, AntigravityAcpServer } = require("../src/main/antigravity-acp-host");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-acp-reg19-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 4 }));
+
+  // 1. host.dispose() notifies active adapters (no zombie channel).
+  let releaseLoad = null;
+  const configCalls = [];
+  const createMockProc = () => {
+    const proc = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+    const send = (obj) => proc.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...obj })}\n`);
+    proc.kill = () => { proc.emit("exit", 0, null); proc.emit("close"); };
+    let sidSeq = 0;
+    const makeOpts = () => [
+      { id: "model", category: "model", currentValue: "m-one", options: [{ value: "m-one", name: "M One" }, { value: "m-two", name: "M Two" }] },
+      { id: "thought_level", category: "thought_level", currentValue: "low", options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] },
+      { id: "mode", category: "mode", currentValue: "default", options: [{ value: "default", name: "Default" }, { value: "auto", name: "Auto" }] },
+    ];
+    const sessionOpts = new Map();
+    proc.stdin.setEncoding("utf8").on("data", (chunk) => {
+      for (const line of chunk.split(/\r?\n/).filter(Boolean)) {
+        const req = JSON.parse(line);
+        if (req.method === "initialize") {
+          send({ id: req.id, result: { agentInfo: { version: "1.6.7" }, agentCapabilities: { loadSession: true } } });
+        } else if (req.method === "session/new") {
+          sidSeq += 1;
+          const sid = `reg-sid-${sidSeq}`;
+          const o = makeOpts();
+          sessionOpts.set(sid, o);
+          send({ id: req.id, result: { sessionId: sid, configOptions: o } });
+        } else if (req.method === "session/load") {
+          const sid = req.params.sessionId;
+          const o = makeOpts();
+          sessionOpts.set(sid, o);
+          releaseLoad = () => send({ id: req.id, result: { sessionId: sid, configOptions: o } });
+        } else if (req.method === "session/set_config_option") {
+          configCalls.push({ configId: req.params.configId, value: req.params.value });
+          const o = sessionOpts.get(req.params.sessionId) || makeOpts();
+          const target = o.find((item) => item.id === req.params.configId);
+          if (target) target.currentValue = req.params.value;
+          send({ id: req.id, result: { configOptions: o } });
+        } else if (req.method === "session/close") {
+          send({ id: req.id, result: {} });
+        } else if (req.method === "session/prompt") {
+          // Emit tool_call with empty rawInput, then late args in tool_call_update, then completed.
+          send({ method: "session/update", params: { sessionId: req.params.sessionId, update: { sessionUpdate: "tool_call", toolCallId: "tc-late", name: "run_command", rawInput: {} } } });
+          send({ method: "session/update", params: { sessionId: req.params.sessionId, update: { sessionUpdate: "tool_call_update", toolCallId: "tc-late", rawInput: { CommandLine: "npm test" }, status: "in_progress" } } });
+          send({ method: "session/update", params: { sessionId: req.params.sessionId, update: { sessionUpdate: "tool_call_update", toolCallId: "tc-late", status: "completed", rawOutput: "ok" } } });
+          send({ id: req.id, result: { stopReason: "end_turn" } });
+        }
+      }
+    });
+    return proc;
+  };
+  const host = new AntigravityAcpHost(() => new AntigravityAcpServer({
+    binaryPath: process.execPath, cwd: root, spawnFn: createMockProc, useBudget: false,
+  }));
+  const fakeService = {
+    cachedSnapshot: () => ({
+      connected: true,
+      version: "1.6.7",
+      models: [
+        { provider: "antigravity-acp", id: "m-one", name: "M One", reasoning: true, levels: ["low", "high"] },
+        { provider: "antigravity-acp", id: "m-two", name: "M Two", reasoning: true, levels: ["low", "high"] },
+      ],
+      modes: [{ id: "default", name: "Default" }, { id: "auto", name: "Auto" }],
+      thinkingLevels: ["low", "high"],
+    }),
+  };
+  t.after(() => host.dispose());
+
+  // Check late ACP tool args on tool_execution_end + host.dispose() exit notification.
+  const a = new AntigravityAcpAdapter({ sessionsRoot: root, antigravityDataDir: root, transcriptPollMs: 0, acpHost: host, antigravityAcp: fakeService });
+  const eventsA = [];
+  a.on("event", (e) => eventsA.push(e));
+  t.after(() => a.stop());
+  a.start({ cwd: root, initialModelId: "m-one", initialThinkingLevel: "low" });
+  const settledA = new Promise((resolve) => a.on("event", (e) => { if (e.type === "agent_settled") resolve(e); }));
+  await a.prompt("run tests");
+  await settledA;
+  const toolEnd = eventsA.find((e) => e.type === "tool_execution_end" && e.toolCallId === "tc-late");
+  assert.ok(toolEnd, "tool_execution_end emitted");
+  assert.equal(toolEnd.args?.command, "npm test", "tool_execution_end must include backfilled args");
+
+  const disposeExit = once(a, "exit");
+  host.dispose();
+  const [disposeInfo] = await disposeExit;
+  assert.equal(disposeInfo.intentional, false);
+  assert.equal(a.running, false);
+  assert.equal(a.remoteSessionReady, false);
+
+  // 2. Concurrent set_model / set_thinking_level / set_acp_mode wait for in-flight background session/load.
+  await host.warm();
+  const resumeFile = path.join(root, "resume-race.jsonl");
+  fs.writeFileSync(resumeFile, [
+    JSON.stringify({ type: "session", version: 3, id: "reg-resume-1", timestamp: new Date().toISOString(), cwd: root, acp: { backend: "antigravity-acp", sessionId: "reg-resume-1" } }),
+    JSON.stringify({ type: "model_change", id: "mc1", parentId: null, timestamp: new Date().toISOString(), provider: "antigravity-acp", modelId: "m-one" }),
+  ].join("\n") + "\n");
+  const r = new AntigravityAcpAdapter({ sessionsRoot: root, antigravityDataDir: root, transcriptPollMs: 0, acpHost: host, antigravityAcp: fakeService });
+  t.after(() => r.stop());
+  r.start({ cwd: root, resumeSessionFile: resumeFile });
+  await r.readyPromise;
+  // Background session/load is now in flight (waiting on releaseLoad).
+  await new Promise((res) => setTimeout(res, 15));
+  assert.ok(releaseLoad, "background session/load started on warm host");
+  const setModelP = r.sendCommand({ type: "set_model", modelId: "m-two" });
+  const setThinkP = r.sendCommand({ type: "set_thinking_level", level: "high" });
+  const setModeP = r.sendCommand({ type: "set_acp_mode", mode: "auto" });
+  releaseLoad();
+  const [resModel, resThink, resMode] = await Promise.all([setModelP, setThinkP, setModeP]);
+  assert.equal(resModel.success, true);
+  assert.equal(resThink.success, true);
+  assert.equal(resMode.success, true);
+  assert.equal(r.acpState.currentModel.id, "m-two");
+  assert.equal(r.acpState.currentThinking, "high");
+  assert.equal(r.acpState.currentMode, "auto");
+  assert.ok(configCalls.some((c) => c.configId === "model" && c.value === "m-two"));
+  assert.ok(configCalls.some((c) => c.configId === "thought_level" && c.value === "high"));
+  assert.ok(configCalls.some((c) => c.configId === "mode" && c.value === "auto"));
+
+  // 3. _resumeSteer() throwing inside .then() or .catch() still emits assistant error + agent_end + agent_settled.
+  for (const mode of ["then", "catch"]) {
+    const proc = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+    const send = (obj) => proc.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...obj })}\n`);
+    let lastPromptId = null;
+    proc.kill = () => { proc.emit("exit", 0, null); proc.emit("close"); };
+    proc.stdin.setEncoding("utf8").on("data", (chunk) => {
+      for (const line of chunk.split(/\r?\n/).filter(Boolean)) {
+        const req = JSON.parse(line);
+        if (req.method === "initialize") send({ id: req.id, result: { agentInfo: { version: "1.6.7" }, agentCapabilities: {} } });
+        else if (req.method === "session/new") send({ id: req.id, result: { sessionId: `steer-err-${mode}`, configOptions: [] } });
+        else if (req.method === "session/prompt") lastPromptId = req.id;
+        else if (req.method === "session/cancel") {
+          if (mode === "then") send({ id: lastPromptId, result: { stopReason: "cancelled" } });
+          else send({ id: lastPromptId, error: { code: -32000, message: "prompt failed" } });
+        }
+      }
+    });
+    let ctxCalls = 0;
+    const desktop = {
+      attach: async () => ({ type: "http", name: "pi-desktop-session", url: "http://127.0.0.1:1/mcp/e", headers: [] }),
+      isPlan: () => false,
+      guidance: () => "",
+      context: async () => {
+        ctxCalls += 1;
+        if (ctxCalls === 2) throw new Error(`steer-ctx-boom-${mode}`);
+        return "";
+      },
+    };
+    const c = new AntigravityAcpAdapter({
+      sessionsRoot: root, antigravityDataDir: root, transcriptPollMs: 0,
+      binaryPath: process.execPath, spawnFn: () => proc, desktop,
+    });
+    const evs = [];
+    c.on("event", (e) => evs.push(e));
+    t.after(() => c.stop());
+    c.start({ cwd: root });
+    await c.prompt("first");
+    const settledP = new Promise((resolve) => {
+      const onEv = (e) => { if (e.type === "agent_settled") { c.off("event", onEv); resolve(e); } };
+      c.on("event", onEv);
+    });
+    await c.steer("will throw on resume");
+    const settled = await settledP;
+    assert.match(settled.error || "", new RegExp(`steer-ctx-boom-${mode}`));
+    assert.equal(c.streaming, false);
+    assert.ok(evs.some((e) => e.type === "agent_end"));
+    assert.ok(evs.some((e) => e.type === "message_end" && e.message?.role === "assistant" && String(e.message.errorMessage || "").includes(`steer-ctx-boom-${mode}`)));
+  }
+});

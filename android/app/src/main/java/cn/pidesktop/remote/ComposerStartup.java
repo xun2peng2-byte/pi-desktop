@@ -18,9 +18,24 @@ final class ComposerStartup {
 
     /** Switch pairing. Cached display data is never used to authorize a launch. */
     void select(Wire.Host host) {
-        defaults = host == null ? null : host.composer;
+        defaults = host == null ? null : StartPage.withPreference(host.composer,
+                host.preferredProvider, host.preferredModelId, host.preferredThinking);
         projects = StartPage.projects(defaults);
         live = supported = false;
+    }
+
+    /** Persist the user's explicit model/kernel/thinking choice into both in-memory defaults and HostStore. */
+    void rememberPreference(Wire.Host host, Conversation source) {
+        if (host == null) return;
+        JSONObject base = source != null && source.ready ? StartPage.display(source, projects) : defaults;
+        JSONObject merged = StartPage.withPreference(base,
+                host.preferredProvider, host.preferredModelId, host.preferredThinking);
+        if (merged != null) {
+            defaults = merged;
+            activity.cacheComposer(merged);
+        } else {
+            activity.saveHostMetadata();
+        }
     }
 
     List<String> projects() { return new ArrayList<>(projects); }
@@ -36,10 +51,18 @@ final class ComposerStartup {
     void connected(JSONObject composer) {
         supported = composer != null;
         if (!supported) return;
-        defaults = composer;
+        Wire.Host host = activity.selected;
+        defaults = host == null ? composer : StartPage.withPreference(composer,
+                host.preferredProvider, host.preferredModelId, host.preferredThinking);
         Chat chat = activity.currentChat();
-        if (chat != null && chat.data.isPending()) StartPage.preview(chat.data, composer);
-        index(composer);
+        if (chat != null) {
+            if (chat.data.isPending()) StartPage.preview(chat.data, defaults);
+            else {
+                JSONObject k = defaults.optJSONObject("kernels");
+                if (k != null) chat.data.kernels = k;
+            }
+        }
+        index(defaults);
     }
 
     /** Apply the live order, preserving a manual selection while it remains available. */
@@ -99,6 +122,51 @@ final class ComposerStartup {
         if (interrupted) fail(chat, "连接已中断，操作未发送，请重试");
     }
 
+    /** Release an idle unstarted prepared session on background pause so returning cleanly re-prepares. */
+    void suspend(Chat chat) {
+        live = false;
+        if (chat == null || chat.data.start == null || chat.data.isPending() || chat.data.start.waiting()) return;
+        Conversation data = chat.data;
+        chat.cancelLoad();
+        data.start.reset(data.start.chosen());
+        data.file = data.draftKey();
+        data.ready = false;
+        data.issue = "";
+    }
+
+    /** Transparently replace an expired/evicted empty remote session with a fresh prepared session. */
+    void recoverMissing(Chat chat, Runnable onReady, Runnable onAbort) {
+        Conversation data = chat.data;
+        chat.cancelLoad();
+        String oldFile = data.file;
+        data.recoveredFromFile = oldFile;
+        String targetCwd = data.cwd;
+        if (!projects.isEmpty() && (targetCwd.isEmpty() || !projects.contains(targetCwd))) {
+            targetCwd = projects.get(0);
+        }
+        data.cwd = targetCwd;
+        if (data.start == null) {
+            String pendingKey = Conversation.newPendingKey();
+            activity.migrateDraft(oldFile, pendingKey);
+            data.start = new StartPage(pendingKey);
+            if (!targetCwd.isEmpty() && (projects.isEmpty() || projects.contains(targetCwd))) {
+                data.start.choose();
+            }
+            data.file = pendingKey;
+        } else {
+            data.start.reset(data.start.chosen());
+            data.file = data.draftKey();
+        }
+        data.ready = false;
+        data.issue = "";
+        if (onReady != null) data.start.enqueue(onReady, onAbort);
+        if (live) prepare(chat, true);
+        else if (!activity.usable()) {
+            data.start.reset(data.start.chosen());
+        }
+        chat.render(false);
+    }
+
     /** Only a live project list can start a channel. Legacy hosts return a file, then a separate snapshot. */
     void prepare(Chat chat) { prepare(chat, false); }
 
@@ -112,6 +180,15 @@ final class ComposerStartup {
         boolean warm = supported && !data.cwd.isEmpty();
         JSONObject command = obj("type", warm ? "prepare_session" : "new_session", "cwd", data.cwd,
                 "interactive", retry || data.start.waiting());
+        if (activity.selected != null) {
+            JSONObject prefModel = activity.selected.preferredModelJson();
+            if (prefModel != null) {
+                try { command.put("model", prefModel); } catch (Exception ignored) {}
+            }
+            if (!activity.selected.preferredThinking.isEmpty()) {
+                try { command.put("thinkingLevel", activity.selected.preferredThinking); } catch (Exception ignored) {}
+            }
+        }
         activity.fileCommand(command, result -> prepared(data, request, result));
     }
 
@@ -164,6 +241,6 @@ final class ComposerStartup {
         activity.cacheComposer(defaults);
         chat.refreshMenu();
         data.start.ready();
-        if (data.start != null && data.composerTools) chat.catalog(null);
+        // Defer composer_tools RPC until the user opens "+ -> 插件与技能" to avoid startup RTT noise.
     }
 }
