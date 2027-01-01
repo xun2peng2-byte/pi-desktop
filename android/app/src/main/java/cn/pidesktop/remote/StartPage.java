@@ -168,6 +168,7 @@ final class StartPage {
         page.levels = levels != null ? levels : new JSONArray();
         page.backend = value.optString("backend", page.model.optString("provider"));
         page.fastMode = value.optBoolean("fast", value.optBoolean("fastMode"));
+        page.swarmModeSupported = "antigravity-acp".equals(page.backend) && value.optBoolean("swarmModeSupported");
         page.permission = value.optString("acpMode", value.optString("permission", value.optString("permissionMode")));
         page.acpModes = Conversation.array(value, "acpModes");
         JSONObject providers = value.optJSONObject("providers");
@@ -188,6 +189,7 @@ final class StartPage {
                 "levels", page.levels,
                 "thinkingLevels", page.levels,
                 "fast", page.fastMode,
+                "swarmModeSupported", page.swarmModeSupported,
                 "acpMode", page.permission,
                 "acpModes", page.acpModes,
                 "providers", page.providers,

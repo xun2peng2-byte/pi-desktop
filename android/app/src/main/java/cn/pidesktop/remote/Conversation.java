@@ -12,9 +12,11 @@ import java.util.TreeMap;
 
 /** In-memory, per-session view of the public transcript. Expanded command text is kept outside this model. */
 final class Conversation {
-    private static final int MAX_THINKING_CHARS = 32768;
+    private static final int MAX_SWARM_STEPS = 24;
 
     record Picture(String path, String data, String mediaType) {}
+
+    record SwarmStep(String label, boolean running, boolean failed) {}
 
     record Step(String ref, String label, int revision, boolean running, boolean failed, boolean stopped,
                 String summary, String target, long elapsedMs) {
@@ -76,18 +78,18 @@ final class Conversation {
         final List<Picture> pictures;
         final List<String> attachments;
         final Commands commands;
-        final long time, thinkingStartMs, thinkingMs;
+        final long time, thinkingMs;
 
         Row(boolean user, boolean error, String text, List<Picture> pictures, long time) {
-            this(user, error, text, pictures, time, null, "", false, 0, 0, "");
+            this(user, error, text, pictures, time, null, "");
         }
 
         Row(boolean user, boolean error, String text, List<Picture> pictures, long time, Commands commands) {
-            this(user, error, text, pictures, time, commands, "", false, 0, 0, "");
+            this(user, error, text, pictures, time, commands, "");
         }
 
         Row(boolean user, boolean error, String text, List<Picture> pictures, long time, Commands commands,
-            String thinking, boolean thinkingActive, long thinkingStartMs, long thinkingMs, String clientMsgId) {
+            String clientMsgId) {
             this.user = user;
             this.error = error;
             this.attachments = user ? uploadedFiles(text) : Collections.emptyList();
@@ -97,10 +99,9 @@ final class Conversation {
             this.pictures = pictures;
             this.commands = commands;
             this.time = time;
-            this.thinking = thinking == null ? "" : thinking;
-            this.thinkingActive = thinkingActive;
-            this.thinkingStartMs = thinkingStartMs;
-            this.thinkingMs = thinkingMs;
+            this.thinking = "";
+            this.thinkingActive = false;
+            this.thinkingMs = 0;
             this.clientMsgId = clientMsgId == null ? "" : clientMsgId;
         }
 
@@ -119,7 +120,6 @@ final class Conversation {
             time = 0;
             thinking = "";
             thinkingActive = false;
-            thinkingStartMs = 0;
             thinkingMs = 0;
             this.clientMsgId = clientMsgId == null ? "" : clientMsgId;
         }
@@ -159,15 +159,14 @@ final class Conversation {
     private static final String PENDING = "pending:";
     String file;
     final ArrayList<Row> rows = new ArrayList<>();
+    final ArrayList<SwarmStep> swarmSteps = new ArrayList<>();
     MessageQueue queue = new MessageQueue();
     final LinkedHashMap<String, JSONObject> approvals = new LinkedHashMap<>();
     final TreeMap<Integer, StringBuilder> partial = new TreeMap<>();
-    private final StringBuilder thinkingBuf = new StringBuilder();
     JSONArray models = new JSONArray(), levels = new JSONArray();
     JSONObject model = new JSONObject(), providers = new JSONObject(), kernels = new JSONObject();
     String cwd, title, backend, effort = "", issue = "", activity = "", selectionError = "";
     String turnPhase = "", phaseLabel = "";
-    long phaseStartedAt;
     boolean running, ready, hasMore, previewOnly, lastAborted, forkSupported = true, recoveredMissing;
     String recoveredFromFile = "";
     StartPage start;
@@ -177,8 +176,7 @@ final class Conversation {
     JSONObject cursor;
     int historyVersion;
     private Row streaming;
-    private boolean started, pendingText, thinkingActive;
-    private long thinkingStartMs, thinkingElapsedMs;
+    private boolean started, pendingText;
 
     Conversation(JSONObject summary) {
         file = summary.optString("file");
@@ -238,6 +236,15 @@ final class Conversation {
             case "google" -> "Google";
             case "" -> "";
             default -> "Pi";
+        };
+    }
+
+    /** Whether the tool name belongs to native Swarm coordination tools. */
+    static boolean isSwarmTool(String toolName) {
+        if (toolName == null || toolName.isEmpty()) return false;
+        return switch (toolName.toLowerCase(Locale.ROOT).trim()) {
+            case "swarm", "post_message", "read_board", "swarm_wait" -> true;
+            default -> false;
         };
     }
 
@@ -358,10 +365,7 @@ final class Conversation {
         cursor = history != null ? history.optJSONObject("cursor") : null;
         hasMore = history != null && history.optBoolean("hasMore") && cursor != null;
         partial.clear();
-        thinkingBuf.setLength(0);
-        thinkingActive = false;
-        thinkingStartMs = 0;
-        thinkingElapsedMs = 0;
+        swarmSteps.clear();
         pendingText = false;
         streaming = null;
         started = false;
@@ -462,7 +466,48 @@ final class Conversation {
         activity = "";
         turnPhase = "";
         phaseLabel = "";
-        phaseStartedAt = 0;
+    }
+
+    private void recordSwarmStepStart(String label, boolean fromTurnPhase, boolean updateOnly) {
+        String clean = label == null ? "" : label.trim();
+        if (clean.isEmpty()) return;
+        if (!swarmSteps.isEmpty()) {
+            SwarmStep last = swarmSteps.get(swarmSteps.size() - 1);
+            if (last.running()) {
+                if (last.label().equals(clean)) return;
+                if (updateOnly) {
+                    swarmSteps.set(swarmSteps.size() - 1, new SwarmStep(clean, true, false));
+                    return;
+                }
+                if (fromTurnPhase) {
+                    if (clean.length() > last.label().length() && clean.startsWith(last.label())) {
+                        swarmSteps.set(swarmSteps.size() - 1, new SwarmStep(clean, true, false));
+                    }
+                    return;
+                }
+            }
+        }
+        swarmSteps.add(new SwarmStep(clean, true, false));
+        while (swarmSteps.size() > MAX_SWARM_STEPS) swarmSteps.remove(0);
+    }
+
+    private void completeSwarmStep(String label, boolean failed) {
+        String clean = label == null ? "" : label.trim();
+        for (int i = swarmSteps.size() - 1; i >= 0; i--) {
+            SwarmStep s = swarmSteps.get(i);
+            if (!s.running()) continue;
+            if (clean.isEmpty() || s.label().equals(clean) || s.label().startsWith(clean)) {
+                swarmSteps.set(i, new SwarmStep(s.label(), false, failed));
+                return;
+            }
+        }
+        for (int i = swarmSteps.size() - 1; i >= 0; i--) {
+            SwarmStep s = swarmSteps.get(i);
+            if (s.running()) {
+                swarmSteps.set(i, new SwarmStep(s.label(), false, failed));
+                return;
+            }
+        }
     }
 
     private boolean mergesQueue() { return "antigravity-acp".equals(backend); }
@@ -563,7 +608,6 @@ final class Conversation {
         boolean user = "user".equals(m.optString("role"));
         if (!user && !"assistant".equals(m.optString("role"))) return null;
         StringBuilder text = new StringBuilder();
-        StringBuilder thought = new StringBuilder();
         List<Picture> pictures = Collections.emptyList();
         Object content = m.opt("content");
         if (content instanceof String s) text.append(s);
@@ -575,12 +619,6 @@ final class Conversation {
                 if ("text".equals(partType)) {
                     if (text.length() > 0) text.append("\n\n");
                     text.append(part.optString("text"));
-                } else if (!user && "thinking".equals(partType)) {
-                    String t = part.optString("thinking", part.optString("text"));
-                    if (!t.isEmpty()) {
-                        if (thought.length() > 0) thought.append("\n\n");
-                        thought.append(t);
-                    }
                 } else if ("image".equals(partType) || "remoteImage".equals(partType)) {
                     String data = part.optString("data");
                     String path = part.optString("path");
@@ -596,12 +634,10 @@ final class Conversation {
         String failure = m.optString("errorMessage");
         if (!failure.isEmpty()) text.append("\n").append(failure);
         String clean = text.toString().trim();
-        String cleanThought = thought.toString().trim();
-        if (clean.isEmpty() && pictures.isEmpty() && cleanThought.isEmpty()) return null;
+        if (clean.isEmpty() && pictures.isEmpty()) return null;
         String cid = eventClientMsgId != null && !eventClientMsgId.isEmpty()
                 ? eventClientMsgId : m.optString("clientMsgId");
-        return new Row(user, !failure.isEmpty(), clean, pictures, m.optLong("timestamp"), null,
-                cleanThought, false, 0, m.optLong("thinkingMs"), cid);
+        return new Row(user, !failure.isEmpty(), clean, pictures, m.optLong("timestamp"), null, cid);
     }
 
     private void approval(JSONObject event) {
@@ -622,59 +658,21 @@ final class Conversation {
         if (!r.user) streaming = r;
     }
 
-    private void finalizeThinking() {
-        if (thinkingActive) {
-            long elapsed = thinkingStartMs > 0 ? Math.max(0, System.currentTimeMillis() - thinkingStartMs) : 0;
-            thinkingElapsedMs = Math.max(thinkingElapsedMs, elapsed);
-            thinkingActive = false;
-        }
-    }
-
     private void delta(JSONObject change) {
         if (change == null) return;
         int index = change.optInt("contentIndex");
         switch (change.optString("type")) {
             case "text_start" -> {
-                finalizeThinking();
+                clearTurnPhase();
                 partial.put(index, new StringBuilder());
             }
             case "text_delta" -> {
                 String chunk = change.optString("delta");
-                if (!chunk.isEmpty()) finalizeThinking();
+                if (!chunk.isEmpty()) clearTurnPhase();
                 partial.computeIfAbsent(index, k -> new StringBuilder()).append(chunk);
             }
             case "text_end" -> {
-                finalizeThinking();
                 if (change.opt("content") instanceof String content) partial.put(index, new StringBuilder(content));
-            }
-            case "thinking_start" -> {
-                if (!thinkingActive) {
-                    thinkingActive = true;
-                    if (thinkingStartMs == 0) thinkingStartMs = System.currentTimeMillis();
-                }
-                if (turnPhase.isEmpty()) {
-                    turnPhase = "thinking";
-                    phaseLabel = "思考中";
-                    phaseStartedAt = thinkingStartMs;
-                }
-            }
-            case "thinking_delta" -> {
-                if (!thinkingActive) {
-                    thinkingActive = true;
-                    if (thinkingStartMs == 0) thinkingStartMs = System.currentTimeMillis();
-                }
-                String chunk = change.optString("delta");
-                if (!chunk.isEmpty() && thinkingBuf.length() < MAX_THINKING_CHARS) {
-                    int room = MAX_THINKING_CHARS - thinkingBuf.length();
-                    thinkingBuf.append(chunk.length() <= room ? chunk : chunk.substring(0, room));
-                }
-            }
-            case "thinking_end" -> {
-                if (change.opt("content") instanceof String content && !content.isEmpty()) {
-                    thinkingBuf.setLength(0);
-                    thinkingBuf.append(content.length() <= MAX_THINKING_CHARS ? content : content.substring(0, MAX_THINKING_CHARS));
-                }
-                finalizeThinking();
             }
             default -> { return; }
         }
@@ -708,40 +706,41 @@ final class Conversation {
         if (!pendingText) return;
         pendingText = false;
         String text = accumulatedText();
-        String thought = thinkingBuf.toString();
-        if (!text.isEmpty() || !thought.isEmpty() || thinkingActive) {
-            update(new Row(false, false, text, Collections.emptyList(), 0, null,
-                    thought, thinkingActive, thinkingStartMs, thinkingElapsedMs, ""));
+        if (!text.isEmpty()) {
+            update(new Row(false, false, text, Collections.emptyList(), 0, null, ""));
         }
     }
 
     private void applyTurnPhase(JSONObject e) {
         String phase = e.optString("phase");
+        if ("thinking".equals(phase) || "responding".equals(phase)) {
+            turnPhase = phase;
+            phaseLabel = "";
+            activity = "";
+            return;
+        }
         String label = e.optString("label");
         String toolName = e.optString("toolName");
         String target = e.optString("target");
         int count = e.optInt("count");
-        if (!phase.equals(turnPhase) || phaseStartedAt == 0) {
-            turnPhase = phase;
-            phaseStartedAt = System.currentTimeMillis();
-        }
+        turnPhase = phase;
         String resolved = label;
         if (resolved.isEmpty()) {
             resolved = switch (phase) {
-                case "thinking" -> "思考中";
                 case "tool" -> {
                     String t = toolLabel(toolName, "", "", target);
                     yield t.isEmpty() ? (count > 1 ? "正在执行 " + count + " 项工具" : "正在执行工具") : t;
                 }
                 case "retrying" -> count > 0 ? "正在重试（第 " + count + " 次）…" : "正在重试…";
                 case "compacting" -> "正在整理上下文…";
-                case "responding" -> "";
                 default -> "";
             };
         }
         phaseLabel = resolved;
         activity = resolved;
-        if ("responding".equals(phase)) finalizeThinking();
+        if ("tool".equals(phase) && isSwarmTool(toolName) && !resolved.isEmpty()) {
+            recordSwarmStepStart(resolved, true, false);
+        }
     }
 
     void event(JSONObject e) {
@@ -765,19 +764,28 @@ final class Conversation {
             metaUpdate(e);
             return;
         }
-        if (type.startsWith("tool_execution_") && e.has("command")) {
-            activity(e.optJSONObject("command"));
+        if (type.startsWith("tool_execution_")) {
+            boolean hasCommand = e.has("command");
+            if (hasCommand) activity(e.optJSONObject("command"));
+            String toolName = e.optString("toolName");
             if ("tool_execution_end".equals(type)) {
+                if (isSwarmTool(toolName)) {
+                    String endLbl = toolLabel(toolName, e.optString("title"), e.optString("kind"), e.optString("target"));
+                    completeSwarmStep(endLbl, e.optBoolean("isError"));
+                }
                 activity = "";
                 if ("tool".equals(turnPhase)) { turnPhase = ""; phaseLabel = ""; }
             } else {
-                String lbl = toolLabel(e.optString("toolName"), e.optString("title"), e.optString("kind"), e.optString("target"));
+                String lbl = toolLabel(toolName, e.optString("title"), e.optString("kind"), e.optString("target"));
                 if (!lbl.isEmpty()) {
                     turnPhase = "tool";
                     phaseLabel = lbl;
-                    if (phaseStartedAt == 0) phaseStartedAt = System.currentTimeMillis();
                 }
-                activity = "";
+                if (isSwarmTool(toolName)) {
+                    recordSwarmStepStart(lbl.isEmpty() ? toolLabel(toolName, "", "", "") : lbl,
+                            false, "tool_execution_update".equals(type));
+                }
+                activity = hasCommand ? "" : lbl;
             }
             return;
         }
@@ -789,7 +797,7 @@ final class Conversation {
                 running = true;
                 lastAborted = false;
                 clearTurnPhase();
-                phaseStartedAt = System.currentTimeMillis();
+                swarmSteps.clear();
                 queue.turnStarted();
             }
             case "agent_end", "agent_settled", "__rpc_exit__" -> {
@@ -797,17 +805,10 @@ final class Conversation {
                 if ("agent_settled".equals(type)) lastAborted = e.optBoolean("aborted");
                 // A retry may follow agent_end and still deliver waiting messages.
                 if (!"agent_end".equals(type)) queue.turnEnded();
-                finalizeThinking();
-                if (streaming != null && streaming.thinkingActive) {
-                    update(new Row(false, streaming.error, streaming.text, streaming.pictures, streaming.time, null,
-                            streaming.thinking, false, streaming.thinkingStartMs, thinkingElapsedMs, ""));
-                }
                 stopActivities();
                 clearTurnPhase();
+                swarmSteps.clear();
                 partial.clear();
-                thinkingBuf.setLength(0);
-                thinkingStartMs = 0;
-                thinkingElapsedMs = 0;
                 streaming = null;
                 started = false;
             }
@@ -817,21 +818,12 @@ final class Conversation {
                 if ("assistant".equals(message.optString("role"))) {
                     if ("message_start".equals(type) || !started) {
                         partial.clear();
-                        thinkingBuf.setLength(0);
-                        thinkingActive = false;
-                        thinkingStartMs = 0;
-                        thinkingElapsedMs = 0;
                         if ("message_start".equals(type)) streaming = null;
                         started = true;
                     }
-                    if ("message_end".equals(type)) finalizeThinking();
                     Row parsed = row(message);
                     boolean deltaComplete = "message_end".equals(type)
                             && (e.optBoolean("deltaComplete") || message.optBoolean("deltaComplete"));
-                    String keptThinking = thinkingBuf.length() > 0 ? thinkingBuf.toString()
-                            : (streaming != null ? streaming.thinking : "");
-                    long keptMs = thinkingElapsedMs > 0 ? thinkingElapsedMs
-                            : (streaming != null ? streaming.thinkingMs : 0);
                     if (deltaComplete && hasEmptyTextContent(message)) {
                         String text = streaming != null && !streaming.text.isEmpty() ? streaming.text : accumulatedText();
                         String failure = message.optString("errorMessage");
@@ -840,23 +832,14 @@ final class Conversation {
                                 : (streaming != null ? streaming.pictures : Collections.emptyList());
                         boolean err = !failure.isEmpty() || (parsed != null && parsed.error);
                         long ts = message.optLong("timestamp", streaming != null ? streaming.time : 0);
-                        String thought = parsed != null && !parsed.thinking.isEmpty() ? parsed.thinking : keptThinking;
-                        if (!text.isEmpty() || !pics.isEmpty() || !thought.isEmpty()) {
-                            update(new Row(false, err, text, pics, ts, null, thought, false, 0, keptMs, ""));
+                        if (!text.isEmpty() || !pics.isEmpty()) {
+                            update(new Row(false, err, text, pics, ts, null, ""));
                         }
                     } else if (parsed != null) {
-                        if (parsed.thinking.isEmpty() && !keptThinking.isEmpty()) {
-                            parsed = new Row(false, parsed.error, parsed.text, parsed.pictures, parsed.time, null,
-                                    keptThinking, false, 0, keptMs, "");
-                        }
                         update(parsed);
                     }
                     if ("message_end".equals(type)) {
                         partial.clear();
-                        thinkingBuf.setLength(0);
-                        thinkingActive = false;
-                        thinkingStartMs = 0;
-                        thinkingElapsedMs = 0;
                         streaming = null;
                         started = false;
                     }
@@ -866,19 +849,6 @@ final class Conversation {
                     if ("message_start".equals(type) || (row != null && !row.clientMsgId.isEmpty() && "message_end".equals(type)))
                         queue.deliver(row, mergesQueue());
                 }
-            }
-            case "tool_execution_start", "tool_execution_update" -> {
-                String lbl = toolLabel(e.optString("toolName"), e.optString("title"), e.optString("kind"), e.optString("target"));
-                activity = lbl;
-                if (!lbl.isEmpty()) {
-                    if (!"tool".equals(turnPhase)) phaseStartedAt = System.currentTimeMillis();
-                    turnPhase = "tool";
-                    phaseLabel = lbl;
-                }
-            }
-            case "tool_execution_end" -> {
-                activity = "";
-                if ("tool".equals(turnPhase)) { turnPhase = ""; phaseLabel = ""; }
             }
             case "extension_ui_request" -> approval(e);
             case "extension_ui_resolved", "codex_ui_resolved" -> approvals.remove(e.optString("id"));

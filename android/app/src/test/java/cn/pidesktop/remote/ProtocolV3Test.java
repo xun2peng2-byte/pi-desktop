@@ -115,37 +115,46 @@ public class ProtocolV3Test {
         assertEquals(MessageQueue.State.SENDING, c.queue.items().get(0).state());
     }
 
-    @Test public void turnPhaseThinkingStreamDeltaCompleteAndAborted() {
+    @Test public void turnPhaseThinkingSuppressedDeltaCompleteAndAborted() {
         Conversation c = new Conversation(obj("file", "agy.jsonl", "backend", "antigravity-acp"));
         c.event(obj("type", "agent_start"));
-        c.event(obj("type", "turn_phase", "phase", "thinking", "label", "思考中"));
+        c.event(obj("type", "turn_phase", "phase", "thinking", "label", "正在思考"));
         assertEquals("thinking", c.turnPhase);
-        assertEquals("思考中", c.phaseLabel);
-        assertTrue(c.phaseStartedAt > 0);
+        assertEquals("", c.phaseLabel);
+        assertEquals("", c.activity);
+        c.event(obj("type", "turn_phase", "phase", "thinking"));
+        assertEquals("thinking", c.turnPhase);
+        assertEquals("", c.phaseLabel);
+        assertEquals("", c.activity);
 
+        // Live thinking events must NOT create any assistant row or retain reasoning text/duration.
         c.event(obj("type", "message_start", "message", obj("role", "assistant", "content", new JSONArray())));
         c.event(obj("type", "message_update", "assistantMessageEvent", obj("type", "thinking_start")));
         c.event(obj("type", "message_update", "assistantMessageEvent", obj("type", "thinking_delta", "delta", "第一步分析")));
-        assertEquals(1, c.rows.size());
-        assertTrue(c.rows.get(0).thinkingActive);
-        assertEquals("第一步分析", c.rows.get(0).thinking);
-        assertEquals("", c.rows.get(0).text);
+        c.event(obj("type", "message_update", "assistantMessageEvent", obj("type", "thinking_end", "content", "完整思考")));
+        assertTrue(c.rows.isEmpty());
 
-        // First text_delta finalizes thinkingActive while retaining thinking text.
+        // First text_delta creates the answer row with zero thinking text/duration and clears turnPhase.
         c.event(obj("type", "message_update", "assistantMessageEvent", obj("type", "text_delta", "delta", "最终回答")));
+        assertEquals(1, c.rows.size());
         assertFalse(c.rows.get(0).thinkingActive);
-        assertEquals("第一步分析", c.rows.get(0).thinking);
+        assertFalse(c.rows.get(0).hasThinking());
+        assertEquals("", c.rows.get(0).thinking);
+        assertEquals(0L, c.rows.get(0).thinkingMs);
         assertEquals("最终回答", c.rows.get(0).text);
+        assertEquals("", c.turnPhase);
+        assertEquals("", c.phaseLabel);
 
-        // Compact message_end with deltaComplete=true and empty content keeps accumulated streamed text & thinking!
+        // Compact message_end with deltaComplete=true and empty content still keeps accumulated streamed text!
         c.event(obj("type", "message_end", "deltaComplete", true,
                 "message", obj("role", "assistant", "content", "", "timestamp", 500)));
         assertEquals(1, c.rows.size());
         assertEquals("最终回答", c.rows.get(0).text);
-        assertEquals("第一步分析", c.rows.get(0).thinking);
+        assertEquals("", c.rows.get(0).thinking);
+        assertEquals(0L, c.rows.get(0).thinkingMs);
         assertEquals(500L, c.rows.get(0).time);
 
-        // turn_phase tool + Antigravity built-in tool mapping
+        // Non-thinking turn_phase (tool / retrying / compacting) + Antigravity built-in tool mapping stay intact.
         c.event(obj("type", "turn_phase", "phase", "tool", "toolName", "view_file", "target", "Chat.java"));
         assertEquals("正在查阅文件 · Chat.java", c.phaseLabel);
         assertEquals("正在修改文件 · MainActivity.java", Conversation.toolLabel("replace_file_content", "", "edit", "MainActivity.java"));
@@ -155,11 +164,106 @@ public class ProtocolV3Test {
         assertEquals("读取蜂群板", Conversation.toolLabel("read_board", "", "other", ""));
         assertEquals("等待蜂群回复", Conversation.toolLabel("swarm_wait", "", "other", ""));
 
+        c.event(obj("type", "turn_phase", "phase", "retrying", "count", 2));
+        assertEquals("正在重试（第 2 次）…", c.phaseLabel);
+        c.event(obj("type", "turn_phase", "phase", "compacting"));
+        assertEquals("正在整理上下文…", c.phaseLabel);
+
         // agent_settled preserves aborted=true and clears turnPhase
         c.event(obj("type", "agent_settled", "aborted", true));
         assertTrue(c.lastAborted);
         assertFalse(c.running);
         assertEquals("", c.turnPhase);
+        assertEquals("", c.phaseLabel);
+    }
+
+    @Test public void historyAndPrependDropThinkingBlocksAndDuration() {
+        Conversation c = new Conversation(obj("file", "agy.jsonl", "backend", "antigravity-acp"));
+        JSONObject thinkingOnly = obj("role", "assistant", "timestamp", 10, "thinkingMs", 5200,
+                "content", new JSONArray().put(obj("type", "thinking", "thinking", "仅内部推理")));
+        JSONObject mixed = obj("role", "assistant", "timestamp", 20, "thinkingMs", 3400,
+                "content", new JSONArray()
+                        .put(obj("type", "thinking", "thinking", "步骤一"))
+                        .put(obj("type", "text", "text", "公开回复")));
+        c.snapshot(obj("bundle", obj("state", obj("backend", "antigravity-acp"),
+                "messages", new JSONArray().put(thinkingOnly).put(mixed))));
+        assertEquals(1, c.rows.size());
+        assertEquals("公开回复", c.rows.get(0).text);
+        assertEquals("", c.rows.get(0).thinking);
+        assertEquals(0L, c.rows.get(0).thinkingMs);
+        assertFalse(c.rows.get(0).hasThinking());
+
+        JSONObject olderMixed = obj("role", "assistant", "timestamp", 5, "thinkingMs", 1800,
+                "content", new JSONArray()
+                        .put(obj("type", "thinking", "text", "历史思考"))
+                        .put(obj("type", "text", "text", "更早回答")));
+        c.prepend(obj("messages", new JSONArray().put(thinkingOnly).put(olderMixed)));
+        assertEquals(2, c.rows.size());
+        assertEquals("更早回答", c.rows.get(0).text);
+        assertEquals("", c.rows.get(0).thinking);
+        assertEquals(0L, c.rows.get(0).thinkingMs);
+        assertFalse(c.rows.get(0).hasThinking());
+    }
+
+    @Test public void tracksDeduplicatesCompletesAndClearsSwarmToolSteps() {
+        assertTrue(Conversation.isSwarmTool("swarm"));
+        assertTrue(Conversation.isSwarmTool("SWARM"));
+        assertTrue(Conversation.isSwarmTool("post_message"));
+        assertTrue(Conversation.isSwarmTool("read_board"));
+        assertTrue(Conversation.isSwarmTool("swarm_wait"));
+        assertFalse(Conversation.isSwarmTool("view_file"));
+        assertFalse(Conversation.isSwarmTool(""));
+        assertFalse(Conversation.isSwarmTool(null));
+
+        Conversation c = new Conversation(obj("file", "agy.jsonl", "backend", "antigravity-acp"));
+        c.event(obj("type", "agent_start"));
+
+        // tool_execution_start without a "command" object + matching turn_phase must dedupe to 1 running step.
+        c.event(obj("type", "tool_execution_start", "toolName", "swarm", "title", "蜂群调度 · add scout", "kind", "other"));
+        c.event(obj("type", "turn_phase", "phase", "tool", "toolName", "swarm", "label", "蜂群调度 · add scout"));
+        assertEquals(1, c.swarmSteps.size());
+        assertEquals("蜂群调度 · add scout", c.swarmSteps.get(0).label());
+        assertTrue(c.swarmSteps.get(0).running());
+        assertFalse(c.swarmSteps.get(0).failed());
+
+        // Normal completion
+        c.event(obj("type", "tool_execution_end", "toolName", "swarm", "title", "蜂群调度 · add scout", "isError", false));
+        assertFalse(c.swarmSteps.get(0).running());
+        assertFalse(c.swarmSteps.get(0).failed());
+
+        // Non-swarm tool updates phaseLabel without polluting swarmSteps.
+        c.event(obj("type", "tool_execution_start", "toolName", "view_file", "target", "Chat.java"));
+        assertEquals("正在查阅文件 · Chat.java", c.phaseLabel);
+        assertEquals(1, c.swarmSteps.size());
+        c.event(obj("type", "tool_execution_end", "toolName", "view_file"));
+
+        // Swarm step starting from base label then refined by turn_phase, then failing with isError=true.
+        c.event(obj("type", "tool_execution_start", "toolName", "read_board"));
+        c.event(obj("type", "turn_phase", "phase", "tool", "toolName", "read_board", "label", "读取蜂群板 · since #4"));
+        assertEquals(2, c.swarmSteps.size());
+        assertEquals("读取蜂群板 · since #4", c.swarmSteps.get(1).label());
+        assertTrue(c.swarmSteps.get(1).running());
+        c.event(obj("type", "tool_execution_end", "toolName", "read_board", "isError", true));
+        assertFalse(c.swarmSteps.get(1).running());
+        assertTrue(c.swarmSteps.get(1).failed());
+
+        // Cap at 24 steps within a single turn.
+        for (int i = 0; i < 30; i++) {
+            c.event(obj("type", "tool_execution_start", "toolName", "post_message", "title", "蜂群发帖 · #" + i));
+            c.event(obj("type", "tool_execution_end", "toolName", "post_message", "title", "蜂群发帖 · #" + i));
+        }
+        assertEquals(24, c.swarmSteps.size());
+        assertEquals("蜂群发帖 · #29", c.swarmSteps.get(23).label());
+
+        // agent_settled clears turn-scoped swarmSteps.
+        c.event(obj("type", "agent_settled"));
+        assertTrue(c.swarmSteps.isEmpty());
+
+        // snapshot also clears stale swarmSteps.
+        c.event(obj("type", "tool_execution_start", "toolName", "swarm_wait", "title", "等待蜂群回复 · all"));
+        assertEquals(1, c.swarmSteps.size());
+        c.snapshot(obj("bundle", obj("state", obj("backend", "antigravity-acp"), "messages", new JSONArray())));
+        assertTrue(c.swarmSteps.isEmpty());
     }
 
     @Test public void sessionReadyAndMetaUpdateDoNotClearTranscript() {

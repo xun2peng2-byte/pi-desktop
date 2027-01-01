@@ -31,11 +31,8 @@ import androidx.recyclerview.widget.RecyclerView;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
-import java.util.Map;
 
 import io.noties.markwon.AbstractMarkwonPlugin;
 import io.noties.markwon.Markwon;
@@ -49,7 +46,7 @@ import static cn.pidesktop.remote.Ui.*;
 
 /**
  * 120fps transcript renderer with split ViewTypes, incremental Markdown/table splitting,
- * zero-flicker async Markwon pool, collapsible live thinking accordion, and stable scroll following.
+ * zero-flicker async Markwon pool, minimalist running/Swarm live activity indicator, and stable scroll following.
  */
 final class Transcript extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     private static final int TYPE_USER = 0, TYPE_ASSISTANT = 1, TYPE_COMMANDS = 2;
@@ -71,7 +68,6 @@ final class Transcript extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     private final Speaker speaker;
     private final CommandPanel commands;
     private final MarkwonPool markwonPool = new MarkwonPool();
-    private final Map<String, Boolean> thinkingExpanded = new HashMap<>();
     private final Runnable scrollLatest = this::bottom;
 
     private List<Conversation.Row> items = new ArrayList<>();
@@ -156,19 +152,27 @@ final class Transcript extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         @Override public void onBindViewHolder(RecyclerView.ViewHolder holder, int index) {}
     }
 
-    /** Pulsing indicator + live Antigravity phase & elapsed timer below the last message while waiting. */
+    /** Minimalist pulsing indicator (or compact Swarm Live Activity Card) below the last message while waiting. */
     private final class Pending extends RecyclerView.Adapter<Pending.Holder> {
+        private static final int MAX_VISIBLE_SWARM_STEPS = 6;
         private boolean visible;
+        private boolean swarmActive;
+        private boolean swarmExpanded;
         private String phaseText = "";
-        private long startedAt;
+        private List<Conversation.SwarmStep> steps = List.of();
 
-        void show(boolean enabled, String label, long sinceMs) {
+        void show(boolean enabled, boolean swarmModeActive, String label, List<Conversation.SwarmStep> swarmSteps) {
             String nextLabel = label == null ? "" : label;
+            List<Conversation.SwarmStep> nextSteps = swarmSteps == null || swarmSteps.isEmpty()
+                    ? List.of() : new ArrayList<>(swarmSteps);
+            if (!enabled || !swarmModeActive) swarmExpanded = false;
             boolean wasVisible = visible;
-            boolean changed = wasVisible != enabled || !nextLabel.equals(phaseText) || startedAt != sinceMs;
+            boolean changed = wasVisible != enabled || swarmActive != swarmModeActive
+                    || !nextLabel.equals(phaseText) || !steps.equals(nextSteps);
             visible = enabled;
+            swarmActive = swarmModeActive;
             phaseText = nextLabel;
-            startedAt = sinceMs;
+            steps = nextSteps;
             if (!changed) return;
             if (wasVisible == enabled) {
                 if (enabled) notifyItemChanged(0, Boolean.TRUE);
@@ -183,78 +187,159 @@ final class Transcript extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         @Override public int getItemCount() { return visible ? 1 : 0; }
 
         @Override public Holder onCreateViewHolder(ViewGroup parent, int type) {
-            LinearLayout row = u.row();
-            row.setLayoutParams(new RecyclerView.LayoutParams(M, u.dp(36)));
-            u.pad(row, 20, 0);
+            LinearLayout root = u.col();
+            root.setLayoutParams(new RecyclerView.LayoutParams(M, W));
+
+            LinearLayout simpleRow = u.add(root, u.row(), M, 36);
+            u.pad(simpleRow, 20, 0);
             View dot = new View(u.a);
-            dot.setBackground(u.shape(u.accent, 5, 0));
-            u.add(row, dot, 10, 10);
-            u.gap(row, 9);
-            TextView label = u.add(row, u.label("", 13, u.muted, false), 0, W, 1);
-            return new Holder(row, dot, label);
+            dot.setBackground(u.shape(u.accent, 4, 0));
+            u.add(simpleRow, dot, 8, 8);
+            View simpleGap = u.add(simpleRow, new View(u.a), 9, 1);
+            TextView simpleLabel = u.add(simpleRow, u.label("", 13, u.muted, false), 0, W, 1);
+
+            LinearLayout swarmCard = u.add(root, u.col(), M, W);
+            swarmCard.setBackground(u.shape(u.soft, 16, u.line));
+            u.margin(swarmCard, 19, 6, 19, 6);
+            u.pad(swarmCard, 14, 10);
+            LinearLayout swarmHeader = u.add(swarmCard, u.row(), M, W);
+            swarmHeader.setMinimumHeight(u.dp(28));
+            swarmHeader.setBackground(u.ripple(0, 10, 0));
+            ImageView swarmIcon = u.add(swarmHeader, u.icon("swarm", u.accent, 16), 18, 18);
+            u.gap(swarmHeader, 8);
+            TextView swarmLabel = u.add(swarmHeader, u.label("蜂群协作中", 13.5f, u.ink, true), 0, W, 1);
+            TextView stepPill = u.add(swarmHeader, u.label("", 11.5f, u.accent, true), W, W);
+            stepPill.setBackground(u.shape(u.tint, 12, 0));
+            stepPill.setCompoundDrawablePadding(u.dp(3));
+            u.pad(stepPill, 9, 4);
+            u.margin(stepPill, 8, 0, 0, 0);
+            View swarmDivider = u.add(swarmCard, new View(u.a), M, 1);
+            swarmDivider.setBackgroundColor(u.line);
+            u.margin(swarmDivider, 0, 8, 0, 6);
+            LinearLayout swarmTimeline = u.add(swarmCard, u.col(), M, W);
+
+            return new Holder(root, simpleRow, dot, simpleGap, simpleLabel,
+                    swarmCard, swarmHeader, swarmIcon, swarmLabel, stepPill, swarmDivider, swarmTimeline);
         }
 
-        @Override public void onBindViewHolder(Holder holder, int index) { holder.bind(phaseText, startedAt); }
-        @Override public void onBindViewHolder(Holder holder, int index, List<Object> payloads) { holder.bind(phaseText, startedAt); }
+        @Override public void onBindViewHolder(Holder holder, int index) { holder.bind(); }
+        @Override public void onBindViewHolder(Holder holder, int index, List<Object> payloads) { holder.bind(); }
 
         final class Holder extends RecyclerView.ViewHolder {
-            final TextView label;
-            final ObjectAnimator pulse;
-            private String currentText = "";
-            private long currentStart;
+            final LinearLayout simpleRow, swarmCard, swarmHeader, swarmTimeline;
+            final View simpleGap, swarmDivider;
+            final TextView simpleLabel, swarmLabel, stepPill;
+            final ObjectAnimator dotPulse, swarmPulse;
             private boolean attached;
-            private final Runnable ticker = new Runnable() {
-                @Override public void run() {
-                    if (!attached) return;
-                    renderLabel();
-                    label.postDelayed(this, 250);
-                }
-            };
 
-            Holder(LinearLayout row, View dot, TextView label) {
-                super(row);
-                this.label = label;
-                pulse = ObjectAnimator.ofPropertyValuesHolder(dot,
+            Holder(LinearLayout root, LinearLayout simpleRow, View dot, View simpleGap, TextView simpleLabel,
+                   LinearLayout swarmCard, LinearLayout swarmHeader, ImageView swarmIcon, TextView swarmLabel,
+                   TextView stepPill, View swarmDivider, LinearLayout swarmTimeline) {
+                super(root);
+                this.simpleRow = simpleRow;
+                this.simpleGap = simpleGap;
+                this.simpleLabel = simpleLabel;
+                this.swarmCard = swarmCard;
+                this.swarmHeader = swarmHeader;
+                this.swarmLabel = swarmLabel;
+                this.stepPill = stepPill;
+                this.swarmDivider = swarmDivider;
+                this.swarmTimeline = swarmTimeline;
+                dotPulse = ObjectAnimator.ofPropertyValuesHolder(dot,
                         PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, .55f),
                         PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, .55f),
                         PropertyValuesHolder.ofFloat(View.ALPHA, 1f, .35f));
-                pulse.setDuration(650);
-                pulse.setRepeatCount(ValueAnimator.INFINITE);
-                pulse.setRepeatMode(ValueAnimator.REVERSE);
-                row.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                dotPulse.setDuration(650);
+                dotPulse.setRepeatCount(ValueAnimator.INFINITE);
+                dotPulse.setRepeatMode(ValueAnimator.REVERSE);
+                swarmPulse = ObjectAnimator.ofFloat(swarmIcon, View.ALPHA, 1f, .42f);
+                swarmPulse.setDuration(750);
+                swarmPulse.setRepeatCount(ValueAnimator.INFINITE);
+                swarmPulse.setRepeatMode(ValueAnimator.REVERSE);
+                swarmHeader.setOnClickListener(v -> {
+                    if (steps.isEmpty()) return;
+                    swarmExpanded = !swarmExpanded;
+                    bindSwarm();
+                    if (swarmExpanded && following) scheduleBottom();
+                });
+                root.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
                     @Override public void onViewAttachedToWindow(View v) {
                         attached = true;
-                        pulse.start();
-                        label.removeCallbacks(ticker);
-                        label.post(ticker);
+                        syncAnimation();
                     }
                     @Override public void onViewDetachedFromWindow(View v) {
                         attached = false;
-                        pulse.cancel();
-                        label.removeCallbacks(ticker);
+                        dotPulse.cancel();
+                        swarmPulse.cancel();
                     }
                 });
             }
 
-            void bind(String text, long since) {
-                currentText = text;
-                currentStart = since;
-                renderLabel();
+            private void syncAnimation() {
+                if (!attached) return;
+                if (swarmActive) {
+                    dotPulse.cancel();
+                    if (!swarmPulse.isStarted()) swarmPulse.start();
+                } else {
+                    swarmPulse.cancel();
+                    if (!dotPulse.isStarted()) dotPulse.start();
+                }
             }
 
-            private void renderLabel() {
-                String base = currentText.isEmpty() ? "正在处理" : currentText;
-                if (currentStart > 0) {
-                    long elapsed = Math.max(0, System.currentTimeMillis() - currentStart);
-                    if (elapsed >= 1000) {
-                        String secs = String.format(Locale.ROOT, "%.1fs", elapsed / 1000.0);
-                        label.setText(base.endsWith("…") ? base.substring(0, base.length() - 1) + " · " + secs : base + " · " + secs);
-                        itemView.setContentDescription(label.getText());
-                        return;
+            void bind() {
+                simpleRow.setVisibility(swarmActive ? View.GONE : View.VISIBLE);
+                swarmCard.setVisibility(swarmActive ? View.VISIBLE : View.GONE);
+                if (swarmActive) {
+                    bindSwarm();
+                } else {
+                    boolean hasText = !phaseText.isEmpty();
+                    simpleGap.setVisibility(hasText ? View.VISIBLE : View.GONE);
+                    simpleLabel.setVisibility(hasText ? View.VISIBLE : View.GONE);
+                    if (hasText) simpleLabel.setText(phaseText);
+                    itemView.setContentDescription(hasText ? phaseText : "正在处理");
+                }
+                syncAnimation();
+            }
+
+            private void bindSwarm() {
+                String title = !phaseText.isEmpty() ? phaseText : "蜂群协作中";
+                swarmLabel.setText(title);
+                boolean hasSteps = !steps.isEmpty();
+                swarmHeader.setClickable(hasSteps);
+                stepPill.setVisibility(hasSteps ? View.VISIBLE : View.GONE);
+                if (hasSteps) {
+                    stepPill.setText(steps.size() + " 步");
+                    stepPill.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null,
+                            u.glyph(swarmExpanded ? "down" : "right", u.accent, 12), null);
+                }
+                boolean showList = swarmExpanded && hasSteps;
+                swarmDivider.setVisibility(showList ? View.VISIBLE : View.GONE);
+                swarmTimeline.setVisibility(showList ? View.VISIBLE : View.GONE);
+                if (showList) {
+                    swarmTimeline.removeAllViews();
+                    int start = Math.max(0, steps.size() - MAX_VISIBLE_SWARM_STEPS);
+                    for (int i = start; i < steps.size(); i++) {
+                        Conversation.SwarmStep step = steps.get(i);
+                        LinearLayout item = u.add(swarmTimeline, u.row(), M, W);
+                        u.pad(item, 0, 3);
+                        FrameLayout slot = u.add(item, new FrameLayout(u.a), 14, 14);
+                        if (step.running()) {
+                            View runningDot = new View(u.a);
+                            runningDot.setBackground(u.shape(u.accent, 4, 0));
+                            slot.addView(runningDot, new FrameLayout.LayoutParams(u.dp(7), u.dp(7), Gravity.CENTER));
+                        } else if (step.failed()) {
+                            slot.addView(u.icon("close", u.danger, 11),
+                                    new FrameLayout.LayoutParams(M, M, Gravity.CENTER));
+                        } else {
+                            slot.addView(u.icon("check", u.muted, 12),
+                                    new FrameLayout.LayoutParams(M, M, Gravity.CENTER));
+                        }
+                        u.gap(item, 8);
+                        int color = step.failed() ? u.danger : step.running() ? u.ink : u.muted;
+                        u.add(item, u.label(step.label(), 12.5f, color, step.running()), 0, W, 1);
                     }
                 }
-                label.setText(base.endsWith("…") ? base : base + "…");
-                itemView.setContentDescription(label.getText());
+                itemView.setContentDescription(hasSteps ? title + "，" + steps.size() + " 步" : title);
             }
         }
     }
@@ -350,16 +435,16 @@ final class Transcript extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
             if (following) scheduleBottom();
         }
         Conversation.Row last = items.isEmpty() ? null : items.get(items.size() - 1);
-        boolean activeThinkingRow = last != null && !last.user && last.thinkingActive;
         boolean activeStreamingText = last != null && !last.user && last.commands == null && !last.text.isEmpty();
-        boolean waitingForReply = (running || data.queue.hasActive()) && !activeThinkingRow
+        boolean swarmActive = (data.swarmMode && screen.isAcp() && running) || !data.swarmSteps.isEmpty();
+        boolean waitingForReply = (running || data.queue.hasActive())
                 && (last == null || last.user || !data.phaseLabel.isEmpty()
+                || "thinking".equals(data.turnPhase) || !data.swarmSteps.isEmpty()
                 || (last.commands != null && last.commands.steps().stream().noneMatch(Conversation.Step::running))
                 || (!activeStreamingText && last.commands == null));
         String pendingLabel = !data.phaseLabel.isEmpty() ? data.phaseLabel
-                : (!running && data.queue.hasActive()) ? "正在连接模型" : "正在处理";
-        long pendingSince = data.phaseStartedAt > 0 ? data.phaseStartedAt : 0;
-        pending.show(waitingForReply, pendingLabel, pendingSince);
+                : (!running && data.queue.hasActive()) ? "正在连接模型" : "";
+        pending.show(waitingForReply, swarmActive, pendingLabel, data.swarmSteps);
         queue.show(data.queue.items());
     }
 
@@ -482,8 +567,7 @@ final class Transcript extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
                 Conversation.Row x = old.get(i), y = next.get(j);
                 if (x == y) return true;
                 return x.user == y.user && x.error == y.error
-                        && x.thinkingActive == y.thinkingActive
-                        && x.text.equals(y.text) && x.thinking.equals(y.thinking)
+                        && x.text.equals(y.text)
                         && x.pictures.equals(y.pictures) && x.attachments.equals(y.attachments)
                         && java.util.Objects.equals(x.commands, y.commands);
             }
@@ -671,38 +755,18 @@ final class Transcript extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         }
     }
 
-    /** Dedicated ViewHolder for assistant replies with collapsible thinking accordion, incremental Markdown, tables & code. */
+    /** Dedicated ViewHolder for assistant replies with incremental Markdown, tables & code. */
     final class AssistantCell extends RecyclerView.ViewHolder {
-        final LinearLayout thinkingBox, blocks, media, actions;
-        final TextView thinkingHeader, thinkingBody, retryChip;
+        final LinearLayout blocks, media, actions;
+        final TextView retryChip;
         private final List<MarkdownBlocks.Block> shown = new ArrayList<>();
         private final MarkdownBlocks.Incremental incremental = new MarkdownBlocks.Incremental();
         Conversation.Row bound;
-        private boolean thinkingTicking;
-        private final Runnable thinkingTicker = new Runnable() {
-            @Override public void run() {
-                if (!thinkingTicking || bound == null || !bound.thinkingActive) { thinkingTicking = false; return; }
-                updateThinkingHeader(bound);
-                thinkingHeader.postDelayed(this, 250);
-            }
-        };
 
         AssistantCell(LinearLayout root) {
             super(root);
             root.setLayoutParams(new RecyclerView.LayoutParams(M, W));
             u.pad(root, 19, 9);
-
-            thinkingBox = u.add(root, u.col(), M, W);
-            thinkingBox.setBackground(u.shape(u.soft, 14, 0));
-            u.pad(thinkingBox, 12, 8);
-            u.margin(thinkingBox, 0, 0, 0, 8);
-            thinkingBox.setVisibility(View.GONE);
-            thinkingHeader = u.add(thinkingBox, u.label("", 13, u.muted, true), M, 28);
-            thinkingHeader.setCompoundDrawablePadding(u.dp(6));
-            thinkingBody = u.add(thinkingBox, u.text("", 13, u.muted, false), M, W);
-            thinkingBody.setLineSpacing(u.dp(3), 1.05f);
-            u.margin(thinkingBody, 0, 4, 0, 2);
-            thinkingBox.setOnClickListener(v -> toggleThinking());
 
             blocks = u.add(root, u.col(), M, W);
             media = u.add(root, u.col(), M, W);
@@ -718,101 +782,12 @@ final class Transcript extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
             u.margin(retryChip, 8, 0, 0, 0);
             retryChip.setOnClickListener(v -> screen.retryLast());
             retryChip.setVisibility(View.GONE);
-
-            root.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-                @Override public void onViewAttachedToWindow(View v) {
-                    if (bound != null && bound.thinkingActive) startThinkingTicker();
-                }
-                @Override public void onViewDetachedFromWindow(View v) {
-                    stopThinkingTicker();
-                }
-            });
         }
 
         private void actionBtn(String icon, String hint, View.OnClickListener tap) {
             ImageView view = u.add(actions, u.action(icon, hint, () -> {}), 40, 40);
             view.setImageDrawable(u.glyph(icon, u.muted, 18));
             view.setOnClickListener(tap);
-        }
-
-        private String thinkingKey(Conversation.Row row) {
-            String k = row.stableKey();
-            return k.isEmpty() ? "pos:" + getBindingAdapterPosition() : k;
-        }
-
-        private void toggleThinking() {
-            if (bound == null || !bound.hasThinking()) return;
-            String key = thinkingKey(bound);
-            boolean currentlyOpen = isThinkingExpanded(bound, key);
-            thinkingExpanded.put(key, !currentlyOpen);
-            if (!currentlyOpen) following = false;
-            bindThinking(bound);
-        }
-
-        private boolean isThinkingExpanded(Conversation.Row row, String key) {
-            Boolean explicit = thinkingExpanded.get(key);
-            if (explicit != null) return explicit;
-            // Auto-show compact live preview while thinking; auto-collapse once answer starts.
-            return row.thinkingActive;
-        }
-
-        private void startThinkingTicker() {
-            if (thinkingTicking) return;
-            thinkingTicking = true;
-            thinkingHeader.removeCallbacks(thinkingTicker);
-            thinkingHeader.postDelayed(thinkingTicker, 250);
-        }
-
-        private void stopThinkingTicker() {
-            thinkingTicking = false;
-            thinkingHeader.removeCallbacks(thinkingTicker);
-        }
-
-        private void updateThinkingHeader(Conversation.Row row) {
-            boolean open = isThinkingExpanded(row, thinkingKey(row));
-            long ms = row.thinkingActive && row.thinkingStartMs > 0
-                    ? Math.max(row.thinkingMs, System.currentTimeMillis() - row.thinkingStartMs) : row.thinkingMs;
-            String secs = ms >= 100 ? String.format(Locale.ROOT, "%.1fs", ms / 1000.0) : "";
-            String label = row.thinkingActive
-                    ? (secs.isEmpty() ? "思考中…" : "思考中 · " + secs)
-                    : (secs.isEmpty() ? "已思考" : "已思考 " + secs);
-            thinkingHeader.setText(label);
-            thinkingHeader.setTextColor(row.thinkingActive ? u.accent : u.muted);
-            thinkingHeader.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null,
-                    u.glyph(open ? "down" : "right", row.thinkingActive ? u.accent : u.muted, 14), null);
-        }
-
-        private void bindThinking(Conversation.Row row) {
-            if (!row.hasThinking()) {
-                stopThinkingTicker();
-                thinkingBox.setVisibility(View.GONE);
-                return;
-            }
-            thinkingBox.setVisibility(View.VISIBLE);
-            String key = thinkingKey(row);
-            boolean explicit = thinkingExpanded.containsKey(key);
-            boolean open = isThinkingExpanded(row, key);
-            updateThinkingHeader(row);
-            if (row.thinkingActive) startThinkingTicker();
-            else stopThinkingTicker();
-            if (!open || row.thinking.isEmpty()) {
-                thinkingBody.setVisibility(View.GONE);
-                return;
-            }
-            thinkingBody.setVisibility(View.VISIBLE);
-            if (row.thinkingActive && !explicit) {
-                // Show compact rolling tail snippet (last 3 lines) while actively reasoning.
-                thinkingBody.setMaxLines(3);
-                thinkingBody.setEllipsize(TextUtils.TruncateAt.START);
-                thinkingBody.setTextIsSelectable(false);
-                String t = row.thinking;
-                thinkingBody.setText(t.length() > 360 ? "…" + t.substring(t.length() - 360) : t);
-            } else {
-                thinkingBody.setMaxLines(Integer.MAX_VALUE);
-                thinkingBody.setEllipsize(null);
-                thinkingBody.setTextIsSelectable(true);
-                thinkingBody.setText(row.thinking);
-            }
         }
 
         void updateActions(Conversation.Row row, boolean isFinal) {
@@ -822,7 +797,6 @@ final class Transcript extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         }
 
         void clear() {
-            stopThinkingTicker();
             bound = null;
             incremental.reset();
             trim(0);
@@ -837,7 +811,6 @@ final class Transcript extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
 
         void bind(Conversation.Row row, boolean isFinal, boolean streamInPlace) {
             bound = row;
-            bindThinking(row);
             blocks.setVisibility(row.text.isEmpty() ? View.GONE : View.VISIBLE);
             if (!row.text.isEmpty()) showBlocks(row, streamInPlace);
             else trim(0);

@@ -49,11 +49,12 @@ final class Chat {
     private final Ui u;
     private final MainActivity a;
     private final Transcript transcript;
-    private final LinearLayout header, composeLine, tools;
-    private final TextView title, project, host, placeholder, progress, action, model, effort, swarm, older, transfer;
+    private final LinearLayout header, composer, composeLine, tools;
+    private final TextView title, project, host, placeholder, progress, action, model, effort, older, transfer;
     final Drafts.Draft draftState;
     private ComposerMenu composerMenu;
-    private final TextView planChip, toolChip, projectChip;
+    private final HorizontalScrollView flagsScroll;
+    private final TextView planChip, swarmChip, toolChip, projectChip;
     private final List<Attachment> attachments;
     private final HorizontalScrollView tray;
     private final LinearLayout cards;
@@ -61,7 +62,7 @@ final class Chat {
     private final View connection, badge;
     private final FrameLayout side;
     private final EditText input;
-    private final ImageView send, stop, attach, shield, fast;
+    private final ImageView send, stop, attach, shield, fast, swarm;
     private final Runnable repaint = this::paintEvents;
     private final Runnable frameTrigger = this::postFrame;
     private final Runnable loadTimeout = this::loadTimeout;
@@ -89,7 +90,7 @@ final class Chat {
     private PendingSubmission activeStartSubmission, uploadingSub;
     private long lastPaintMs;
     private boolean processing, changing, aborting, scheduled, fetching, wasReady, statusChanged;
-    private Boolean cachedConnUsable, cachedShieldElevated, cachedFastEnabled, cachedSwarmEnabled;
+    private Boolean cachedConnUsable, cachedShieldElevated, cachedFastEnabled, cachedSwarmEnabled, cachedComposerSwarm, cachedSwarmChipRunning;
     private Ui.Sheet activePrompt;
     private String promptId = "";
 
@@ -181,19 +182,26 @@ final class Chat {
         u.margin(action, 14, 4, 14, 6);
         action.setOnClickListener(v -> approve());
 
-        LinearLayout composer = u.add(layout, u.col(), M, W);
+        composer = u.add(layout, u.col(), M, W);
         u.margin(composer, 12, 5, 12, 12);
         u.pad(composer, 6, 5, 6, 5);
         composer.setBackground(u.shape(u.bg, 25, u.line));
         composer.setElevation(u.dp(2));
         attachments = draft.attachments;
-        LinearLayout flags = u.add(composer, u.row(), M, W);
+        flagsScroll = u.add(composer, new HorizontalScrollView(a), M, W);
+        flagsScroll.setHorizontalScrollBarEnabled(false);
+        flagsScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        flagsScroll.setVisibility(View.GONE);
+        LinearLayout flags = u.row();
+        flagsScroll.addView(flags, new FrameLayout.LayoutParams(W, W));
         projectChip = flag(flags, "folder", "", () -> toggleMenu(ComposerMenu.Kind.PROJECT));
         projectChip.setTextColor(u.muted);
-        projectChip.setBackground(u.ripple(u.soft, 20, 0));
-        projectChip.setCompoundDrawablesRelativeWithIntrinsicBounds(u.glyph("folder", u.muted, 16), null, u.glyph("down", u.muted, 14), null);
-        projectChip.setMaxWidth(u.dp(260));
+        projectChip.setBackground(u.ripple(u.soft, 17, 0));
+        projectChip.setCompoundDrawablesRelativeWithIntrinsicBounds(u.glyph("folder", u.muted, 15), null, u.glyph("down", u.muted, 13), null);
+        projectChip.setMaxWidth(u.dp(240));
         planChip = flag(flags, "plan", "计划模式", this::togglePlan);
+        swarmChip = flag(flags, "swarm", "蜂群模式", this::onSwarmChipTap);
+        swarmChip.setBackground(u.ripple(u.tint, 17, u.accentLine));
         toolChip = flag(flags, "plugin", "", () -> setTool(null));
         tray = u.add(composer, new HorizontalScrollView(a), M, 62);
         tray.setHorizontalScrollBarEnabled(false);
@@ -234,12 +242,8 @@ final class Chat {
         model = chip(tools, "切换模型", () -> toggleMenu(ComposerMenu.Kind.MODEL), true);
         effort = chip(tools, "思考强度", () -> toggleMenu(ComposerMenu.Kind.EFFORT), false);
         fast = u.add(tools, u.action("fast", "Fast 模式", () -> setFast(!data.fastMode)), 40, 40);
-        swarm = u.add(tools, u.label("蜂群", 13, u.muted, true), W, 36);
-        swarm.setGravity(Gravity.CENTER);
-        swarm.setMinWidth(u.dp(44));
-        u.pad(swarm, 9, 0);
+        swarm = u.add(tools, u.action("swarm", "蜂群模式", this::onSwarmButtonTap), 40, 40);
         u.margin(swarm, 2, 0, 2, 0);
-        swarm.setOnClickListener(v -> toggleSwarm());
         swarm.setVisibility(View.GONE);
         stop = u.add(tools, u.action("stop", "停止任务", this::abort), 39, 39);
         stop.setImageDrawable(u.glyph("stop", u.bg, 20));
@@ -305,9 +309,9 @@ final class Chat {
     }
 
     private TextView flag(LinearLayout flags, String icon, String text, Runnable tap) {
-        TextView v = u.add(flags, u.label(text, 13, u.accent, true), W, 40);
-        v.setBackground(u.ripple(u.tint, 20, 0));
-        v.setCompoundDrawablesRelativeWithIntrinsicBounds(u.glyph(icon, u.accent, 16), null, u.glyph("close", u.accent, 14), null);
+        TextView v = u.add(flags, u.label(text, 12.5f, u.accent, true), W, 34);
+        v.setBackground(u.ripple(u.tint, 17, 0));
+        v.setCompoundDrawablesRelativeWithIntrinsicBounds(u.glyph(icon, u.accent, 15), null, u.glyph("close", u.accent, 13), null);
         v.setCompoundDrawablePadding(u.dp(5));
         u.pad(v, 10, 0);
         u.margin(v, 3, 2, 3, 2);
@@ -502,18 +506,34 @@ final class Chat {
         u.enable(shield, fresh || permissionAvailable());
         planChip.setVisibility(data.planMode ? View.VISIBLE : View.GONE);
         u.enable(planChip, available() && data.planSupported);
+        boolean swarmEnabled = data.swarmMode && data.swarmModeSupported && isAcp();
+        swarmChip.setVisibility(swarmEnabled ? View.VISIBLE : View.GONE);
+        if (swarmEnabled) {
+            boolean swarmRunning = data.running;
+            if (cachedSwarmChipRunning == null || cachedSwarmChipRunning != swarmRunning) {
+                cachedSwarmChipRunning = swarmRunning;
+                swarmChip.setText(swarmRunning ? "蜂群协作中" : "蜂群模式");
+                swarmChip.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                        u.glyph("swarm", u.accent, 15), null,
+                        swarmRunning ? null : u.glyph("close", u.accent, 13), null);
+                swarmChip.setContentDescription(swarmRunning ? "蜂群协作中，轻触查看协作任务" : "蜂群模式已开启，轻触关闭");
+            }
+            u.enable(swarmChip, swarmRunning ? (a.usable() && data.ready) : (available() || fresh));
+        }
         Drafts.Tool tool = draftState.tool;
         toolChip.setVisibility(tool == null ? View.GONE : View.VISIBLE);
         if (tool != null) {
             toolChip.setText(tool.name());
             toolChip.setContentDescription("移除 " + tool.name());
-            toolChip.setMaxWidth(u.dp(Math.max(90, Math.min(340, a.getResources().getConfiguration().screenWidthDp - (data.planMode ? 185 : 55)))));
+            toolChip.setMaxWidth(u.dp(Math.max(120, Math.min(260, a.getResources().getConfiguration().screenWidthDp - 140))));
             u.enable(toolChip, !busy());
         }
+        boolean anyFlag = data.start != null || data.planMode || swarmEnabled || tool != null;
+        flagsScroll.setVisibility(anyFlag ? View.VISIBLE : View.GONE);
         u.enable(model, fresh || (idle && data.models.length() > 0));
         u.enable(effort, idle || fresh);
         u.enable(fast, idle || fresh);
-        u.enable(swarm, available() && data.swarmModeSupported && isAcp());
+        u.enable(swarm, (available() || fresh) && data.swarmModeSupported && isAcp());
         boolean showStop = (data.running || data.queue.hasActive()) && a.usable() && data.ready;
         stop.setVisibility(showStop ? View.VISIBLE : View.GONE);
         u.enable(stop, showStop && !aborting);
@@ -570,7 +590,7 @@ final class Chat {
                 : aborting ? "正在停止…"
                 : changing ? "正在切换…"
                 : data.previewOnly ? "正在预热会话…"
-                : data.running ? data.activity : "";
+                : "";
         progress.setText(tip);
         progress.setTextColor(hasSelectionWarn ? u.warn : u.muted);
         progress.setVisibility(tip.isEmpty() || (blank && attachments.isEmpty() && !hasSelectionWarn) ? View.GONE : View.VISIBLE);
@@ -600,8 +620,12 @@ final class Chat {
         boolean swarmEnabled = data.swarmMode && data.swarmModeSupported && isAcp();
         if (cachedSwarmEnabled == null || cachedSwarmEnabled != swarmEnabled) {
             cachedSwarmEnabled = swarmEnabled;
-            swarm.setTextColor(swarmEnabled ? u.accent : u.muted);
-            swarm.setBackground(u.ripple(swarmEnabled ? u.tint : 0, 18, 0));
+            swarm.setImageDrawable(u.glyph("swarm", swarmEnabled ? u.accent : u.muted, 20));
+            swarm.setBackground(u.ripple(swarmEnabled ? u.tint : 0, 20, swarmEnabled ? u.accentLine : 0));
+        }
+        if (cachedComposerSwarm == null || cachedComposerSwarm != swarmEnabled) {
+            cachedComposerSwarm = swarmEnabled;
+            composer.setBackground(u.shape(u.bg, 25, swarmEnabled ? u.accentLine : u.line));
         }
         swarm.setSelected(swarmEnabled);
         swarm.setContentDescription(swarmEnabled ? "蜂群模式已开启，轻触关闭" : "开启蜂群模式");
@@ -642,7 +666,6 @@ final class Chat {
         attachments.clear();
         draftState.tool = null;
         refreshCards();
-        if (data.phaseStartedAt == 0) data.phaseStartedAt = System.currentTimeMillis();
         render(true);
         whenReady(() -> dispatchSubmission(sub));
     }
@@ -783,8 +806,18 @@ final class Chat {
         change(obj("type", "set_fast_mode", "enabled", enabled, "modelId", data.model.optString("id")));
     }
 
-    String swarmLabel() {
-        return data.swarmMode ? "蜂群模式   ·   已开启" : "蜂群模式   ·   关闭";
+    private void onSwarmButtonTap() {
+        swarm.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        toggleSwarm();
+    }
+
+    private void onSwarmChipTap() {
+        if (data.running) {
+            if (a.usable() && data.ready) agents();
+            return;
+        }
+        swarmChip.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        toggleSwarm();
     }
 
     void toggleSwarm() {
@@ -794,9 +827,36 @@ final class Chat {
     void setSwarm(boolean enabled) {
         if (!isAcp() || !data.swarmModeSupported) { u.toast("当前会话不支持蜂群模式"); return; }
         if (data.running) { u.toast("请等本轮完成后再切换蜂群模式"); return; }
-        if (!available()) { u.toast("当前无法切换蜂群模式"); return; }
-        if (data.swarmMode == enabled) { u.toast(swarmLabel()); return; }
+        if (!available() && !unstarted()) { u.toast("当前无法切换蜂群模式"); return; }
+        if (data.swarmMode == enabled) return;
         change(obj("type", "set_acp_swarm_mode", "enabled", enabled));
+    }
+
+    static String agentStatusLabel(String status) {
+        if (status == null) return "";
+        return switch (status.toLowerCase(java.util.Locale.ROOT).trim()) {
+            case "working" -> "工作中";
+            case "running" -> "运行中";
+            case "waiting", "idle" -> "等待中";
+            case "completed", "done" -> "已完成";
+            case "stopped" -> "已停止";
+            case "killed" -> "已结束";
+            case "failed", "error" -> "异常";
+            default -> status.trim();
+        };
+    }
+
+    static String agentSubtitle(String model, String kernel) {
+        String m = model == null ? "" : model.trim();
+        String k = switch (kernel == null ? "" : kernel.toLowerCase(java.util.Locale.ROOT).trim()) {
+            case "agy", "antigravity", "antigravity-acp" -> "AGY";
+            case "codex", "codex-app-server" -> "Codex";
+            case "pi" -> "Pi";
+            default -> kernel == null ? "" : kernel.trim();
+        };
+        if (m.isEmpty()) return k;
+        if (k.isEmpty()) return m;
+        return m + " · " + k;
     }
 
     private void options() {
@@ -845,17 +905,83 @@ final class Chat {
             if (info == null) return;
             JSONArray tasks = Conversation.array(info, "tasks");
             Ui.Sheet sheet = u.new Sheet("协作任务与蜂群");
-            if (tasks.length() == 0) sheet.detail("此会话暂无协作任务");
+            boolean acpSwarm = isAcp() && data.swarmModeSupported;
+            String summary = "";
+            if (tasks.length() > 0) {
+                summary = acpSwarm
+                        ? (data.swarmMode ? "蜂群模式已开启" : "蜂群模式已关闭") + " · " + tasks.length() + " 个协作任务"
+                        : "共 " + tasks.length() + " 个协作任务";
+            } else if (!data.swarmSteps.isEmpty()) {
+                summary = "蜂群协作中 · 本轮已调度 " + data.swarmSteps.size() + " 步";
+            } else if (acpSwarm) {
+                summary = data.swarmMode ? "蜂群模式已开启 · 发送复杂任务即可多代理协作" : "蜂群模式未开启";
+            }
+            if (!summary.isEmpty()) {
+                boolean activeCapsule = (acpSwarm && data.swarmMode) || !data.swarmSteps.isEmpty() || tasks.length() > 0;
+                LinearLayout capsule = u.add(sheet.body, u.row(), W, W);
+                capsule.setBackground(u.shape(activeCapsule ? u.tint : u.soft, 14, activeCapsule ? u.accentLine : 0));
+                u.pad(capsule, 12, 8);
+                u.margin(capsule, 6, 2, 6, 12);
+                u.add(capsule, u.icon("swarm", activeCapsule ? u.accent : u.muted, 16), 18, 18);
+                u.gap(capsule, 7);
+                u.add(capsule, u.text(summary, 13, activeCapsule ? u.accent : u.muted, true), W, W);
+            }
             for (int i = 0; i < tasks.length(); i++) {
                 JSONObject task = tasks.optJSONObject(i);
                 if (task == null) continue;
                 String id = task.optString("id");
-                sheet.item(task.optString("name") + " · " + task.optString("status") + " " + task.optString("alert"), false, () -> {
-                    Ui.Sheet actions = u.new Sheet(task.optString("model"));
-                    actions.item("催办", false, () -> agentAction(id, "nudge", ""));
+                String rawName = task.optString("name").trim();
+                String name = rawName.isEmpty() ? "协作任务" : rawName;
+                String modelName = task.optString("model").trim();
+                String kernelName = task.optString("kernel").trim();
+                String rawStatus = task.optString("status").trim();
+                String st = rawStatus.toLowerCase(java.util.Locale.ROOT);
+                String alert = task.optString("alert").trim();
+                boolean hasAlert = !alert.isEmpty();
+                boolean dangerAlert = alert.contains("异常") || alert.contains("失败") || alert.contains("错误");
+                boolean active = "working".equals(st) || "running".equals(st);
+                boolean done = "completed".equals(st) || "done".equals(st);
+                boolean failed = "failed".equals(st) || "error".equals(st) || "killed".equals(st);
+                int dotColor = hasAlert ? (dangerAlert ? u.danger : u.warn)
+                        : active ? u.accent : failed ? u.danger : u.muted;
+                String pillText = hasAlert ? alert : agentStatusLabel(rawStatus);
+                int pillBg = hasAlert ? (dangerAlert ? u.dangerSurface : u.warningSurface)
+                        : (active || done) ? u.tint : failed ? u.dangerSurface : u.neutralPill;
+                int pillFg = hasAlert ? (dangerAlert ? u.danger : u.warn)
+                        : (active || done) ? u.accent : failed ? u.danger : u.muted;
+
+                LinearLayout card = u.add(sheet.body, u.row(), M, W);
+                card.setMinimumHeight(u.dp(58));
+                card.setBackground(u.ripple(u.soft, 16, 0));
+                u.pad(card, 14, 12);
+                u.margin(card, 6, 0, 6, 8);
+                View dot = u.add(card, new View(a), 8, 8);
+                dot.setBackground(u.shape(dotColor, 4, 0));
+                u.gap(card, 12);
+                LinearLayout meta = u.add(card, u.col(), 0, W, 1);
+                u.add(meta, u.label(name, 15, u.ink, true), M, W);
+                String sub = agentSubtitle(modelName, kernelName);
+                if (!sub.isEmpty()) {
+                    u.gap(meta, 2);
+                    u.add(meta, u.label(sub, 12.5f, u.muted, false), M, W);
+                }
+                if (!pillText.isEmpty()) {
+                    u.gap(card, 10);
+                    TextView pill = u.add(card, u.label(pillText, 11.5f, pillFg, true), W, W);
+                    pill.setBackground(u.shape(pillBg, 10, 0));
+                    u.pad(pill, 8, 3);
+                }
+                card.setOnClickListener(v -> {
+                    sheet.dialog.dismiss();
+                    Ui.Sheet actions = u.new Sheet(name);
+                    String detail = !sub.isEmpty() && hasAlert ? sub + "\n" + alert
+                            : !sub.isEmpty() ? sub : alert;
+                    if (!detail.isEmpty()) actions.detail(detail);
+                    actions.item("催办任务", false, () -> agentAction(id, "nudge", ""));
                     actions.item("切换模型并继续", false, () -> {
                         Ui.Sheet models = u.new Sheet("选择模型 · 将中断并继续原任务");
-                        JSONArray options = Conversation.array(info, "agy".equals(task.optString("kernel")) ? "swarmModels" : "models");
+                        JSONArray options = Conversation.array(info, "agy".equals(kernelName) ? "swarmModels" : "models");
+                        if (options.length() == 0) models.detail("暂无可切换模型");
                         for (int n = 0; n < options.length(); n++) {
                             String modelId = options.optString(n);
                             models.item(modelId, false, () -> agentAction(id, "switch-model", modelId));
@@ -864,6 +990,48 @@ final class Chat {
                     });
                     actions.show();
                 });
+            }
+            if (tasks.length() == 0 && !data.swarmSteps.isEmpty()) {
+                TextView sec = u.add(sheet.body, u.label("本轮蜂群动态", 12.5f, u.muted, true), M, W);
+                u.pad(sec, 8, 4, 8, 6);
+                LinearLayout stepBox = u.add(sheet.body, u.col(), M, W);
+                stepBox.setBackground(u.shape(u.soft, 16, u.line));
+                u.pad(stepBox, 14, 10);
+                u.margin(stepBox, 6, 0, 6, 8);
+                for (Conversation.SwarmStep step : data.swarmSteps) {
+                    LinearLayout item = u.add(stepBox, u.row(), M, W);
+                    u.pad(item, 0, 4);
+                    FrameLayout slot = u.add(item, new FrameLayout(a), 14, 14);
+                    if (step.running()) {
+                        View runningDot = new View(a);
+                        runningDot.setBackground(u.shape(u.accent, 4, 0));
+                        slot.addView(runningDot, new FrameLayout.LayoutParams(u.dp(7), u.dp(7), Gravity.CENTER));
+                    } else if (step.failed()) {
+                        slot.addView(u.icon("close", u.danger, 11),
+                                new FrameLayout.LayoutParams(M, M, Gravity.CENTER));
+                    } else {
+                        slot.addView(u.icon("check", u.muted, 12),
+                                new FrameLayout.LayoutParams(M, M, Gravity.CENTER));
+                    }
+                    u.gap(item, 8);
+                    int color = step.failed() ? u.danger : step.running() ? u.ink : u.muted;
+                    u.add(item, u.label(step.label(), 13, color, step.running()), 0, W, 1);
+                }
+            } else if (tasks.length() == 0) {
+                LinearLayout emptyBox = u.add(sheet.body, u.col(), M, W);
+                emptyBox.setGravity(Gravity.CENTER_HORIZONTAL);
+                u.pad(emptyBox, 16, 20);
+                u.add(emptyBox, u.icon("swarm", u.muted, 28), 32, 32);
+                u.gap(emptyBox, 8);
+                TextView emptyText = u.add(emptyBox, u.text("当前会话暂无协作任务", 14, u.muted, false), W, W);
+                emptyText.setGravity(Gravity.CENTER);
+                if (acpSwarm && !data.swarmMode && (available() || unstarted())) {
+                    TextView enableBtn = u.add(sheet.body, u.button("开启蜂群模式", false, () -> {
+                        sheet.dialog.dismiss();
+                        setSwarm(true);
+                    }), M, W);
+                    u.margin(enableBtn, 6, 4, 6, 4);
+                }
             }
             sheet.show();
         });
@@ -983,7 +1151,6 @@ final class Chat {
                 }
                 if (applied.has("swarmMode")) {
                     data.swarmMode = applied.optBoolean("swarmMode");
-                    u.toast(data.swarmMode ? "已开启蜂群模式（多代理并行，额度消耗较高）" : "已关闭蜂群模式");
                 }
             }
             if ("set_model".equals(cmdType)) {

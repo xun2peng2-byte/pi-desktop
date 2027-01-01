@@ -217,7 +217,7 @@ final class Relay {
                     "lightEvents", true,
                     "resync", true,
                     "switchWatch", true,
-                    "streamThinking", true,
+                    "streamThinking", false,
                     "compress", "deflate"
             );
             JSONObject hello = obj(

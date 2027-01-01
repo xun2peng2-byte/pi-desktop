@@ -121,4 +121,45 @@ public class SessionSettingsTest {
         assertFalse(conversation.swarmMode);
         assertFalse(conversation.swarmModeSupported);
     }
+
+    @Test public void startPagePreviewKeepsSwarmSupportedOnlyForAcp() throws Exception {
+        Conversation acp = Conversation.pending("/repo");
+        acp.snapshot(snapshot(new JSONObject().put("backend", "antigravity-acp")
+                .put("swarmMode", true).put("swarmModeSupported", true)).put("swarmModeSupported", true));
+        JSONObject display = StartPage.display(acp, java.util.List.of("/repo"));
+        assertTrue(display.optBoolean("swarmModeSupported"));
+        assertFalse(display.has("swarmMode"));
+
+        Conversation freshAcp = Conversation.pending("/repo");
+        StartPage.preview(freshAcp, display);
+        assertTrue(freshAcp.swarmModeSupported);
+        assertFalse(freshAcp.swarmMode);
+
+        Conversation freshCodex = Conversation.pending("/repo");
+        StartPage.preview(freshCodex, new JSONObject(display.toString()).put("backend", "codex"));
+        assertFalse(freshCodex.swarmModeSupported);
+    }
+
+    @Test public void formatsSwarmAgentStatusAndSubtitleCleanly() {
+        assertEquals("工作中", Chat.agentStatusLabel("working"));
+        assertEquals("工作中", Chat.agentStatusLabel(" WORKING "));
+        assertEquals("运行中", Chat.agentStatusLabel("running"));
+        assertEquals("等待中", Chat.agentStatusLabel("waiting"));
+        assertEquals("等待中", Chat.agentStatusLabel("idle"));
+        assertEquals("已完成", Chat.agentStatusLabel("completed"));
+        assertEquals("已完成", Chat.agentStatusLabel("done"));
+        assertEquals("已停止", Chat.agentStatusLabel("stopped"));
+        assertEquals("已结束", Chat.agentStatusLabel("killed"));
+        assertEquals("异常", Chat.agentStatusLabel("failed"));
+        assertEquals("异常", Chat.agentStatusLabel("error"));
+        assertEquals("custom", Chat.agentStatusLabel("custom"));
+        assertEquals("", Chat.agentStatusLabel(null));
+
+        assertEquals("Gemini 3.1 Pro · AGY", Chat.agentSubtitle("Gemini 3.1 Pro", "agy"));
+        assertEquals("GPT-5.4 · Codex", Chat.agentSubtitle("GPT-5.4", "codex-app-server"));
+        assertEquals("Claude Sonnet · Pi", Chat.agentSubtitle("Claude Sonnet", "pi"));
+        assertEquals("AGY", Chat.agentSubtitle("", "antigravity-acp"));
+        assertEquals("Gemini 3.1 Pro", Chat.agentSubtitle("Gemini 3.1 Pro", ""));
+        assertEquals("", Chat.agentSubtitle("", ""));
+    }
 }

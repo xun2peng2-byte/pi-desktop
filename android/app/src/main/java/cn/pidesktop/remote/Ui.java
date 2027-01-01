@@ -36,7 +36,7 @@ import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 final class Ui {
     final Activity a;
     final boolean dark;
-    final int bg, ink, muted, soft, line, accent, tint, warn, warningSurface, danger, button;
+    final int bg, ink, muted, soft, line, accent, tint, accentLine, warn, warningSurface, danger, dangerSurface, neutralPill, button;
     private static final Map<String, Path> paths = new HashMap<>();
     static final int W = WRAP_CONTENT, M = MATCH_PARENT;
 
@@ -51,9 +51,12 @@ final class Ui {
         line = dark ? 0xff393b40 : 0xffe4e5e7;
         accent = dark ? 0xff81dec5 : 0xff107460;
         tint = dark ? 0xff1a3832 : 0xffe3f6ef;
+        accentLine = dark ? 0xff2b5b51 : 0xffb9e6d8;
         warn = dark ? 0xffffc57d : 0xff935006;
         warningSurface = dark ? 0xff422d11 : 0xfffff4e3;
         danger = dark ? 0xffff9a9a : 0xffb23131;
+        dangerSurface = dark ? 0xff3b2020 : 0xfffdecec;
+        neutralPill = dark ? 0xff303338 : 0xffe8eaed;
         button = dark ? 0xfff1f2f3 : 0xff191b1e;
     }
 
@@ -168,6 +171,7 @@ final class Ui {
             case "back" -> "M20,12 H4 M11,5 L4,12 11,19";
             case "add" -> "M5,12 H19 M12,5 V19";
             case "plan" -> "M3,6 L5,8 9,3 M13,6 H21 M8,17 A3,3 0,1 0,2,17 A3,3 0,1 0,8,17 M13,17 H21";
+            case "swarm" -> "M12,2.7 L16.8,5.4 V10.8 L12,13.5 L7.2,10.8 V5.4 Z M7.2,10.8 L12,13.5 V18.9 L7.2,21.6 L2.4,18.9 V13.5 Z M16.8,10.8 L21.6,13.5 V18.9 L16.8,21.6 L12,18.9 V13.5 Z";
             case "plugin" -> "M8,7 V5 A4,4 0,1 1,16,5 V7 M17,8 H19 A4,4 0,1 1,19,16 H17 M16,17 V19 A4,4 0,1 1,8,19 V17 M7,16 H5 A4,4 0,1 1,5,8 H7 M12,9 L15,12 12,15 9,12 Z";
             case "fast" -> "M13.5,2 L4,13 H11 L10,22 L20,10 H13 Z";
             case "document" -> "M5,3 H14 L19,8 V21 H5 Z M14,3 V8 H19 M9,12 H15 M9,16 H13";
