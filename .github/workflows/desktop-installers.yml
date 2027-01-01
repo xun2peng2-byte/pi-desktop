@@ -1,0 +1,394 @@
+name: Desktop installers backfill
+on:
+  workflow_run:
+    workflows: ["Desktop release"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to backfill (e.g. v1.5.48); defaults to HEAD commit
+        type: string
+        required: false
+
+concurrency:
+  group: pi-desktop-installers-backfill
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  check:
+    if: >-
+      github.repository == 'xun2peng2-byte/pi-desktop' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      needed: ${{ steps.check.outputs.needed }}
+      tag: ${{ steps.check.outputs.tag }}
+      version: ${{ steps.check.outputs.version }}
+      need_win: ${{ steps.check.outputs.need_win }}
+      need_mac: ${{ steps.check.outputs.need_mac }}
+      baseline: ${{ steps.check.outputs.baseline }}
+      base_asset_id: ${{ steps.check.outputs.base_asset_id }}
+      base_sha256: ${{ steps.check.outputs.base_sha256 }}
+      base_size: ${{ steps.check.outputs.base_size }}
+      base_index_asset_id: ${{ steps.check.outputs.base_index_asset_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Check whether installers need backfill
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          args=(--out="$GITHUB_OUTPUT")
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
+            args+=(--tag="${{ inputs.tag }}")
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            args+=(--sha="${{ github.sha }}")
+          else
+            args+=(--sha="${{ github.event.workflow_run.head_sha }}")
+          fi
+          node .github/scripts/desktop-release.js check-backfill "${args[@]}"
+
+  windows-installer:
+    needs: [check]
+    if: needs.check.outputs.needed == 'true' && needs.check.outputs.need_win == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    env:
+      RELEASE_VERSION: ${{ needs.check.outputs.version }}
+      BUILD_MODE: installer-only
+      RUNTIME_BASELINE: ${{ needs.check.outputs.baseline }}
+      REFRESH_RUNTIME: 'false'
+      PI_DESKTOP_RELEASE_DIR: C:\r
+      PI_BASE_ZIP_CACHE: ${{ github.workspace }}\.base-cache
+    outputs:
+      exe_size: ${{ steps.upload.outputs.exe_size }}
+      exe_sha256: ${{ steps.upload.outputs.exe_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.check.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Resolve cache keys
+        id: keys
+        run: |
+          $store = (pnpm store path).Trim()
+          $electron = (node -p "(require('./package.json').devDependencies.electron || '').replace(/^[~^]/, '')").Trim()
+          "pnpm_store=$store" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "electron=$electron" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+      - name: Cache pnpm store
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.keys.outputs.pnpm_store }}
+          key: pnpm-store-win-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-store-win-
+      - name: Cache Electron runtime
+        id: electron-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/electron
+          key: electron-win-x64-${{ steps.keys.outputs.electron }}-${{ hashFiles('tools/prepare-electron.js') }}
+      - name: Cache Windows baseline archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .base-cache
+          key: win-base-zip-${{ needs.check.outputs.baseline }}-${{ needs.check.outputs.base_sha256 }}
+      - name: Prepare Windows baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if (Test-Path $env:PI_DESKTOP_RELEASE_DIR) { Remove-Item -Recurse -Force $env:PI_DESKTOP_RELEASE_DIR }
+          New-Item -ItemType Directory -Force -Path $env:PI_BASE_ZIP_CACHE | Out-Null
+          node .github/scripts/desktop-release.js version
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Prepare Electron on cache miss
+        if: steps.electron-cache.outputs.cache-hit != 'true'
+        run: |
+          pnpm exec install-electron
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tools/prepare-electron.js
+      - name: Build Windows x64 installer (installer-only)
+        run: node .github/scripts/desktop-release.js installer-only --version="${{ needs.check.outputs.version }}"
+      - name: Smoke-test Windows installer
+        run: |
+          $setup = Join-Path $env:PI_DESKTOP_RELEASE_DIR 'github\pi-desktop-setup-win-x64.exe'
+          $destination = Join-Path $env:RUNNER_TEMP '试装 PI Desktop'
+          $process = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT', '/CURRENTUSER', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', "/DIR=`"$destination`"" -WindowStyle Hidden -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw "Setup failed ($($process.ExitCode))" }
+          $installed = Get-Content -Raw -LiteralPath "$destination\resources\app\package.json" | ConvertFrom-Json
+          if ($installed.version -ne (Get-Content -Raw package.json | ConvertFrom-Json).version) { throw 'Installed version mismatch' }
+          node tools/perf-smoke.js "--app=$destination\pi-desktop.exe"
+      - name: Upload Windows installer directly to release
+        id: upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          node .github/scripts/desktop-release.js upload-windows
+          --tag="${{ needs.check.outputs.tag }}"
+          --mode=installer-only
+          --out="$env:GITHUB_OUTPUT"
+
+  macos-arm64:
+    needs: [check]
+    if: needs.check.outputs.needed == 'true' && needs.check.outputs.need_mac == 'true'
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      RELEASE_VERSION: ${{ needs.check.outputs.version }}
+      MAC_ARCH: arm64
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+    outputs:
+      size: ${{ steps.upload.outputs.size }}
+      sha256: ${{ steps.upload.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.check.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Resolve cache keys
+        id: keys
+        run: |
+          echo "pnpm_store=$(pnpm store path)" >> "$GITHUB_OUTPUT"
+          echo "electron=$(node -p "(require('./package.json').devDependencies.electron || '').replace(/^[~^]/, '')")" >> "$GITHUB_OUTPUT"
+      - name: Cache pnpm store
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.keys.outputs.pnpm_store }}
+          key: pnpm-store-mac-arm64-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-store-mac-arm64-
+      - name: Cache Electron runtime
+        id: electron-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/electron
+          key: electron-darwin-arm64-${{ steps.keys.outputs.electron }}-${{ hashFiles('tools/prepare-electron.js') }}
+      - name: Cache Pi and Node runtimes
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            vendor/pi
+            vendor/node
+            vendor/.pi-health.json
+          key: pi-node-darwin-arm64-${{ hashFiles('tools/pi-*', 'tools/node-runtime.js') }}
+      - name: Cache sshpass runtime
+        id: ssh-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/ssh
+          key: ssh-darwin-arm64-${{ hashFiles('tools/ssh-runtime.js') }}
+      - name: Cache built native usage parser
+        id: native-bin-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: runtime/native/usage-parser
+          key: native-usage-bin-darwin-arm64-${{ hashFiles('native/usage-parser/Cargo.toml', 'native/usage-parser/Cargo.lock', 'native/usage-parser/src/**', 'src/main/usage-native.js') }}
+      - name: Cache Cargo target directory
+        if: steps.native-bin-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native/usage-parser/target
+          key: native-usage-cargo-darwin-arm64-${{ hashFiles('native/usage-parser/Cargo.lock', 'native/usage-parser/Cargo.toml') }}
+          restore-keys: native-usage-cargo-darwin-arm64-
+      - run: node .github/scripts/desktop-release.js version
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Prepare Electron on cache miss
+        if: steps.electron-cache.outputs.cache-hit != 'true'
+        run: |
+          pnpm exec install-electron
+          node tools/prepare-electron.js
+      - name: Install sshpass on cache miss
+        if: steps.ssh-cache.outputs.cache-hit != 'true'
+        run: brew install sshpass
+      - name: Prepare and verify Pi runtime
+        run: node -e "require('./tools/pi-runtime').ensureHealthyVendored().catch(e => { console.error(e.message); process.exitCode = 1 })"
+      - name: Build native macOS app and drag-to-install disk image
+        run: node tools/pack.js --dmg
+      - name: Mount DMG, copy, verify and start the installed app
+        run: bash .github/scripts/check-macos.sh
+      - name: Upload macOS arm64 DMG directly to release
+        id: upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          node .github/scripts/desktop-release.js upload-mac
+          --tag="${{ needs.check.outputs.tag }}"
+          --arch=arm64
+          --out="$GITHUB_OUTPUT"
+
+  macos-x64:
+    needs: [check]
+    if: needs.check.outputs.needed == 'true' && needs.check.outputs.need_mac == 'true'
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      RELEASE_VERSION: ${{ needs.check.outputs.version }}
+      MAC_ARCH: x64
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+    outputs:
+      size: ${{ steps.upload.outputs.size }}
+      sha256: ${{ steps.upload.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.check.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Resolve cache keys
+        id: keys
+        run: |
+          echo "pnpm_store=$(pnpm store path)" >> "$GITHUB_OUTPUT"
+          echo "electron=$(node -p "(require('./package.json').devDependencies.electron || '').replace(/^[~^]/, '')")" >> "$GITHUB_OUTPUT"
+      - name: Cache pnpm store
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.keys.outputs.pnpm_store }}
+          key: pnpm-store-mac-x64-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-store-mac-x64-
+      - name: Cache Electron runtime
+        id: electron-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/electron
+          key: electron-darwin-x64-${{ steps.keys.outputs.electron }}-${{ hashFiles('tools/prepare-electron.js') }}
+      - name: Cache Pi and Node runtimes
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            vendor/pi
+            vendor/node
+            vendor/.pi-health.json
+          key: pi-node-darwin-x64-${{ hashFiles('tools/pi-*', 'tools/node-runtime.js') }}
+      - name: Cache sshpass runtime
+        id: ssh-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/ssh
+          key: ssh-darwin-x64-${{ hashFiles('tools/ssh-runtime.js') }}
+      - name: Cache built native usage parser
+        id: native-bin-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: runtime/native/usage-parser
+          key: native-usage-bin-darwin-x64-${{ hashFiles('native/usage-parser/Cargo.toml', 'native/usage-parser/Cargo.lock', 'native/usage-parser/src/**', 'src/main/usage-native.js') }}
+      - name: Cache Cargo target directory
+        if: steps.native-bin-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native/usage-parser/target
+          key: native-usage-cargo-darwin-x64-${{ hashFiles('native/usage-parser/Cargo.lock', 'native/usage-parser/Cargo.toml') }}
+          restore-keys: native-usage-cargo-darwin-x64-
+      - run: node .github/scripts/desktop-release.js version
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Prepare Electron on cache miss
+        if: steps.electron-cache.outputs.cache-hit != 'true'
+        run: |
+          pnpm exec install-electron
+          node tools/prepare-electron.js
+      - name: Install sshpass on cache miss
+        if: steps.ssh-cache.outputs.cache-hit != 'true'
+        run: brew install sshpass
+      - name: Prepare and verify Pi runtime
+        run: node -e "require('./tools/pi-runtime').ensureHealthyVendored().catch(e => { console.error(e.message); process.exitCode = 1 })"
+      - name: Build native macOS app and drag-to-install disk image
+        run: node tools/pack.js --dmg
+      - name: Mount DMG, copy, verify and start the installed app
+        run: bash .github/scripts/check-macos.sh
+      - name: Upload macOS x64 DMG directly to release
+        id: upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          node .github/scripts/desktop-release.js upload-mac
+          --tag="${{ needs.check.outputs.tag }}"
+          --arch=x64
+          --out="$GITHUB_OUTPUT"
+
+  publish-installers:
+    needs: [check, windows-installer, macos-arm64, macos-x64]
+    if: >-
+      always() &&
+      needs.check.result == 'success' &&
+      needs.check.outputs.needed == 'true' &&
+      (needs.windows-installer.result == 'success' || needs.windows-installer.result == 'skipped') &&
+      (needs.macos-arm64.result == 'success' || needs.macos-arm64.result == 'skipped') &&
+      (needs.macos-x64.result == 'success' || needs.macos-x64.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.check.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Merge installer metadata, re-sign manifest and promote Latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PI_GITHUB_UPDATE_SIGNING_KEY_PEM: ${{ secrets.PI_GITHUB_UPDATE_SIGNING_KEY_PEM }}
+        run: |
+          set -euo pipefail
+          args=(
+            --tag="${{ needs.check.outputs.tag }}"
+            --promote-latest=true
+          )
+          if [ -n "${{ needs.windows-installer.outputs.exe_size }}" ]; then
+            args+=(
+              --win-size="${{ needs.windows-installer.outputs.exe_size }}"
+              --win-sha256="${{ needs.windows-installer.outputs.exe_sha256 }}"
+            )
+          fi
+          if [ -n "${{ needs.macos-arm64.outputs.size }}" ]; then
+            args+=(
+              --mac-arm64-size="${{ needs.macos-arm64.outputs.size }}"
+              --mac-arm64-sha256="${{ needs.macos-arm64.outputs.sha256 }}"
+            )
+          fi
+          if [ -n "${{ needs.macos-x64.outputs.size }}" ]; then
+            args+=(
+              --mac-x64-size="${{ needs.macos-x64.outputs.size }}"
+              --mac-x64-sha256="${{ needs.macos-x64.outputs.sha256 }}"
+            )
+          fi
+          node .github/scripts/desktop-release.js publish-installers "${args[@]}"

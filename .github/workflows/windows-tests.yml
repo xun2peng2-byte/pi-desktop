@@ -5,11 +5,75 @@ on:
   push:
     branches: [main]
 
+concurrency:
+  group: pi-desktop-checks-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      desktop: ${{ steps.filter.outputs.desktop }}
+      android: ${{ steps.filter.outputs.android }}
+    steps:
+      - name: Detect changed areas
+        id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          FILES=""
+          FALLBACK=0
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            FILES="$(gh api --paginate "repos/${GH_REPO}/pulls/${{ github.event.pull_request.number }}/files" --jq '.[].filename' 2>/dev/null || true)"
+            if [ -z "$FILES" ]; then FALLBACK=1; fi
+          else
+            BEFORE="${{ github.event.before }}"
+            if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
+              FALLBACK=1
+            else
+              FILES="$(gh api "repos/${GH_REPO}/compare/${BEFORE}...${{ github.sha }}" --jq '.files[].filename' 2>/dev/null || true)"
+              COUNT="$(printf '%s\n' "$FILES" | sed '/^$/d' | wc -l)"
+              if [ "$COUNT" -eq 0 ] || [ "$COUNT" -ge 300 ]; then FALLBACK=1; fi
+            fi
+          fi
+
+          if [ "$FALLBACK" -eq 1 ]; then
+            echo "desktop=true" >> "$GITHUB_OUTPUT"
+            echo "android=true" >> "$GITHUB_OUTPUT"
+            echo "Fallback: running both desktop and android checks"
+            exit 0
+          fi
+
+          DESKTOP=false
+          ANDROID=false
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            case "$f" in
+              android/*|deploy/pi-remote-release/*|.github/workflows/windows-tests.yml)
+                ANDROID=true
+                ;;
+            esac
+            case "$f" in
+              src/*|tools/*|test/*|native/*|assets/*|devtools/*|package.json|pnpm-lock.yaml|release-notes.js|eslint.config.js|.github/scripts/*|.github/workflows/windows-tests.yml)
+                DESKTOP=true
+                ;;
+            esac
+          done <<< "$FILES"
+
+          echo "desktop=$DESKTOP" >> "$GITHUB_OUTPUT"
+          echo "android=$ANDROID" >> "$GITHUB_OUTPUT"
+          echo "Detected changes: desktop=$DESKTOP android=$ANDROID"
+
   desktop:
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
     runs-on: windows-2025
     env:
       ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
@@ -23,8 +87,51 @@ jobs:
           node-version: 22.20.0
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Resolve cache keys
+        id: keys
+        run: |
+          $store = (pnpm.cmd store path).Trim()
+          $electron = (node -p "(require('./package.json').devDependencies.electron || '').replace(/^[~^]/, '')").Trim()
+          "pnpm_store=$store" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "electron=$electron" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+      - name: Cache pnpm store
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.keys.outputs.pnpm_store }}
+          key: pnpm-store-win-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-store-win-
+      - name: Cache Electron runtime
+        id: electron-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/electron
+          key: electron-win-x64-${{ steps.keys.outputs.electron }}-${{ hashFiles('tools/prepare-electron.js') }}
+      - name: Cache Pi and Node runtimes
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            vendor/pi
+            vendor/node
+            vendor/.pi-health.json
+          key: pi-node-win-x64-${{ hashFiles('tools/pi-*', 'tools/node-runtime.js') }}
+      - name: Cache built native usage parser
+        id: native-bin-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: runtime/native/usage-parser
+          key: native-usage-bin-win-x64-${{ hashFiles('native/usage-parser/Cargo.toml', 'native/usage-parser/Cargo.lock', 'native/usage-parser/src/**', 'src/main/usage-native.js') }}
+      - name: Cache Cargo target directory
+        if: steps.native-bin-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native/usage-parser/target
+          key: native-usage-cargo-win-x64-${{ hashFiles('native/usage-parser/Cargo.lock', 'native/usage-parser/Cargo.toml') }}
+          restore-keys: native-usage-cargo-win-x64-
       - name: Install locked dependencies
-        run: pnpm.cmd install --frozen-lockfile
+        run: pnpm.cmd install --frozen-lockfile --ignore-scripts
+      - name: Install Electron binary on cache miss
+        if: steps.electron-cache.outputs.cache-hit != 'true'
+        run: pnpm.cmd exec install-electron
       - name: Prepare Electron
         run: node tools/prepare-electron.js
       - name: Prepare Pi
@@ -39,19 +146,41 @@ jobs:
         run: pnpm.cmd run smoke:mobile
 
   android:
-    runs-on: windows-2025
-    timeout-minutes: 35
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5
         with:
           distribution: temurin
           java-version: 21
+      - name: Resolve Android SDK path
+        id: android-env
+        run: echo "sdk=$ANDROID_HOME" >> "$GITHUB_OUTPUT"
+      - name: Cache Gradle packages and build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.gradle/build-cache
+          key: gradle-linux-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/gradle.properties') }}
+          restore-keys: gradle-linux-
+      - name: Cache Android 37 platform and build tools
+        id: sdk-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.android-env.outputs.sdk }}/platforms/android-37.0
+            ${{ steps.android-env.outputs.sdk }}/build-tools/36.0.0
+          key: android-sdk-linux-37.0-bt-36.0.0
       - name: Install Android 37 platform and build tools
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
         run: |
-          & (Join-Path $env:ANDROID_HOME 'cmdline-tools\latest\bin\sdkmanager.bat') 'platforms;android-37.0' 'build-tools;36.0.0'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.0' 'build-tools;36.0.0'
       - name: Check PI Remote and build debug, preview and release packages
-        run: .\android\gradlew.bat -p android --no-daemon --no-configuration-cache --console=plain :app:test :app:lintRelease :app:lintPreview :app:assembleDebug :app:assemblePreview :app:assembleRelease
+        run: bash android/gradlew -p android --no-daemon --build-cache --no-configuration-cache --console=plain :app:test :app:lintRelease :app:lintPreview :app:assembleDebug :app:assemblePreview :app:assembleRelease

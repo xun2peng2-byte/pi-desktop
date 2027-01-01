@@ -2,7 +2,7 @@
 "use strict";
 
 const UPDATE_NOTICE_MS = 15_000;
-const UPDATE_RESTART_DELAY_MS = 900;
+const UPDATE_RESTART_DELAY_MS = 150;
 const UPDATE_CHIP_LIMIT = 99;
 const UPDATE_PERCENT_SCALE = 100;
 let gitStatus = null; // { isRepo, behind, ahead, commits, branch, upstream, error, checkedAt }

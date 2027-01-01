@@ -319,6 +319,65 @@ function verifyPackagedBundle({ appDir, bundleRoot, platform = process.platform,
   return true;
 }
 
+/** 平台无关的快速增量包静态校验（用于不携带完整 runtime/node_modules 的快路径）。 */
+function verifyFastPatchBundle(appDir, {
+  expectedVersion,
+  expectedPlatform = "win32-x64",
+  expectedManifestUrl,
+} = {}) {
+  verifyNoWorkbench(appDir);
+  const errors = [];
+  verifyRendererReferences(appDir, errors);
+  for (const relative of [
+    "src/main/site-publisher.js",
+    "src/renderer/site-publish-ui.js",
+    "tools/publish-site.js",
+    "tools/site-upload.js",
+  ]) {
+    if (fs.existsSync(path.join(appDir, relative))) errors.push(`仍包含开发版发布文件 ${relative}`);
+  }
+  const rendererBundle = path.join(appDir, "src", "renderer", "renderer.bundle.js");
+  if (!fs.existsSync(rendererBundle)) errors.push("缺少合并后的 renderer.bundle.js");
+  else if (fs.readFileSync(rendererBundle, "utf8").includes('"site-publish-ui.js"')) {
+    errors.push("渲染层仍引用开发版发布界面");
+  }
+  if (!fs.existsSync(path.join(appDir, "tools", "pi-runtime-worker.js"))) errors.push("缺少 Pi 维护 worker");
+  const buildTools = BUILD_ONLY_TOOLS.filter((name) => fs.existsSync(path.join(appDir, "tools", name)));
+  if (buildTools.length) errors.push(`仍包含构建期脚本：${buildTools.join(", ")}`);
+  const assetsDir = path.join(appDir, "assets");
+  if (fs.existsSync(assetsDir)) {
+    const forbiddenAssets = fs.readdirSync(assetsDir).filter((name) => /^(?:pi-runtime-.*\.tar\.gz|electron-.*\.zip)$/i.test(name));
+    if (forbiddenAssets.length) errors.push(`包含不应分发的开发资产：${forbiddenAssets.join(", ")}`);
+  }
+  const pkgPath = path.join(appDir, "package.json");
+  if (!fs.existsSync(pkgPath)) errors.push("缺少 package.json");
+  else if (expectedVersion) {
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+    if (pkg.version !== expectedVersion) errors.push(`package.json 版本不匹配：${pkg.version} != ${expectedVersion}`);
+  }
+  const updatePath = path.join(appDir, "update.json");
+  if (!fs.existsSync(updatePath)) errors.push("缺少 update.json");
+  else {
+    const cfg = JSON.parse(fs.readFileSync(updatePath, "utf8"));
+    if (expectedManifestUrl && cfg.manifestUrl !== expectedManifestUrl) errors.push("update.json 更新渠道不匹配");
+    if (expectedPlatform && cfg.platform !== expectedPlatform) errors.push(`update.json 平台不匹配：${cfg.platform}`);
+  }
+  const bundlePath = path.join(appDir, "runtime", "bundle.json");
+  if (!fs.existsSync(bundlePath)) errors.push("缺少 runtime/bundle.json");
+  else {
+    const bundle = JSON.parse(fs.readFileSync(bundlePath, "utf8"));
+    const [plat, arch] = expectedPlatform.split("-");
+    if (bundle.schema !== 1 || bundle.platform !== plat || bundle.arch !== arch) {
+      errors.push("runtime/bundle.json 平台或 schema 不匹配");
+    }
+    if (expectedVersion && bundle.version !== expectedVersion) {
+      errors.push(`runtime/bundle.json 版本不匹配：${bundle.version} != ${expectedVersion}`);
+    }
+  }
+  if (errors.length) throw new Error(`快速增量包校验失败：${errors.join("；")}`);
+  return true;
+}
+
 // tools/ 里只在仓库内跑的构建/发布/探测脚本。运行时用到的（node-runtime、pi-runtime-worker、
 // pi-compatibility、pi-runtime-patches、app-deps 及其依赖）不在此列。用黑名单而不是白名单：
 // 新增的运行时脚本默认随包，最坏是多带几 KB，而不会让包内缺文件。
@@ -388,6 +447,7 @@ module.exports = {
   prunePortableNode,
   pruneRuntimeDependencies,
   treeBytes,
+  verifyFastPatchBundle,
   verifyPackagedBundle,
   verifyNoWorkbench,
   verifyRendererReferences,

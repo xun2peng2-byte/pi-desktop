@@ -1,6 +1,7 @@
 // 从 GitHub 正式发布读取已签名的跨平台清单，按本机平台选择更新资产。
 "use strict";
 
+const crypto = require("node:crypto");
 const { execFile } = require("node:child_process");
 const { verifyManifest } = require("./update-signature");
 
@@ -15,6 +16,39 @@ MCowBQYDK2VwAyEAtaDZVwTjsBis2SZmvQtyvWXUngWCm3/EjD9Sny9qwN8=
 `;
 const LOGIN_HELP = "请确认有权读取此仓库，必要时设置 PI_DESKTOP_GITHUB_TOKEN。";
 const CDN = new Set(["https://release-assets.githubusercontent.com", "https://objects.githubusercontent.com"]);
+const MAX_MANIFEST_CACHE = 16;
+
+// 按 fetchFn 隔离缓存：生产环境共用 globalThis.fetch 命中 ETag/304，测试注入的 mock 互不污染。
+const cacheByFetch = new WeakMap();
+
+function cacheFor(fetchFn) {
+  if (typeof fetchFn !== "function") return { list: null, manifests: new Map() };
+  let state = cacheByFetch.get(fetchFn);
+  if (!state) {
+    state = { list: null, manifests: new Map() };
+    cacheByFetch.set(fetchFn, state);
+  }
+  return state;
+}
+
+function resetGithubUpdateCache(fetchFn = fetch) {
+  if (typeof fetchFn === "function") cacheByFetch.delete(fetchFn);
+}
+
+function authFingerprint(token) {
+  return token ? crypto.createHash("sha256").update(String(token)).digest("hex").slice(0, 16) : "anon";
+}
+
+function publicKeyFingerprint(publicKey) {
+  if (typeof publicKey === "string") {
+    return crypto.createHash("sha256").update(publicKey).digest("hex").slice(0, 16);
+  }
+  if (publicKey && typeof publicKey.export === "function") {
+    const pem = publicKey.export({ format: "pem", type: "spki" });
+    return crypto.createHash("sha256").update(pem).digest("hex").slice(0, 16);
+  }
+  return "custom";
+}
 
 /** 公开发布不依赖系统 Git。Windows 私有渠道仍可使用已有凭据。 */
 function getCredential() {
@@ -54,7 +88,7 @@ function checkAssetAddress(url) {
 }
 
 /** 请求固定仓库的发布列表或附件，跳转至分发站点前移除所有凭据。 */
-async function request(url, token, { timeout, fetchFn }) {
+async function request(url, token, { timeout, fetchFn, etag = null }) {
   const binary = url !== LIST;
   if (binary) checkAssetAddress(url);
   const signal = AbortSignal.timeout(timeout);
@@ -62,12 +96,14 @@ async function request(url, token, { timeout, fetchFn }) {
     "User-Agent": "pi-desktop-updater",
     Accept: binary ? "application/octet-stream" : "application/vnd.github+json",
     ...(token ? { Authorization: "Bearer " + token } : {}),
+    ...(!binary && etag ? { "If-None-Match": etag } : {}),
   };
   let response = await fetchFn(url, { headers, redirect: "manual", signal });
   if (!token && [401, 403, 404].includes(response.status) && process.platform === "win32") {
     const saved = await gitCredential();
     if (saved) {
       await response.body?.cancel();
+      // 切换为已认证凭据时不再携带匿名 ETag。
       return request(url, saved, { timeout, fetchFn });
     }
   }
@@ -82,6 +118,7 @@ async function request(url, token, { timeout, fetchFn }) {
 
 /** 把 GitHub 的权限、配额和 HTTP 异常转换为更新对话框可读的错误。 */
 function requireSuccess(response, binary, token) {
+  if (!binary && response.status === 304) return response;
   if (response.status === 403 && response.headers.get("x-ratelimit-remaining") === "0") {
     throw new Error("此网络的 GitHub 更新检查次数已用完，请一小时后重试。可以继续使用当前版本。");
   }
@@ -101,10 +138,46 @@ const DOWNLOAD_TIMEOUT_MS = 15 * 60 * 1000;
 const MAX_MANIFEST_BYTES = 128 * 1024;
 const SHA256 = /^[a-f0-9]{64}$/i;
 
+/** 使用 ETag / If-None-Match 拉取发布列表；304 命中时零额度复用缓存列表。 */
+async function fetchReleases(token, { timeout, fetchFn }) {
+  const state = cacheFor(fetchFn);
+  const authKey = authFingerprint(token);
+  const cached = state.list && state.list.authKey === authKey ? state.list : null;
+  let response;
+  try {
+    response = await request(LIST, token, { timeout, fetchFn, etag: cached?.etag || null });
+  } catch (error) {
+    // 403 限流保留 ETag，确保后续 304 零额度检查仍有效；权限/404 异常则失效缓存。
+    const msg = String(error?.message || "");
+    if (!msg.includes("检查次数已用完") && /拒绝访问|没有可见|无法访问/.test(msg)) {
+      state.list = null;
+      state.manifests.clear();
+    }
+    throw error;
+  }
+  if (response.status === 304) {
+    await response.body?.cancel();
+    if (cached && Array.isArray(cached.releases)) {
+      const nextEtag = response.headers?.get?.("etag");
+      if (nextEtag) cached.etag = nextEtag;
+      return { releases: cached.releases, state, authKey };
+    }
+    state.list = null;
+    response = await request(LIST, token, { timeout, fetchFn });
+  }
+  const releases = await response.json();
+  if (!Array.isArray(releases)) {
+    state.list = null;
+    throw new Error("GitHub 发布列表格式无效");
+  }
+  state.list = { authKey, etag: response.headers?.get?.("etag") || null, releases };
+  return { releases, state, authKey };
+}
+
 /** 取得含本机所需附件的最高正式版（Mac 包晚于 Windows 补发）和已验签清单，先核对标签再读取其中的任一平台描述。 */
 async function signedRelease(token, options) {
   const transport = { timeout: CHECK_TIMEOUT_MS, fetchFn: options.fetchFn };
-  const releases = await (await request(LIST, token, transport)).json();
+  const { releases, state, authKey } = await fetchReleases(token, transport);
   const release = releases.filter(r => !r.draft && !r.prerelease && /^v\d+\.\d+\.\d+$/.test(r.tag_name)
     && options.required.every(name => r.assets?.some(a => a.name === name)))
     .sort((a, b) => b.tag_name.localeCompare(a.tag_name, "en", { numeric: true }))[0];
@@ -113,9 +186,24 @@ async function signedRelease(token, options) {
   if (!Number.isSafeInteger(metadata.size) || metadata.size < 1 || metadata.size > MAX_MANIFEST_BYTES) {
     throw new Error("GitHub 更新清单大小异常");
   }
-  const raw = await (await request(assetUrl(metadata), token, transport)).json();
+  const manifestUrl = assetUrl(metadata);
+  const manifestKey = [
+    release.tag_name,
+    metadata.id,
+    metadata.updated_at || "",
+    metadata.size,
+    publicKeyFingerprint(options.publicKey),
+    authKey,
+  ].join(":");
+  const cachedManifest = state.manifests.get(manifestKey);
+  if (cachedManifest) return { release, signed: cachedManifest };
+  const raw = await (await request(manifestUrl, token, transport)).json();
   const signed = verifyManifest(raw, options.publicKey);
   if (release.tag_name !== "v" + signed.version) throw new Error("GitHub 发布版本与签名清单不符");
+  if (state.manifests.size >= MAX_MANIFEST_CACHE) {
+    state.manifests.delete(state.manifests.keys().next().value);
+  }
+  state.manifests.set(manifestKey, signed);
   return { release, signed };
 }
 
@@ -174,4 +262,4 @@ async function downloadGithubAsset(url) {
   return request(url, await getCredential(), { timeout: DOWNLOAD_TIMEOUT_MS, fetchFn: fetch });
 }
 
-module.exports = { GITHUB_LATEST, GITHUB_PUBLIC_KEY, githubCandidate, downloadGithubAsset };
+module.exports = { GITHUB_LATEST, GITHUB_PUBLIC_KEY, githubCandidate, downloadGithubAsset, resetGithubUpdateCache };

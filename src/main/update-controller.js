@@ -36,7 +36,7 @@ class UpdateController {
       this.killAllChannels();
       if (!this.httpRestartPending) this.app.relaunch();
       this.app.exit(0);
-    }, 400);
+    }, 100);
     return { ok: true, alreadyScheduled: false };
   }
 

@@ -93,3 +93,33 @@ test("Mac 按版本推送通知，手动检查和短暂离线不会吞掉或重�
   assert.equal(desktop.length, 2);
   assert.match(desktop[1].body, /下载安装包/);
 });
+
+test("scheduleRelaunch 采用低延迟退出，http 模式下交由外部辅助进程拉起", async () => {
+  let relaunched = 0;
+  let exited = 0;
+  let saved = 0;
+  let killed = 0;
+  const controller = new UpdateController({
+    app: {
+      getAppPath: () => "/app",
+      getVersion: () => "1.5.28",
+      relaunch: () => { relaunched++; },
+      exit: () => { exited++; },
+    },
+    ipcMain: { handle() {} },
+    updater: {},
+    sendToRenderer: () => {},
+    killAllChannels: () => { killed++; },
+    saveRestartRecovery: () => { saved++; },
+  });
+  controller.httpRestartPending = true;
+  const start = Date.now();
+  assert.deepEqual(controller.scheduleRelaunch(), { ok: true, alreadyScheduled: false });
+  assert.deepEqual(controller.scheduleRelaunch(), { ok: true, alreadyScheduled: true });
+  await new Promise((resolve) => setTimeout(resolve, 220));
+  assert.ok(Date.now() - start < 350);
+  assert.equal(saved, 1);
+  assert.equal(killed, 1);
+  assert.equal(exited, 1);
+  assert.equal(relaunched, 0);
+});

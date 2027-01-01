@@ -24,7 +24,7 @@ const { pipeline } = require("stream/promises");
 const { UPDATE_PUBLIC_KEY, verifyManifest } = require("./update-signature");
 const { GITHUB_LATEST, githubCandidate, downloadGithubAsset } = require("./github-updates");
 const { downloadMacInstaller } = require("./mac-installer");
-const { assembleDelta } = require("./update-delta");
+const { prepareInPlaceDelta } = require("./update-delta");
 const { shellQuoteArgs } = require("./shell-quote");
 const { dependenciesOutOfDate, installDependencies } = require("../../tools/app-deps");
 const { nodeExeAt } = require("../../tools/node-runtime");
@@ -512,10 +512,29 @@ async function verifyDownloadedPackage(zipPath, status) {
   }
 }
 
-async function extractDeltaBase(status, stagingRoot, steps, report) {
+async function saveBaseCache(zipPath, sha256, cacheDir) {
+  const safeName = sha256.toLowerCase() + ".zip";
+  const tmpFile = path.join(cacheDir, `${sha256.toLowerCase()}.${process.pid}.${Date.now()}.tmp`);
+  try {
+    await fs.promises.mkdir(cacheDir, { recursive: true });
+    await fs.promises.copyFile(zipPath, tmpFile);
+    await fs.promises.rename(tmpFile, path.join(cacheDir, safeName));
+    // 仅保留最新基准包缓存，避免旧版 124 MB 基准包持续堆积。
+    const entries = await fs.promises.readdir(cacheDir);
+    await Promise.all(entries.map((entry) => {
+      if (entry === safeName || !/^[a-f0-9]{64}\.zip$/i.test(entry)) return null;
+      return fs.promises.rm(path.join(cacheDir, entry), { force: true }).catch(() => {});
+    }));
+  } catch {
+    await fs.promises.rm(tmpFile, { force: true }).catch(() => {});
+  }
+}
+
+async function extractDeltaBase(status, stagingRoot, steps, report, opts = {}) {
   const base = { ...status.deltaBase, manifestVerified: status.manifestVerified, manifestUrl: GITHUB_LATEST };
   const zip = path.join(stagingRoot, "base.zip");
-  const cache = path.join(os.homedir(), ".pi-desktop", "update-cache", base.sha256 + ".zip");
+  const cacheDir = opts.cacheDir || path.join(os.homedir(), ".pi-desktop", "update-cache");
+  const cache = path.join(cacheDir, base.sha256.toLowerCase() + ".zip");
   report("cache");
   try {
     await fs.promises.copyFile(cache, zip, fs.constants.COPYFILE_EXCL);
@@ -526,6 +545,7 @@ async function extractDeltaBase(status, stagingRoot, steps, report) {
     await downloadFile(base, zip, report, "download-base");
     report("verify-base");
     await verifyDownloadedPackage(zip, base);
+    await saveBaseCache(zip, base.sha256, cacheDir);
     steps.push("本地文件不匹配，已下载并验证基准包");
   }
   const root = path.join(stagingRoot, "base");
@@ -560,11 +580,18 @@ function launcherPid() {
 async function spawnHelper(config, { sync = false } = {}) {
   const root = path.dirname(config.src);
   const script = path.join(root, "apply-update.cjs");
+  const configFile = path.join(root, "apply-update.json");
   await fs.promises.copyFile(path.join(__dirname, "windows-update-helper.js"), script, fs.constants.COPYFILE_EXCL);
-  const args = [script, JSON.stringify({ ...config, excludes: UPDATE_EXCLUDES, excludeDirs: UPDATE_EXCLUDE_DIRS })];
+  await fs.promises.writeFile(
+    configFile,
+    JSON.stringify({ ...config, excludes: UPDATE_EXCLUDES, excludeDirs: UPDATE_EXCLUDE_DIRS }),
+    { flag: "wx" }
+  );
+  const args = [script, "--config-file", configFile];
   const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
   delete env.NODE_OPTIONS;
-  const options = { windowsHide: true, cwd: root, env };
+  // cwd 指向 root 上级，避免 Windows 占用 root 目录句柄导致更新后无法清理暂存目录。
+  const options = { windowsHide: true, cwd: path.dirname(root), env };
   if (sync) return runCommandAsync(process.execPath, args, { ...options, timeout: 300000, encoding: "utf8" });
 
   const child = spawn(process.execPath, args, { ...options, detached: true, stdio: ["ignore", "pipe", "ignore"] });
@@ -718,6 +745,33 @@ async function verifyWindowsRuntime(appPath, expectedVersion) {
   return nodeExe;
 }
 
+/** 校验原地增量目标版本的 package.json、runtime/bundle.json 与内置 Node 完整性。 */
+async function verifyInPlaceDeltaTarget(extractDir, appPath, expectedVersion, plan) {
+  const locate = (rel) => (plan.isAppliedFile(rel) ? path.join(extractDir, rel) : path.join(appPath, rel));
+  if (!plan.hasTargetFile("package.json")) throw new Error("增量更新缺少 package.json");
+  const pkg = JSON.parse(await fs.promises.readFile(locate("package.json"), "utf8"));
+  if (compareVersions(pkg.version, expectedVersion) !== 0 || pkg.version !== expectedVersion) {
+    throw new Error(`更新包版本不一致（清单 v${expectedVersion}，包内 v${pkg.version || "?"}）`);
+  }
+  const markerRel = "runtime/bundle.json";
+  if (!plan.hasTargetFile(markerRel)) throw new Error("增量更新未生成完整的目标版本");
+  const bundle = JSON.parse(await fs.promises.readFile(locate(markerRel), "utf8"));
+  if (bundle.schema !== 1 || bundle.version !== expectedVersion || bundle.platform !== "win32" || bundle.arch !== process.arch) {
+    throw new Error("完整运行时清单与更新版本/平台不匹配");
+  }
+  const versionRel = "runtime/node/version.txt";
+  const nodeBaseRoot = plan.isAppliedFile(versionRel) ? extractDir : appPath;
+  const absNodeExe = nodeExeAt(path.join(nodeBaseRoot, "runtime", "node"));
+  const nodeRelative = path.relative(nodeBaseRoot, absNodeExe).split(path.sep).join("/");
+  if (!plan.hasTargetFile(nodeRelative) || !fs.existsSync(locate(nodeRelative))) {
+    throw new Error("增量更新未生成完整的目标版本");
+  }
+  if (!plan.hasTargetFile("tools/pi-runtime-worker.js")) {
+    throw new Error("增量更新未生成完整的目标版本");
+  }
+  return nodeRelative;
+}
+
 async function applyHttpUpdate(appPath, status, opts = {}) {
   const steps = [];
   const report = progressReporter(opts.onProgress);
@@ -747,6 +801,7 @@ async function applyHttpUpdate(appPath, status, opts = {}) {
   steps.push(`已下载更新包 v${status.latestVersion}`);
 
   const platform = opts.platform || process.platform;
+  let deltaPlan = null;
   try {
     report("extract");
     if (platform === "darwin") await extractMacZip(zipPath, extractDir);
@@ -754,14 +809,21 @@ async function applyHttpUpdate(appPath, status, opts = {}) {
     if (status.packageType === "app-delta") {
       if (status.manifestUrl !== GITHUB_LATEST || !status.deltaBase || platform !== "win32") throw new Error("增量更新缺少受信任的基准包");
       let loadingBase = false;
-      const result = await assembleDelta(extractDir, appPath, async () => {
+      deltaPlan = await prepareInPlaceDelta(extractDir, appPath, async () => {
         loadingBase = true;
-        try { return await extractDeltaBase(status, stagingRoot, steps, report); }
+        try { return await extractDeltaBase(status, stagingRoot, steps, report, opts); }
         finally { loadingBase = false; }
-      }, (done, total) => {
-        if (!loadingBase) report("assemble", done, total);
+      }, {
+        excludes: UPDATE_EXCLUDES,
+        excludeDirs: UPDATE_EXCLUDE_DIRS,
+        onProgress: (done, total) => {
+          if (!loadingBase) report("assemble", done, total);
+        },
       });
-      steps.push("已校验并复用 " + result.reused + " 个未变更文件");
+      steps.push(
+        "已原地校验并复用 " + deltaPlan.reused + " 个未变更文件" +
+        (deltaPlan.repaired ? "，补全 " + deltaPlan.repaired + " 个文件" : "")
+      );
     }
   } catch (err) {
     return { ok: false, error: `解压更新包失败：${err.message}`, detail: null, steps, stashed: false };
@@ -771,20 +833,22 @@ async function applyHttpUpdate(appPath, status, opts = {}) {
     return applyMacHttpUpdate(appPath, status, opts, { extractDir, stagingRoot, steps });
   }
   let bundleNode;
+  let deltaNodeRelative = null;
   try {
-    const pkg = JSON.parse(await fs.promises.readFile(path.join(extractDir, "package.json"), "utf8"));
-    if (status.latestVersion && pkg.version && compareVersions(pkg.version, status.latestVersion) !== 0) {
-      return {
-        ok: false,
-        error: `更新包版本不一致（清单 v${status.latestVersion}，包内 v${pkg.version}）`,
-        detail: null,
-        steps,
-        stashed: false,
-      };
-    }
-    bundleNode = await verifyWindowsRuntime(extractDir, status.latestVersion);
-    if (status.packageType === "app-delta" && (!bundleNode || pkg.version !== status.latestVersion)) {
-      throw new Error("增量更新未生成完整的目标版本");
+    if (deltaPlan) {
+      deltaNodeRelative = await verifyInPlaceDeltaTarget(extractDir, appPath, status.latestVersion, deltaPlan);
+    } else {
+      const pkg = JSON.parse(await fs.promises.readFile(path.join(extractDir, "package.json"), "utf8"));
+      if (status.latestVersion && pkg.version && compareVersions(pkg.version, status.latestVersion) !== 0) {
+        return {
+          ok: false,
+          error: `更新包版本不一致（清单 v${status.latestVersion}，包内 v${pkg.version}）`,
+          detail: null,
+          steps,
+          stashed: false,
+        };
+      }
+      bundleNode = await verifyWindowsRuntime(extractDir, status.latestVersion);
     }
   } catch (error) {
     return { ok: false, error: `更新包内容异常：${error.message}`, detail: null, steps, stashed: false };
@@ -794,8 +858,33 @@ async function applyHttpUpdate(appPath, status, opts = {}) {
   report("prepare");
   const exePath = opts.exePath || process.execPath;
   const pid = Number(opts.pid || launcherPid());
-  const r = await spawnHelper({ src: extractDir, dst: appPath, exe: exePath, pid,
-    nodeRelative: bundleNode ? path.relative(extractDir, bundleNode) : null }, { sync: !!opts.syncHelper });
+  const cleanupRoot = !opts.stagingRoot && !opts.syncHelper;
+  const restart = opts.restart !== undefined ? !!opts.restart : !opts.syncHelper;
+  const helperConfig = deltaPlan
+    ? {
+        mode: "inplace-delta",
+        src: extractDir,
+        dst: appPath,
+        exe: exePath,
+        pid,
+        restart,
+        applyFiles: deltaPlan.applyFiles,
+        deleteFiles: deltaPlan.deleteFiles,
+        nodeRelative: deltaNodeRelative,
+        verifyRuntime: deltaPlan.runtimeChanged,
+        cleanupRoot,
+      }
+    : {
+        mode: "mirror",
+        src: extractDir,
+        dst: appPath,
+        exe: exePath,
+        pid,
+        restart,
+        nodeRelative: bundleNode ? path.relative(extractDir, bundleNode) : null,
+        cleanupRoot,
+      };
+  const r = await spawnHelper(helperConfig, { sync: !!opts.syncHelper });
   if (opts.syncHelper) {
     const okCopy = r && r.status === 0 && verifyApplied(appPath, status.latestVersion);
     if (!okCopy) {

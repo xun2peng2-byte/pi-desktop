@@ -136,7 +136,8 @@ function createDmg(appPath, dmgPath, volumeName = PRODUCT_NAME) {
     fs.cpSync(appPath, path.join(stage, path.basename(appPath)), { recursive: true, verbatimSymlinks: true });
     fs.symlinkSync("/Applications", path.join(stage, "Applications"));
     fs.rmSync(dmgPath, { force: true });
-    run("/usr/bin/hdiutil", ["create", "-volname", volumeName, "-srcfolder", stage, "-ov", "-format", "UDZO", dmgPath], "生成 DMG");
+    run("/usr/bin/hdiutil", ["create", "-volname", volumeName, "-srcfolder", stage, "-ov", "-format", "UDZO",
+      "-imagekey", "zlib-level=1", dmgPath], "生成 DMG");
     const identity = String(process.env.PI_MAC_SIGN_IDENTITY || process.env.CSC_NAME || "").trim();
     if (identity) run("/usr/bin/codesign", ["--force", "--timestamp", "--sign", identity, dmgPath], "签名 DMG");
     if (process.env.PI_MAC_NOTARIZE === "1" || process.env.PI_MAC_NOTARY_PROFILE || process.env.APPLE_NOTARY_PROFILE) {

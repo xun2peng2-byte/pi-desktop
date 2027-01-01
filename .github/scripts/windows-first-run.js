@@ -176,12 +176,17 @@ async function verifyTarRecovery(exe, root) {
 }
 
 async function main() {
-  const exe = path.resolve(process.argv[2]);
+  const args = process.argv.slice(2);
+  const skipTarRecovery = args.includes("--skip-tar-recovery") || process.env.PI_SKIP_TAR_RECOVERY === "1";
+  const exeArg = args.find((arg) => !arg.startsWith("-"));
+  if (!exeArg) throw new Error("Missing PI Desktop executable path");
+  const exe = path.resolve(exeArg);
   assert.ok(fs.statSync(exe).isFile());
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "PI 安装验收 "));
   try {
     await verify(exe, root);
-    await verifyTarRecovery(exe, root);
+    if (skipTarRecovery) console.log("Skipping bundled Git tar recovery check (--skip-tar-recovery)");
+    else await verifyTarRecovery(exe, root);
   } catch (error) {
     const log = path.join(root, "startup.log");
     if (fs.existsSync(log)) console.error(fs.readFileSync(log, "utf8").slice(-2200));

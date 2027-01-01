@@ -176,11 +176,22 @@ function normalizePackageSymlinks(packageRoot) {
   visit(packageRoot);
 }
 
+function loadEsbuild() {
+  if (process.env.PI_ESBUILD_MODULE) return require(process.env.PI_ESBUILD_MODULE);
+  try {
+    return require("esbuild");
+  } catch (error) {
+    const fast = path.join(ROOT, ".fast-esbuild", "node_modules", "esbuild");
+    if (fs.existsSync(fast)) return require(fast);
+    throw error;
+  }
+}
+
 // Pi 通过自己的加载器提供 SDK 和运行时模块。只合并内置的 TS 工具，
 // 保留 JS 辅助模块的相对位置以及侧聊、SSH 助手的独立入口。
 function bundleDesktopTools(appDir) {
   const dir = path.join(appDir, "src", "main", "extensions");
-  const { outputFiles, metafile } = require("esbuild").buildSync({
+  const { outputFiles, metafile } = loadEsbuild().buildSync({
     absWorkingDir: dir, entryPoints: ["desktop.ts"], platform: "node", target: "node22",
     bundle: true, format: "esm", packages: "external", external: ["./*.js", "../*.js"],
     minifyWhitespace: true, minifySyntax: true, write: false, metafile: true,
@@ -191,25 +202,63 @@ function bundleDesktopTools(appDir) {
   }
 }
 
-function copyApplication(appDir, { baseRuntime } = {}) {
-  log("拷贝应用源码…");
+function copyAppSources(appDir, { version } = {}) {
+  fs.mkdirSync(appDir, { recursive: true });
   copy(path.join(ROOT, "src"), path.join(appDir, "src"));
   copyTree(path.join(ROOT, "assets"), path.join(appDir, "assets"), includeAsset);
   copyTree(path.join(ROOT, "tools"), path.join(appDir, "tools"), (file) => !BUILD_ONLY_TOOLS.includes(file));
+  fs.copyFileSync(path.join(ROOT, "release-notes.js"), path.join(appDir, "release-notes.js"));
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+  if (version) pkg.version = version;
+  fs.writeFileSync(path.join(appDir, "package.json"), JSON.stringify(pkg, null, 2) + "\n");
+  return pkg;
+}
+
+function finalizeAppSources(appDir) {
+  removeDevelopmentPublisher(appDir);
+  removeDevelopmentWorkbench(appDir);
+  bundleDesktopTools(appDir);
+  const bundled = bundleRenderer({ appDir, minify: true });
+  log(`渲染层已合并：${bundled.scripts} 个脚本 + ${bundled.styles} 个样式表，删除 ${bundled.removed} 个已合并散文件（${(bundled.removedBytes / 1024).toFixed(0)} KB）`);
+  return bundled;
+}
+
+/**
+ * 平台无关的应用代码暂存：供快速增量发布（如 ubuntu-latest）只打包应用代码与元数据，
+ * 不复制 Electron、runtime 或 node_modules，保证与 copyApplication() 产出完全一致。
+ */
+function stageAppCode(appDir, {
+  version,
+  platformKey = PLATFORM_KEY,
+  manifestUrl = GITHUB_LATEST,
+  mirrors = [],
+  baseBundleJson = null,
+} = {}) {
+  const pkg = copyAppSources(appDir, { version });
+  finalizeAppSources(appDir);
+  if (baseBundleJson) {
+    const marker = path.join(appDir, "runtime", "bundle.json");
+    fs.mkdirSync(path.dirname(marker), { recursive: true });
+    fs.writeFileSync(marker, JSON.stringify({ ...baseBundleJson, version: pkg.version }, null, 2) + "\n");
+  }
+  if (manifestUrl) {
+    const config = { manifestUrl, ...(mirrors.length ? { mirrors } : {}), platform: platformKey };
+    fs.writeFileSync(path.join(appDir, "update.json"), JSON.stringify(config, null, 2) + "\n");
+  }
+  return pkg;
+}
+
+function copyApplication(appDir, { baseRuntime } = {}) {
+  log("拷贝应用源码…");
+  copyAppSources(appDir);
   if (baseRuntime) {
     copy(baseRuntime, path.join(appDir, "runtime"));
   } else {
     copyTree(path.join(ROOT, "vendor", "pi"), path.join(appDir, "runtime", "pi"), includePiFile);
     normalizePackageSymlinks(path.join(appDir, "runtime", "pi"));
   }
-  fs.copyFileSync(path.join(ROOT, "release-notes.js"), path.join(appDir, "release-notes.js"));
-  fs.copyFileSync(path.join(ROOT, "package.json"), path.join(appDir, "package.json"));
   copyRuntimeDependencies(appDir);
-  removeDevelopmentPublisher(appDir);
-  removeDevelopmentWorkbench(appDir);
-  bundleDesktopTools(appDir);
-  const bundled = bundleRenderer({ appDir, minify: true });
-  log(`渲染层已合并：${bundled.scripts} 个脚本 + ${bundled.styles} 个样式表，删除 ${bundled.removed} 个已合并散文件（${(bundled.removedBytes / 1024).toFixed(0)} KB）`);
+  finalizeAppSources(appDir);
 }
 
 // 复用签名基准中的应用运行时，补上独立安装需要的 Electron 外壳。
@@ -221,12 +270,13 @@ function buildDeltaTarget(bundleRoot, baseDir) {
   copyApplication(appDir, { baseRuntime: path.join(baseDir, "runtime") });
   const marker = path.join(appDir, "runtime", "bundle.json");
   const bundle = JSON.parse(fs.readFileSync(marker, "utf8"));
-  fs.writeFileSync(marker, JSON.stringify({ ...bundle, version: PKG.version }, null, 2) + "\n");
+  const currentPkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+  fs.writeFileSync(marker, JSON.stringify({ ...bundle, version: currentPkg.version }, null, 2) + "\n");
   fs.writeFileSync(path.join(appDir, "update.json"), JSON.stringify({ manifestUrl: GITHUB_LATEST, platform: PLATFORM_KEY }, null, 2) + "\n");
   prunePackagedBundle({ appDir, bundleRoot, filteredCopy: true });
   verifyPackagedBundle({ appDir, bundleRoot });
   const nodeExe = require("./node-runtime").nodeExeAt(path.join(appDir, "runtime", "node"));
-  verifyPackagedPiRuntime(appDir, nodeExe);
+  verifyPackagedPiRuntime(appDir, nodeExe, { writeStamp: false });
   finishWindowsBundle(bundleRoot);
 }
 
@@ -330,10 +380,11 @@ async function populateApp(appDir, manifestUrl, mirrors = []) {
   return nodeExe;
 }
 
-function verifyPackagedPiRuntime(appDir, nodeExe) {
+function verifyPackagedPiRuntime(appDir, nodeExe, { writeStamp = true } = {}) {
   // 校验拷贝、裁剪后的包，不能借用开发仓库里的依赖或桌面扩展。
-  run(nodeExe, ["-e", "require(process.argv[1]).validatePiRuntime(process.argv[2], process.execPath)",
-    path.join(appDir, "tools", "pi-compatibility.js"), bundledRuntimeDir(appDir, "pi")], "包内 Pi RPC 启动校验");
+  run(nodeExe, ["-e",
+    "require(process.argv[1]).validatePiRuntime(process.argv[2], process.execPath, { writeStamp: process.argv[3] !== 'false' })",
+    path.join(appDir, "tools", "pi-compatibility.js"), bundledRuntimeDir(appDir, "pi"), String(writeStamp)], "包内 Pi RPC 启动校验");
 }
 
 function createRuntimeSupplement(appDir) {
@@ -523,6 +574,7 @@ if (require.main === module) {
 
 module.exports = {
   buildDeltaTarget,
+  stageAppCode,
   finishWindowsBundle,
   bundleDesktopTools,
   copyRuntimeDependencies,

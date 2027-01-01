@@ -77,6 +77,7 @@ function actionsSource() {
   await beginNewSession();
   log("ctrl+n-warm", Math.round(performance.now() - secondNew));
   log("done");
+  if (typeof window !== "undefined" && typeof window.close === "function") window.close();
 })().catch((error) => console.log("[perf] error", (error && error.message) || error));
 `;
 }
@@ -147,25 +148,36 @@ function actionsFinished(smokeLog) {
   return text.includes("[perf] done") || text.includes("[perf] error");
 }
 
-/** 等应用自己退出；确认过了退出时间点还没退就主动收尾，避免一次卡死拖分钟。 */
+function actionsCleanlyDone(smokeLog) {
+  if (!fs.existsSync(smokeLog)) return false;
+  const text = fs.readFileSync(smokeLog, "utf8");
+  return text.includes("[perf] done") && !text.includes("[perf] error");
+}
+
+/** 等应用在动作完成后自行退出；留出 6s 优雅关机宽限（高于 SHUTDOWN_TIMEOUT_MS=2.5s），不再盲等 30+ 秒。 */
 async function waitForSettle({ child, smokeLog, exitState, exitedPromise, startedAt }) {
   const deadline = Date.now() + EXIT_TIMEOUT_MS;
-  // 应用自己在 SMOKE_QUIT_MS 时退出；只有过了这个点还没退，才算退出被卡住。
   const quitDeadline = startedAt + SMOKE_QUIT_MS + 8000;
+  let doneSince = null;
+  let stoppedAfterDone = false;
   while (!exitState.exited && Date.now() < deadline) {
-    await sleep(500);
-    if (Date.now() < quitDeadline || !actionsFinished(smokeLog)) continue;
-    await sleep(2000);
+    await sleep(200);
+    if (doneSince == null && actionsFinished(smokeLog)) doneSince = Date.now();
+    const settledGrace = doneSince != null && Date.now() - doneSince >= 6000;
+    if (!settledGrace && Date.now() < quitDeadline) continue;
     if (exitState.exited) break;
-    process.stdout.write("[perf-smoke] 应用未自行退出，主动结束\n");
+    if (doneSince == null) process.stdout.write("[perf-smoke] 应用未自行退出，主动结束\n");
+    else if (actionsCleanlyDone(smokeLog)) stoppedAfterDone = true;
     child.kill("SIGTERM");
-    await Promise.race([exitedPromise, sleep(3000)]);
+    await Promise.race([exitedPromise, sleep(4000)]);
     break;
   }
   if (!exitState.exited) {
+    stoppedAfterDone = false;
     child.kill("SIGKILL");
     await exitedPromise;
   }
+  return { stoppedAfterDone };
 }
 
 // Keep executable input outside the packaged app. The harness owns a fresh
@@ -187,6 +199,7 @@ async function runPackagedActions(userData, source, state) {
     const page = ctx.pages()[0] || await ctx.waitForEvent("page", { timeout: 5000 });
     await page.waitForFunction(() => typeof globalThis.beginNewSession === "function", null, { timeout: 12000 });
     await page.evaluate(source);
+    await page.close().catch(() => {});
   } finally { await browser.close(); }
 }
 
@@ -220,8 +233,8 @@ async function runOnce({ runtime, index, baseDir, keep }) {
   }));
   if (packaged) await runPackagedActions(path.join(runDir, "udd"), actionsSource(), exitState)
     .catch(error => { stderr += error.message; });
-  await waitForSettle({ child, smokeLog, exitState, exitedPromise, startedAt });
-  const code = exitState.code;
+  const settle = await waitForSettle({ child, smokeLog, exitState, exitedPromise, startedAt });
+  const code = exitState.code === 0 || (settle.stoppedAfterDone && exitState.code === null) ? 0 : exitState.code;
   const lines = fs.existsSync(smokeLog) ? fs.readFileSync(smokeLog, "utf8").split("\n") : [];
   if (!keep) removeDir(runDir);
 

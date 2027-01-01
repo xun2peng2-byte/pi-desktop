@@ -52,16 +52,43 @@ function schedulePiMaintenance({ startupWarmup, piMaintenance, smokeLog }) {
   return () => { stopped = true; clearTimeout(timer); };
 }
 
-// 每次检查向 GitHub API 发 2 个请求，未登录时每个 IP 每小时限 60 个，不宜再缩短。
-const UPDATE_CHECK_INTERVAL_MS = 5 * 60 * 1000;
+// GitHub 列表接口启用 ETag/If-None-Match（304 不计入每小时 60 次限额），可缩短为 30 秒。
+const UPDATE_CHECK_INTERVAL_MS = 30 * 1000;
+const UPDATE_INITIAL_DELAY_MS = 3000;
+const UPDATE_FOCUS_COOLDOWN_MS = 15 * 1000;
 
-function scheduleUpdateChecks(checkForUpdatesAndNotify) {
-  const check = () => Promise.resolve().then(checkForUpdatesAndNotify).catch(error => console.warn(errorText(error)));
-  const initial = setTimeout(check, 8000);
-  const recurring = setInterval(check, UPDATE_CHECK_INTERVAL_MS);
+function scheduleUpdateChecks(checkForUpdatesAndNotify, options = {}) {
+  const {
+    app,
+    getWindow,
+    initialDelayMs = UPDATE_INITIAL_DELAY_MS,
+    intervalMs = UPDATE_CHECK_INTERVAL_MS,
+    focusCooldownMs = UPDATE_FOCUS_COOLDOWN_MS,
+    now = () => Date.now(),
+  } = options;
+  let lastCheckAt = now();
+  const check = () => {
+    lastCheckAt = now();
+    return Promise.resolve().then(checkForUpdatesAndNotify).catch(error => console.warn(errorText(error)));
+  };
+  const initial = setTimeout(check, initialDelayMs);
+  const recurring = setInterval(check, intervalMs);
   initial.unref?.();
   recurring.unref?.();
-  return () => { clearTimeout(initial); clearInterval(recurring); };
+  const onFocus = (_event, focusedWindow) => {
+    const mainWin = typeof getWindow === "function" ? getWindow() : null;
+    if (mainWin && focusedWindow && focusedWindow !== mainWin) return;
+    if (mainWin && typeof mainWin.isDestroyed === "function" && mainWin.isDestroyed()) return;
+    if (now() - lastCheckAt < focusCooldownMs) return;
+    check();
+  };
+  if (app && typeof app.on === "function") app.on("browser-window-focus", onFocus);
+  return () => {
+    clearTimeout(initial);
+    clearInterval(recurring);
+    if (app && typeof app.removeListener === "function") app.removeListener("browser-window-focus", onFocus);
+    else if (app && typeof app.off === "function") app.off("browser-window-focus", onFocus);
+  };
 }
 
 async function initializeStartup(rawOptions) {
@@ -140,7 +167,7 @@ async function initializeStartup(rawOptions) {
     .catch((error) => smokeLog(`startup prewarm failed: ${error && error.message}`));
   if (!silentTest) {
     startup.stopMaintenance = schedulePiMaintenance({ startupWarmup, piMaintenance, smokeLog });
-    startup.stopUpdates = scheduleUpdateChecks(checkForUpdatesAndNotify);
+    startup.stopUpdates = scheduleUpdateChecks(checkForUpdatesAndNotify, { app, getWindow: rawOptions.getWindow });
   }
   scheduleSmokeActions(options);
   app.on("activate", () => {
@@ -161,7 +188,7 @@ function registerShutdown(options) {
   app.on("quit", (_event, exitCode) => options.smokeLog?.("quit code=" + exitCode));
   app.on("window-all-closed", () => {
     options.smokeLog?.("all windows closed");
-    if (processRef.platform !== "darwin") app.quit();
+    if (processRef.platform !== "darwin" || Number(processRef.env?.PI_DESKTOP_SMOKE_QUIT_MS || 0) > 0) app.quit();
   });
   const state = options.startup || {};
   app.on("before-quit", (event) => {
@@ -243,4 +270,13 @@ function scheduleSmokeActions({ processRef = process, getWindow, smokeLog, app, 
   }, quitMs);
 }
 
-module.exports = { createStartupState, startAppLifecycle, registerShutdown, scheduleSmokeActions, scheduleUpdateChecks };
+module.exports = {
+  createStartupState,
+  startAppLifecycle,
+  registerShutdown,
+  scheduleSmokeActions,
+  scheduleUpdateChecks,
+  UPDATE_CHECK_INTERVAL_MS,
+  UPDATE_INITIAL_DELAY_MS,
+  UPDATE_FOCUS_COOLDOWN_MS,
+};

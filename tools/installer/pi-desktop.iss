@@ -44,11 +44,11 @@ OutputBaseFilename=pi-desktop-setup-{#AppVersion}
 SetupIconFile=..\..\assets\icon.ico
 WizardStyle=modern
 WizardSizePercent=110
-; 压缩：分块并行，体积约增 4%，压缩耗时约为 ultra64 单线程的三分之一
-Compression=lzma2/max
-LZMANumBlockThreads=2
+; 压缩：fast 4 线程非固实压缩，安装包编译耗时降低 3x-5x（已压缩的运行时归档单独 nocompression）
+Compression=lzma2/fast
+LZMANumBlockThreads=4
 LZMAUseSeparateProcess=yes
-SolidCompression=yes
+SolidCompression=no
 ; 卸载
 UninstallDisplayIcon={app}\{#AppExeName}
 UninstallDisplayName={#AppDisplayName}
@@ -130,8 +130,10 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 Name: "startupicon"; Description: "开机自动启动"; GroupDescription: "附加任务："; Flags: unchecked
 
 [Files]
-; 整个绿色版目录（排除用户数据目录——正常绿色版解压即用不含 userData，防御性排除）
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "userData\*"
+; 整个绿色版目录（排除用户数据目录；已压缩归档以 nocompression 单独打包避免二次压缩）
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "userData\*,resources\app\runtime\git-bash.tar.zst,resources\app\runtime\vendor-supplement.tar.gz"
+Source: "{#SourceDir}\resources\app\runtime\git-bash.tar.zst"; DestDir: "{app}\resources\app\runtime"; Flags: ignoreversion nocompression skipifsourcedoesntexist
+Source: "{#SourceDir}\resources\app\runtime\vendor-supplement.tar.gz"; DestDir: "{app}\resources\app\runtime"; Flags: ignoreversion nocompression skipifsourcedoesntexist
 
 [Icons]
 Name: "{autoprograms}\{#AppDisplayName}"; Check: not WizardNoIcons; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\resources\app\assets\icon.ico"

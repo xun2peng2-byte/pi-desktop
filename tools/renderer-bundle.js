@@ -8,6 +8,17 @@ const vm = require("node:vm");
 
 const SCRIPT_BUNDLE = "renderer.bundle.js";
 const STYLE_BUNDLE = "styles.bundle.css";
+
+function loadEsbuild() {
+  if (process.env.PI_ESBUILD_MODULE) return require(process.env.PI_ESBUILD_MODULE);
+  try {
+    return require("esbuild");
+  } catch (error) {
+    const fast = path.join(__dirname, "..", ".fast-esbuild", "node_modules", "esbuild");
+    if (fs.existsSync(fast)) return require(fast);
+    throw error;
+  }
+}
 const MANIFEST_SCRIPT_TAG = '<script src="renderer-script-manifest.js"></script>';
 const SCRIPT_BUNDLE_TAG = `<script src="${SCRIPT_BUNDLE}"></script>`;
 const STYLE_LINK_PATTERN = /^[ \t]*<link rel="stylesheet" href="([^"]+)" \/>[ \t]*\n?/gm;
@@ -126,7 +137,7 @@ function bundleWorkbench(rendererDir, minify) {
   const entryPoints = fs.readdirSync(dir).filter(name => name.endsWith(".mjs") && name !== "ui.mjs")
     .map(name => path.join(dir, name));
   if (!entryPoints.length) return;
-  require("esbuild").buildSync({ entryPoints, bundle: true, splitting: true, format: "esm", target: "chrome120",
+  loadEsbuild().buildSync({ entryPoints, bundle: true, splitting: true, format: "esm", target: "chrome120",
     charset: "utf8", minify, allowOverwrite: true, outdir: dir, chunkNames: "shared/[name]-[hash]",
     outExtension: { ".js": ".mjs" } });
 }
@@ -140,7 +151,7 @@ function bundleRenderer({ appDir, minify = false }) {
   const style = buildStyleBundle(rendererDir, html);
   if (minify) {
     // 经典脚本共享顶层绑定，按原格式压缩，保留供懒加载脚本使用的全局名称。
-    const { transformSync } = require("esbuild");
+    const { transformSync } = loadEsbuild();
     const options = { minify: true, target: "chrome120", charset: "utf8", legalComments: "inline" };
     script.source = transformSync(script.source, { ...options, loader: "js" }).code;
     style.source = transformSync(style.source, { ...options, loader: "css" }).code;

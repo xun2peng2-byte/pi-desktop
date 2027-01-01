@@ -3,9 +3,20 @@
 // 校验 src/main/extensions/*.ts 的 TypeScript 语法与相对导入，补齐 ESLint 仅扫描 .js 时的检查盲区。
 const fs = require("node:fs");
 const path = require("node:path");
-const esbuild = require("esbuild");
 
 const ROOT = path.join(__dirname, "..");
+
+function loadEsbuild() {
+  if (process.env.PI_ESBUILD_MODULE) return require(process.env.PI_ESBUILD_MODULE);
+  try {
+    return require("esbuild");
+  } catch (error) {
+    const fast = path.join(ROOT, ".fast-esbuild", "node_modules", "esbuild");
+    if (fs.existsSync(fast)) return require(fast);
+    throw error;
+  }
+}
+
 const EXTENSIONS_DIR = path.join(ROOT, "src", "main", "extensions");
 
 function collectTsFiles(dir, out = []) {
@@ -37,14 +48,16 @@ function resolveRelativeImport(fromFile, specifier) {
 }
 
 async function checkExtensions() {
+  const esbuild = loadEsbuild();
   const files = collectTsFiles(EXTENSIONS_DIR).sort();
   if (!files.length) return { checked: 0, errors: [] };
   const errors = [];
   for (const file of files) {
     const rel = path.relative(ROOT, file);
     const source = fs.readFileSync(file, "utf8");
+    let transformed;
     try {
-      await esbuild.transform(source, {
+      transformed = await esbuild.transform(source, {
         loader: "ts",
         sourcefile: rel,
         target: "node22",
@@ -53,9 +66,12 @@ async function checkExtensions() {
       errors.push(`${rel}: ${error.message}`);
       continue;
     }
+    // 使用 esbuild 擦除纯类型导入（如 import type ... from "../../../vendor/pi/..."）后的运行时代码检查相对导入，
+    // 保证零 vendor/pi 的快路径构建也能准确校验所有真实运行时相对依赖。
+    const runtimeCode = transformed.code;
     const importMatches = [
-      ...source.matchAll(/\b(?:import|export)\s+(?:[^"'`]*?\s+from\s+)?["'](\.[^"']+)["']/g),
-      ...source.matchAll(/\brequire\(\s*["'](\.[^"']+)["']\s*\)/g),
+      ...runtimeCode.matchAll(/\b(?:import|export)\s+(?:[^"'`]*?\s+from\s+)?["'](\.[^"']+)["']/g),
+      ...runtimeCode.matchAll(/\brequire\(\s*["'](\.[^"']+)["']\s*\)/g),
     ];
     for (const match of importMatches) {
       const specifier = match[1];

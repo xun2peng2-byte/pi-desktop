@@ -121,7 +121,7 @@ async function archiveBash(source, archive) {
     ["-cf", "-", "-C", source, "--no-recursion", "-T", "-"],
     { windowsHide: true, stdio: ["pipe", "pipe", "inherit"] });
   const compressor = zlib.createZstdCompress({ chunkSize: 256 * 1024, params: {
-    [zlib.constants.ZSTD_c_compressionLevel]: 9,
+    [zlib.constants.ZSTD_c_compressionLevel]: 4,
     [zlib.constants.ZSTD_c_windowLog]: 23,
   } });
   const hash = crypto.createHash("sha256");

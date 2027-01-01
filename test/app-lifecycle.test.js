@@ -6,7 +6,15 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 
-const { createStartupState, startAppLifecycle } = require("../src/main/app-lifecycle");
+const {
+  createStartupState,
+  startAppLifecycle,
+  registerShutdown,
+  scheduleUpdateChecks,
+  UPDATE_CHECK_INTERVAL_MS,
+  UPDATE_INITIAL_DELAY_MS,
+  UPDATE_FOCUS_COOLDOWN_MS,
+} = require("../src/main/app-lifecycle");
 const { reportPatchFailures } = require("../tools/pi-runtime-patches");
 
 function settle() {
@@ -138,4 +146,84 @@ test("运行时恢复失败保留窗口并报告原因，不继续启动损坏�
   assert.equal(order.includes("prewarm:/startup"), false);
   assert.match(startup.startupWarnings[0], /内置 Pi 运行时准备失败/);
   assert.equal(startup.startupRecoveryResult.pending, false);
+});
+
+test("更新检查默认 30 秒轮询、3 秒启动延迟，并支持主窗口 focus 15 秒节流检查", async () => {
+  assert.equal(UPDATE_CHECK_INTERVAL_MS, 30_000);
+  assert.equal(UPDATE_INITIAL_DELAY_MS, 3000);
+  assert.equal(UPDATE_FOCUS_COOLDOWN_MS, 15_000);
+
+  const listeners = new Map();
+  const app = {
+    on(event, fn) { listeners.set(event, fn); },
+    removeListener(event, fn) { if (listeners.get(event) === fn) listeners.delete(event); },
+  };
+  const mainWin = { isDestroyed: () => false };
+  const otherWin = { isDestroyed: () => false };
+  let clock = 100_000;
+  let calls = 0;
+
+  const stop = scheduleUpdateChecks(() => { calls++; }, {
+    app,
+    getWindow: () => mainWin,
+    initialDelayMs: 30,
+    intervalMs: 120,
+    focusCooldownMs: 15_000,
+    now: () => clock,
+  });
+
+  try {
+    const onFocus = listeners.get("browser-window-focus");
+    assert.equal(typeof onFocus, "function");
+
+    // 启动瞬间聚焦仍在 15s 冷却期内，不抢跑代理探测。
+    clock += 5000;
+    onFocus({}, mainWin);
+    await settle();
+    assert.equal(calls, 0);
+
+    // 冷却到期后聚焦主窗口立即触发检查；其他窗口聚焦不触发。
+    clock += 15_000;
+    onFocus({}, otherWin);
+    await settle();
+    assert.equal(calls, 0);
+
+    onFocus({}, mainWin);
+    await settle();
+    assert.equal(calls, 1);
+
+    // 刚检查完 5s 内再次聚焦被节流，超过 15s 后再次触发。
+    clock += 5000;
+    onFocus({}, mainWin);
+    await settle();
+    assert.equal(calls, 1);
+
+    clock += 15_000;
+    onFocus({}, mainWin);
+    await settle();
+    assert.equal(calls, 2);
+
+    // 初始定时器与周期定时器也会触发检查。
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await settle();
+    assert.ok(calls >= 3);
+  } finally {
+    stop();
+  }
+  assert.equal(listeners.has("browser-window-focus"), false);
+});
+
+test("macOS 常规关闭窗口保留进程，smoke 模式下窗口全关后立即退出", () => {
+  const runCase = (env) => {
+    const handlers = new Map();
+    let quits = 0;
+    registerShutdown({
+      app: { on(name, fn) { handlers.set(name, fn); }, quit() { quits++; } },
+      processRef: { platform: "darwin", env },
+    });
+    handlers.get("window-all-closed")();
+    return quits;
+  };
+  assert.equal(runCase({}), 0);
+  assert.equal(runCase({ PI_DESKTOP_SMOKE_QUIT_MS: "30000" }), 1);
 });

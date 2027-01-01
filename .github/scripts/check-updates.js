@@ -6,9 +6,34 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { assembleDelta, INDEX } = require("../../src/main/update-delta");
-const { buildPatch } = require("./delta");
+const {
+  buildPatch,
+  depsKey,
+  runtimeKey,
+  isDesktopRelevantPath,
+  classifyBuild,
+  buildBaseIndex,
+  buildBaseIndexFromDir,
+  validateBaseIndex,
+  buildFastPatch,
+  createZipCrossPlatform,
+  extractZipCrossPlatform,
+  hashBuffer,
+} = require("./delta");
 const { generateKeyPairSync } = require("node:crypto");
-const { nextVersion, runtimeRelease, releaseNotes, installerFiles } = require("./desktop-release");
+const {
+  nextVersion,
+  runtimeRelease,
+  findReleaseByTag,
+  computeBackfillState,
+  isPatchOnlyRelease,
+  selectPrunablePatchReleases,
+  mergeInstallerMetadata,
+  releaseNotes,
+  installerFiles,
+} = require("./desktop-release");
+const { stageAppCode } = require("../../tools/pack");
+const { verifyFastPatchBundle } = require("../../tools/package-prune");
 const { buildInstaller } = require("../../tools/installer/build");
 const { githubCandidate, GITHUB_LATEST, GITHUB_PUBLIC_KEY } = require("../../src/main/github-updates");
 const { signManifest, verifyManifest, UPDATE_PUBLIC_KEY } = require("../../src/main/update-signature");
@@ -300,4 +325,365 @@ test("Windows checks a public signed release without Git or a token", async t =>
   const status = await githubCandidate({ ...options, credential: undefined });
   assert.equal(status.manifest.version, "1.5.27");
   assert.ok(headers.every(header => !("Authorization" in header)));
+});
+
+test("runtimeKey and depsKey return valid SHA-256 digests and classifyBuild routes all 4 modes", () => {
+  const rKey = runtimeKey();
+  const dKey = depsKey();
+  assert.match(rKey, /^[a-f0-9]{64}$/);
+  assert.match(dKey, /^[a-f0-9]{64}$/);
+
+  assert.equal(isDesktopRelevantPath("android/app/build.gradle"), false);
+  assert.equal(isDesktopRelevantPath("docs/guide.md"), false);
+  assert.equal(isDesktopRelevantPath("README.md"), false);
+  assert.equal(isDesktopRelevantPath("test/foo.test.js"), false);
+  assert.equal(isDesktopRelevantPath(".onedev-buildspec.yml"), false);
+  assert.equal(isDesktopRelevantPath("src/main/main.js"), true);
+  assert.equal(isDesktopRelevantPath("release-notes.js"), true);
+
+  const base = { runtimeKey: rKey, depsKey: dKey };
+  assert.equal(classifyBuild({
+    eventName: "push", changedFiles: ["android/README.md", "docs/x.md", "test/a.test.js"],
+    baselineManifest: base, currentRuntimeKey: rKey, currentDepsKey: dKey,
+  }), "skip");
+  // 手动触发不跳过
+  assert.equal(classifyBuild({
+    eventName: "workflow_dispatch", changedFiles: ["README.md"],
+    baselineManifest: base, currentRuntimeKey: rKey, currentDepsKey: dKey,
+  }), "fast-delta");
+  // 代码改动走 fast-delta
+  assert.equal(classifyBuild({
+    eventName: "push", changedFiles: ["src/main/main.js"],
+    baselineManifest: base, currentRuntimeKey: rKey, currentDepsKey: dKey,
+  }), "fast-delta");
+  // depsKey 变化或 --full 走 win-delta
+  assert.equal(classifyBuild({
+    baselineManifest: base, currentRuntimeKey: rKey, currentDepsKey: "f".repeat(64),
+  }), "win-delta");
+  assert.equal(classifyBuild({
+    full: true, baselineManifest: base, currentRuntimeKey: rKey, currentDepsKey: dKey,
+  }), "win-delta");
+  // 兼容旧基准（无 depsKey 字段）
+  assert.equal(classifyBuild({
+    baselineManifest: { runtimeKey: rKey }, currentRuntimeKey: rKey, currentDepsKey: dKey,
+    depsChangedVsBaseline: false,
+  }), "fast-delta");
+  assert.equal(classifyBuild({
+    baselineManifest: { runtimeKey: rKey }, currentRuntimeKey: rKey, currentDepsKey: dKey,
+    depsChangedVsBaseline: true,
+  }), "win-delta");
+  // refresh / 缺基准 / runtimeKey 变化 / Electron 升级走 full-baseline
+  assert.equal(classifyBuild({ refresh: true, baselineManifest: base, currentRuntimeKey: rKey, currentDepsKey: dKey }), "full-baseline");
+  assert.equal(classifyBuild({ baselineManifest: null, currentRuntimeKey: rKey, currentDepsKey: dKey }), "full-baseline");
+  assert.equal(classifyBuild({ baselineManifest: base, currentRuntimeKey: "0".repeat(64), currentDepsKey: dKey }), "full-baseline");
+  assert.equal(classifyBuild({
+    baselineManifest: base, currentRuntimeKey: rKey, currentDepsKey: dKey, electronChangedVsBaseline: true,
+  }), "full-baseline");
+});
+
+test("buildBaseIndex and buildFastPatch preserve runtime/node_modules, match LF/CRLF text parity, and round-trip via assembleDelta", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-fast-patch-test-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  // 模拟 Windows 基准包（文本文件为 CRLF，含 runtime、node_modules、二进制文件与待删文件）
+  const baseDir = path.join(root, "base");
+  fs.mkdirSync(path.join(baseDir, "src", "main"), { recursive: true });
+  fs.mkdirSync(path.join(baseDir, "assets", "terminal-specs"), { recursive: true });
+  fs.mkdirSync(path.join(baseDir, "runtime", "node"), { recursive: true });
+  fs.mkdirSync(path.join(baseDir, "node_modules", "pkg"), { recursive: true });
+
+  const crlfText = "line1\r\nline2\r\n";
+  const binaryPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01, 0x02]);
+  const baseBundle = { schema: 1, version: "1.5.38", platform: "win32", arch: "x64" };
+  fs.writeFileSync(path.join(baseDir, "package.json"), JSON.stringify({ name: "pi-desktop", version: "1.5.38" }));
+  fs.writeFileSync(path.join(baseDir, "update.json"), JSON.stringify({ manifestUrl: GITHUB_LATEST, platform: "win32-x64" }));
+  fs.writeFileSync(path.join(baseDir, "runtime", "bundle.json"), JSON.stringify(baseBundle));
+  fs.writeFileSync(path.join(baseDir, "runtime", "node", "node.exe"), "portable-node-binary");
+  fs.writeFileSync(path.join(baseDir, "node_modules", "pkg", "index.js"), "module.exports = 1;\r\n");
+  fs.writeFileSync(path.join(baseDir, "assets", "terminal-specs", "git.mjs"), crlfText);
+  fs.writeFileSync(path.join(baseDir, "assets", "icon.png"), binaryPng);
+  fs.writeFileSync(path.join(baseDir, "src", "main", "unchanged.js"), crlfText);
+  fs.writeFileSync(path.join(baseDir, "src", "main", "changed.js"), "old\r\n");
+  fs.writeFileSync(path.join(baseDir, "src", "main", "deleted.js"), "gone\r\n");
+
+  const baseZip = path.join(root, "app-1.5.38.zip");
+  createZipCrossPlatform(baseDir, baseZip);
+  const baseMeta = {
+    version: "1.5.38",
+    assetId: 969111050,
+    size: fs.statSync(baseZip).size,
+    sha256: hashBuffer(fs.readFileSync(baseZip)),
+  };
+  const baseIndex = buildBaseIndex(baseZip, baseMeta);
+  assert.equal(validateBaseIndex(baseIndex, baseMeta), true);
+  assert.equal(validateBaseIndex(baseIndex, { ...baseMeta, sha256: "0".repeat(64) }), false);
+  assert.deepEqual(baseIndex.bundleJson, baseBundle);
+
+  // 模拟在 Linux（LF 行尾）上暂存代码：不含 runtime/node 与 node_modules，deleted.js 已删
+  const stageDir = path.join(root, "stage");
+  fs.mkdirSync(path.join(stageDir, "src", "main"), { recursive: true });
+  fs.mkdirSync(path.join(stageDir, "assets", "terminal-specs"), { recursive: true });
+  fs.mkdirSync(path.join(stageDir, "runtime"), { recursive: true });
+  fs.writeFileSync(path.join(stageDir, "package.json"), JSON.stringify({ name: "pi-desktop", version: "1.5.48" }));
+  fs.writeFileSync(path.join(stageDir, "update.json"), JSON.stringify({ manifestUrl: GITHUB_LATEST, platform: "win32-x64" }));
+  fs.writeFileSync(path.join(stageDir, "runtime", "bundle.json"), JSON.stringify({ ...baseBundle, version: "1.5.48" }));
+  // LF 版本，应与 Windows 基准的 CRLF 哈希等价命中复用！
+  fs.writeFileSync(path.join(stageDir, "assets", "terminal-specs", "git.mjs"), "line1\nline2\n");
+  fs.writeFileSync(path.join(stageDir, "src", "main", "unchanged.js"), "line1\nline2\n");
+  // 二进制相同则复用，不同则绝不走 EOL 转换
+  fs.writeFileSync(path.join(stageDir, "assets", "icon.png"), binaryPng);
+  fs.writeFileSync(path.join(stageDir, "src", "main", "changed.js"), "new-feature\n");
+  fs.writeFileSync(path.join(stageDir, "src", "main", "added.js"), "brand-new\n");
+
+  const patchDir = path.join(root, "patch");
+  const patchZip = path.join(root, "patch-1.5.48.zip");
+  const stats = buildFastPatch({ appDir: stageDir, baseIndex, target: patchDir, zipPath: patchZip });
+  // 变更文件仅含：package.json、update.json、runtime/bundle.json、changed.js、added.js（共 5 个）
+  assert.equal(stats.changed, 5);
+  assert.equal(fs.existsSync(path.join(patchDir, "assets", "terminal-specs", "git.mjs")), false);
+  assert.equal(fs.existsSync(path.join(patchDir, "src", "main", "unchanged.js")), false);
+  assert.equal(fs.existsSync(path.join(patchDir, "assets", "icon.png")), false);
+  assert.equal(fs.existsSync(path.join(patchDir, "package.json")), true);
+  assert.equal(fs.existsSync(path.join(patchDir, "update.json")), true);
+  assert.equal(fs.existsSync(path.join(patchDir, "runtime", "bundle.json")), true);
+
+  // 客户端解压并组装增量包：0 次回退下载、完整还原 runtime/node_modules、删除 deleted.js
+  const extracted = path.join(root, "extracted");
+  extractZipCrossPlatform(patchZip, extracted);
+  let fallbackDownloads = 0;
+  await assembleDelta(extracted, baseDir, async () => { fallbackDownloads++; return baseDir; });
+  assert.equal(fallbackDownloads, 0);
+  assert.equal(fs.existsSync(path.join(extracted, INDEX)), false);
+  assert.equal(fs.existsSync(path.join(extracted, "src", "main", "deleted.js")), false);
+  assert.equal(fs.readFileSync(path.join(extracted, "runtime", "node", "node.exe"), "utf8"), "portable-node-binary");
+  assert.equal(fs.readFileSync(path.join(extracted, "node_modules", "pkg", "index.js"), "utf8"), "module.exports = 1;\r\n");
+  assert.equal(fs.readFileSync(path.join(extracted, "assets", "terminal-specs", "git.mjs"), "utf8"), crlfText);
+  assert.equal(fs.readFileSync(path.join(extracted, "src", "main", "changed.js"), "utf8"), "new-feature\n");
+  assert.equal(fs.readFileSync(path.join(extracted, "src", "main", "added.js"), "utf8"), "brand-new\n");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(extracted, "runtime", "bundle.json"), "utf8")).version, "1.5.48");
+
+  // 索引优化版 buildPatch 与非索引版结果一致
+  const indexedPatch = path.join(root, "indexed-patch");
+  const fullIndex = buildBaseIndexFromDir(baseDir, baseMeta);
+  buildPatch(extracted, baseDir, indexedPatch, { baseIndex: fullIndex });
+  assert.equal(fs.existsSync(path.join(indexedPatch, "runtime", "node", "node.exe")), false);
+  assert.equal(fs.existsSync(path.join(indexedPatch, "src", "main", "changed.js")), true);
+});
+
+test("stageAppCode + verifyFastPatchBundle stages production app code cleanly without runtime or electron", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-stage-app-test-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const staged = path.join(root, "app");
+  const baseBundle = { schema: 1, version: "1.5.38", platform: "win32", arch: "x64" };
+  stageAppCode(staged, {
+    version: "9.9.9",
+    platformKey: "win32-x64",
+    manifestUrl: GITHUB_LATEST,
+    baseBundleJson: baseBundle,
+  });
+  assert.equal(verifyFastPatchBundle(staged, {
+    expectedVersion: "9.9.9",
+    expectedPlatform: "win32-x64",
+    expectedManifestUrl: GITHUB_LATEST,
+  }), true);
+  assert.equal(fs.existsSync(path.join(staged, "node_modules")), false);
+  assert.equal(fs.existsSync(path.join(staged, "runtime", "node")), false);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(staged, "package.json"), "utf8")).version, "9.9.9");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(staged, "runtime", "bundle.json"), "utf8")).version, "9.9.9");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(staged, "update.json"), "utf8")).platform, "win32-x64");
+});
+
+test("delta-only 2-asset GitHub release works with existing Windows clients, skips Mac, and supports installer backfill re-signing", async () => {
+  const patchSha = "cd".repeat(32);
+  const deltaOnly = signManifest({
+    version: "1.5.50",
+    platform: "win32",
+    arch: "x64",
+    packageType: "app-files",
+    notes: "快速增量更新测试",
+    url: "patch-1.5.50.zip",
+    size: 123456,
+    sha256: patchSha,
+    delta: {
+      url: "patch-1.5.50.zip",
+      size: 123456,
+      sha256: patchSha,
+      base: { version: "1.5.38", assetId: 969111050, size: 129796644, sha256: "ef".repeat(32) },
+    },
+  }, privateKey);
+
+  // Batch 1（仅 latest.json + patch-1.5.50.zip）：无 EXE/app.zip/DMG
+  assert.deepEqual(installerFiles(deltaOnly), []);
+  assert.doesNotMatch(releaseNotes(deltaOnly), /setup-win-x64\.exe|\.dmg/);
+  assert.match(releaseNotes(deltaOnly), /快速增量更新/);
+
+  const macDmg = { url: "pi-desktop-mac-arm64.dmg", size: 700, sha256: "aa".repeat(32) };
+  const macDmgX64 = { url: "pi-desktop-mac-x64.dmg", size: 680, sha256: "bb".repeat(32) };
+  const prevFull = signManifest({
+    ...manifest,
+    version: "1.5.49",
+    url: "app-1.5.49.zip",
+    installer: { url: "pi-desktop-setup-win-x64.exe", size: 999, sha256: "ab".repeat(32) },
+    macos: { arm64: macDmg, x64: macDmgX64 },
+  }, privateKey);
+
+  const manifests = { 101: deltaOnly, 100: prevFull };
+  const asset = (id, name, size) => ({ id, name, size, state: "uploaded" });
+  const releases = [
+    { tag_name: "v1.5.50", assets: [asset(101, "latest.json", 700), asset(201, "patch-1.5.50.zip", 123456)] },
+    { tag_name: "v1.5.49", assets: [asset(100, "latest.json", 700), asset(200, "app-1.5.49.zip", 420), asset(202, macDmg.url, 700)] },
+  ];
+  const fetchFn = async (url) => Response.json(url.includes("?") ? releases : manifests[url.split("/").pop()]);
+
+  // 既有 Windows 客户端立刻命中 v1.5.50 增量包
+  const winStatus = await githubCandidate({ platform: "win32", arch: "x64", publicKey, credential: () => null, fetchFn });
+  assert.equal(winStatus.manifest.version, "1.5.50");
+  assert.equal(winStatus.manifest.packageType, "app-delta");
+  assert.equal(winStatus.packageUrl, GITHUB_LATEST.replace(/latest$/, "assets/201"));
+  assert.equal(winStatus.base.url, GITHUB_LATEST.replace(/latest$/, "assets/969111050"));
+
+  // 既有 Mac 客户端自动跳过 v1.5.50，停留在含 DMG 的 v1.5.49
+  const macStatus = await githubCandidate({ platform: "darwin", arch: "arm64", publicKey, credential: () => null, fetchFn });
+  assert.equal(macStatus.manifest.version, "1.5.49");
+
+  // Batch 2 回填 EXE + 双 Mac DMG 并重签（模拟 gh release upload --clobber 产生新的 latest.json asset id）
+  const winExe = { url: "pi-desktop-setup-win-x64.exe", size: 888, sha256: "11".repeat(32) };
+  const backfilled = signManifest(mergeInstallerMetadata(deltaOnly, { win: winExe, macArm64: macDmg, macX64: macDmgX64 }), privateKey);
+  assert.equal(verifyManifest(backfilled, publicKey).installer.size, 888);
+  assert.deepEqual(installerFiles(backfilled), [winExe, macDmg, macDmgX64]);
+  manifests[102] = backfilled;
+  releases[0].assets[0] = asset(102, "latest.json", 900);
+  releases[0].assets.push(asset(203, winExe.url, 888), asset(204, macDmg.url, 700), asset(205, macDmgX64.url, 680));
+  const macUpdated = await githubCandidate({ platform: "darwin", arch: "arm64", publicKey, credential: () => null, fetchFn });
+  assert.equal(macUpdated.manifest.version, "1.5.50");
+  assert.equal(macUpdated.packageUrl, GITHUB_LATEST.replace(/latest$/, "assets/204"));
+});
+
+test("selectPrunablePatchReleases prunes only superseded patch-only releases and protects baseline, latest, and installers", () => {
+  const mk = (ver, assets, extra = {}) => ({
+    id: Number(ver.split(".").pop()),
+    tag_name: "v" + ver,
+    draft: false,
+    prerelease: false,
+    assets: assets.map((name) => ({ name })),
+    ...extra,
+  });
+  const releases = [
+    mk("1.5.55", ["latest.json", "patch-1.5.55.zip"]),
+    mk("1.5.54", ["latest.json", "patch-1.5.54.zip"]),
+    mk("1.5.53", ["latest.json", "patch-1.5.53.zip", "pi-desktop-mac-arm64.dmg.pending"]), // 正在回填，不可删
+    mk("1.5.52", ["latest.json", "patch-1.5.52.zip"]),
+    mk("1.5.51", ["latest.json", "patch-1.5.51.zip"]),
+    mk("1.5.50", ["latest.json", "patch-1.5.50.zip", "pi-desktop-setup-win-x64.exe"]), // 含安装器，不可删
+    mk("1.5.49", ["latest.json", "patch-1.5.49.zip"]), // 应被清理
+    mk("1.5.48", ["latest.json", "patch-1.5.48.zip"]), // 应被清理
+    mk("1.5.47", ["latest.json", "patch-1.5.47.zip"]), // 若为 latestTag 则保护
+    mk("1.5.38", ["latest.json", "app-1.5.38.zip", "pi-desktop-setup-win-x64.exe"]), // 基准，绝不可删
+    mk("1.5.37", ["latest.json", "patch-1.5.37.zip"], { draft: true }), // 草稿跳过
+  ];
+  assert.equal(isPatchOnlyRelease(releases[0]), true);
+  assert.equal(isPatchOnlyRelease(releases[2]), false);
+  assert.equal(isPatchOnlyRelease(releases[5]), false);
+  assert.equal(isPatchOnlyRelease(releases[9]), false);
+
+  const prunable = selectPrunablePatchReleases(releases, { keep: 3, currentTag: "v1.5.55", latestTag: "v1.5.47" });
+  assert.deepEqual(prunable.map((r) => r.tag_name), ["v1.5.51", "v1.5.49", "v1.5.48"]);
+});
+
+test("prepareBase populates and reuses a PI_BASE_ZIP_CACHE directory without re-downloading", t => {
+  const { prepareBase } = require("./delta");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cache-base-test-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const srcApp = path.join(root, "src-app");
+  fs.mkdirSync(path.join(srcApp, "runtime"), { recursive: true });
+  fs.writeFileSync(path.join(srcApp, "runtime", "bundle.json"), JSON.stringify({ schema: 1, version: "1.5.38", platform: "win32", arch: "x64" }));
+  const remoteZip = path.join(root, "remote-app-1.5.38.zip");
+  createZipCrossPlatform(srcApp, remoteZip);
+  const zipSize = fs.statSync(remoteZip).size;
+  const zipSha = hashBuffer(fs.readFileSync(remoteZip));
+
+  const baseManifest = signManifest({
+    version: "1.5.38", platform: "win32", arch: "x64", packageType: "app-files",
+    runtimeKey: runtimeKey(), url: "app-1.5.38.zip", size: zipSize, sha256: zipSha,
+  }, privateKey);
+  const release = { tag_name: "v1.5.38", assets: [{ id: 42, name: "app-1.5.38.zip", size: zipSize }] };
+  const cacheDir = path.join(root, ".base-cache");
+  let zipDownloads = 0;
+  const fakeGh = (_cmd, _sub, _tag, _pFlag, pattern, _dFlag, destDir) => {
+    if (pattern === "latest.json") {
+      fs.writeFileSync(path.join(destDir, "latest.json"), JSON.stringify(baseManifest));
+    } else if (pattern === "app-1.5.38.zip") {
+      zipDownloads++;
+      fs.copyFileSync(remoteZip, path.join(destDir, "app-1.5.38.zip"));
+    }
+  };
+  const dir1 = path.join(root, "run1");
+  const dir2 = path.join(root, "run2");
+  fs.mkdirSync(dir1, { recursive: true });
+  fs.mkdirSync(dir2, { recursive: true });
+  const plan1 = prepareBase(dir1, release, fakeGh, { cacheZip: cacheDir, publicKey });
+  assert.equal(plan1.refresh, false);
+  assert.equal(zipDownloads, 1);
+  assert.equal(fs.existsSync(path.join(cacheDir, "app-1.5.38.zip")), true);
+  // 第二次在全新 releaseDir 命中 .base-cache，不重复下载 124MB 基准包
+  const plan2 = prepareBase(dir2, release, fakeGh, { cacheZip: cacheDir, publicKey });
+  assert.equal(plan2.refresh, false);
+  assert.equal(zipDownloads, 1);
+  assert.equal(fs.existsSync(path.join(dir2, "base", "runtime", "bundle.json")), true);
+});
+
+test("findReleaseByTag locates draft releases and computeBackfillState checks both assets and signed manifest", () => {
+  const releases = [
+    { id: 1, tag_name: "v1.5.60", draft: true, assets: [{ name: "pi-desktop-setup-win-x64.exe", size: 100 }] },
+    { id: 2, tag_name: "v1.5.59", draft: false, assets: [{ name: "pi-desktop-setup-win-x64.exe", size: 100 }] },
+  ];
+  assert.equal(findReleaseByTag(releases, "v1.5.60", { preferDraft: true })?.id, 1);
+  assert.equal(findReleaseByTag(releases, "v1.5.99", { preferDraft: true }), null);
+
+  // EXE 已上传但上次 publish-installers 失败、latest.json 尚无 installer 字段时，仍必须标记 needWin=true
+  const partialRelease = {
+    tag_name: "v1.5.59",
+    assets: [
+      { name: "latest.json" },
+      { name: "patch-1.5.59.zip" },
+      { name: "pi-desktop-setup-win-x64.exe" },
+    ],
+  };
+  const unsignedWinManifest = { version: "1.5.59" };
+  assert.deepEqual(computeBackfillState(partialRelease, unsignedWinManifest), {
+    needWin: true,
+    needMac: true,
+    needed: true,
+  });
+
+  // EXE 与 latest.json.installer 均存在，仅缺 Mac
+  const winCompleteManifest = { version: "1.5.59", installer: { url: "pi-desktop-setup-win-x64.exe" } };
+  assert.deepEqual(computeBackfillState(partialRelease, winCompleteManifest), {
+    needWin: false,
+    needMac: true,
+    needed: true,
+  });
+
+  // 全部资产与签名清单均齐备
+  const fullRelease = {
+    tag_name: "v1.5.59",
+    assets: [
+      ...partialRelease.assets,
+      { name: "pi-desktop-mac-arm64.dmg" },
+      { name: "pi-desktop-mac-x64.dmg" },
+    ],
+  };
+  const fullManifest = {
+    ...winCompleteManifest,
+    macos: {
+      arm64: { url: "pi-desktop-mac-arm64.dmg" },
+      x64: { url: "pi-desktop-mac-x64.dmg" },
+    },
+  };
+  assert.deepEqual(computeBackfillState(fullRelease, fullManifest), {
+    needWin: false,
+    needMac: false,
+    needed: false,
+  });
 });

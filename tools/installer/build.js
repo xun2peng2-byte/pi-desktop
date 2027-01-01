@@ -38,19 +38,24 @@ function buildInstaller(version, packageName, {
   }
   const iscc = findIscc();
   fs.mkdirSync(path.dirname(output), { recursive: true });
-  // 使用独立的短路径，避免 Inno Setup 遇到过长的嵌套依赖路径。
-  const staging = fs.mkdtempSync(path.join(os.tmpdir(), "pi-setup-"));
+  // 源路径已足够短且不含特殊字符时直接交由 Inno Setup 编译，省去 480MB robocopy 开销；
+  // 否则复制到独立的短路径暂存目录，避免 Inno Setup 遇到过长的嵌套依赖路径。
+  const useDirect = source.length < 60 && !/[&^%!;"'()]/.test(source);
+  const staging = useDirect ? null : fs.mkdtempSync(path.join(os.tmpdir(), "pi-setup-"));
+  const sourceDir = staging || source;
   try {
-    const copied = spawnSync("robocopy", [source, staging, "/E", "/R:1", "/W:1", "/NFL", "/NDL", "/NJH", "/NJS", "/NP"],
-      { stdio: "inherit", windowsHide: true });
-    if (copied.error) throw copied.error;
-    if (copied.status === null || copied.status > 7) throw new Error(`robocopy failed with exit code ${copied.status}`);
+    if (staging) {
+      const copied = spawnSync("robocopy", [source, staging, "/E", "/R:1", "/W:1", "/NFL", "/NDL", "/NJH", "/NJS", "/NP"],
+        { stdio: "inherit", windowsHide: true });
+      if (copied.error) throw copied.error;
+      if (copied.status === null || copied.status > 7) throw new Error(`robocopy failed with exit code ${copied.status}`);
+    }
     execFileSync(iscc, [
-      "/Q", `/DAppVersion=${version}`, `/DSourceDir=${staging}`, "/O" + path.dirname(output),
+      "/Q", `/DAppVersion=${version}`, `/DSourceDir=${sourceDir}`, "/O" + path.dirname(output),
       "/F" + path.basename(output, ".exe"), path.join(__dirname, "pi-desktop.iss"),
     ], { stdio: "inherit", windowsHide: true });
   } finally {
-    fs.rmSync(staging, { recursive: true, force: true });
+    if (staging) fs.rmSync(staging, { recursive: true, force: true });
   }
   if (!fs.statSync(output).size) throw new Error(`Installer was not created: ${output}`);
   return output;
