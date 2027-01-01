@@ -239,7 +239,11 @@ jobs:
           New-Item -ItemType Directory -Force -Path $env:PI_BASE_ZIP_CACHE | Out-Null
           node .github/scripts/desktop-release.js version
       - run: pnpm install --frozen-lockfile --ignore-scripts
-      - run: node --test .github/scripts/check-updates.js
+      - name: Run update script self-tests
+        env:
+          REFRESH_RUNTIME: ""
+          PI_BASE_ZIP_CACHE: ""
+        run: node --test .github/scripts/check-updates.js
       - name: Prepare Electron for the Windows installer
         if: steps.electron-cache.outputs.cache-hit != 'true'
         run: |

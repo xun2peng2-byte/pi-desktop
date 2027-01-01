@@ -592,8 +592,18 @@ test("selectPrunablePatchReleases prunes only superseded patch-only releases and
 
 test("prepareBase populates and reuses a PI_BASE_ZIP_CACHE directory without re-downloading", t => {
   const { prepareBase } = require("./delta");
+  const prevRefresh = process.env.REFRESH_RUNTIME;
+  const prevCache = process.env.PI_BASE_ZIP_CACHE;
+  delete process.env.REFRESH_RUNTIME;
+  delete process.env.PI_BASE_ZIP_CACHE;
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cache-base-test-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => {
+    if (prevRefresh === undefined) delete process.env.REFRESH_RUNTIME;
+    else process.env.REFRESH_RUNTIME = prevRefresh;
+    if (prevCache === undefined) delete process.env.PI_BASE_ZIP_CACHE;
+    else process.env.PI_BASE_ZIP_CACHE = prevCache;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
 
   const srcApp = path.join(root, "src-app");
   fs.mkdirSync(path.join(srcApp, "runtime"), { recursive: true });
@@ -622,12 +632,15 @@ test("prepareBase populates and reuses a PI_BASE_ZIP_CACHE directory without re-
   const dir2 = path.join(root, "run2");
   fs.mkdirSync(dir1, { recursive: true });
   fs.mkdirSync(dir2, { recursive: true });
-  const plan1 = prepareBase(dir1, release, fakeGh, { cacheZip: cacheDir, publicKey });
+  // 显式开启 refresh 时直接短路返回全量构建，不触发下载
+  assert.equal(prepareBase(dir1, release, fakeGh, { cacheZip: cacheDir, publicKey, refresh: true }).refresh, true);
+  assert.equal(zipDownloads, 0);
+  const plan1 = prepareBase(dir1, release, fakeGh, { cacheZip: cacheDir, publicKey, refresh: false });
   assert.equal(plan1.refresh, false);
   assert.equal(zipDownloads, 1);
   assert.equal(fs.existsSync(path.join(cacheDir, "app-1.5.38.zip")), true);
   // 第二次在全新 releaseDir 命中 .base-cache，不重复下载 124MB 基准包
-  const plan2 = prepareBase(dir2, release, fakeGh, { cacheZip: cacheDir, publicKey });
+  const plan2 = prepareBase(dir2, release, fakeGh, { cacheZip: cacheDir, publicKey, refresh: false });
   assert.equal(plan2.refresh, false);
   assert.equal(zipDownloads, 1);
   assert.equal(fs.existsSync(path.join(dir2, "base", "runtime", "bundle.json")), true);

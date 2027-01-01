@@ -275,11 +275,12 @@ function prepareBase(dir, release, github, {
   cacheZip = process.env.PI_BASE_ZIP_CACHE,
   extract = true,
   publicKey = GITHUB_PUBLIC_KEY,
+  refresh = process.env.REFRESH_RUNTIME === "true",
 } = {}) {
   const key = runtimeKey();
   const dKey = depsKey();
   const full = { key, depsKey: dKey, refresh: true };
-  if (!release || process.env.REFRESH_RUNTIME === "true") return full;
+  if (!release || refresh) return full;
   const tag = release.tag_name;
   const get = (name) => {
     const dest = path.join(dir, name);
