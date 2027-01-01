@@ -41,7 +41,7 @@ async function smoke(acp) {
     permissionMode: "workspace-write", planMode: false, isStreaming: false };
   if (acp) {
     metadata.backend = state.backend = "antigravity-acp";
-    state.model = { provider: "antigravity-acp", id: "test-acp", fastTier: "low" };
+    state.model = { provider: "antigravity-acp", id: "test-acp" };
     state.acpMode = "default";
     state.acpModes = [{ id: "default", name: "默认" }, { id: "plan", name: "只读规划" }];
     delete state.permissionMode;
@@ -92,9 +92,13 @@ async function smoke(acp) {
       for (let n = 0; n < 100 && !calls.find(c => c.type === type); n++) await page.waitForTimeout(50);
       assert.ok(calls.some(c => c.type === type), type);
     };
-    for (const item of ["开启计划模式", "会话权限", "开启快速模式", "协作任务与蜂群"]) {
+    const items = acp ? ["开启计划模式", "会话权限", "协作任务与蜂群"] : ["开启计划模式", "会话权限", "开启快速模式", "协作任务与蜂群"];
+    for (const item of items) {
       await page.locator("#session-menu").click();
       if (item !== "协作任务与蜂群") await pick("模型、权限与计划");
+      if (acp && item === "开启计划模式") {
+        assert.equal(await page.locator(".picker-row").filter({ hasText: "快速模式" }).count(), 0);
+      }
       await pick(item);
       if (item === "开启计划模式") { await check("set_plan_mode"); assert.ok(state.planMode); }
       if (item === "会话权限") {

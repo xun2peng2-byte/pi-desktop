@@ -14,7 +14,7 @@ function publicModel(model) {
   if (!model) return null;
   const { id, provider, name, input, reasoning } = model;
   return { id, provider, name, input, reasoning,
-    ...(["codex-app-server", "antigravity-acp"].includes(provider) && { fastAvailable: !!model.fastTier }) };
+    ...(provider === "codex-app-server" && { fastAvailable: !!model.fastTier }) };
 }
 
 function mobileMessage(message, cwd, withImages = true, complete = true, outcomes, describe) {
@@ -91,6 +91,25 @@ function mobilePage(messages, cwd, describe) {
   return rows;
 }
 
+function remoteSettings(state, thinkingLevels) {
+  if (!state || typeof state !== "object") return null;
+  const permissionMode = state.fullAccess && state.backend === "codex" ? "danger-full-access" : state.permissionMode;
+  const acpMode = state.fullAccess && state.acpMode && state.acpMode !== "plan" ? "auto" : state.acpMode;
+  return {
+    ...(state.backend !== undefined ? { backend: state.backend } : {}),
+    model: publicModel(state.model),
+    ...(state.thinkingLevel !== undefined ? { thinkingLevel: state.thinkingLevel } : {}),
+    ...(Array.isArray(thinkingLevels) ? { thinkingLevels } : {}),
+    ...(state.selectionError !== undefined ? { selectionError: state.selectionError } : {}),
+    ...(permissionMode !== undefined ? { permissionMode } : {}),
+    ...(acpMode !== undefined ? { acpMode } : {}),
+    ...(Array.isArray(state.acpModes) ? { acpModes: state.acpModes.map(m => ({ id: m.id, name: m.name })) } : {}),
+    planMode: !!state.planMode,
+    fullAccess: state.fullAccess === true,
+    fastMode: state.fastMode === true && state.model?.provider === "codex-app-server" && !!state.model?.fastTier,
+  };
+}
+
 function remoteBundle(bundle, describe) {
   if (!bundle || typeof bundle !== "object") return null;
   const { cwd, state, history, providerNames, thinkingLevels } = bundle;
@@ -103,7 +122,7 @@ function remoteBundle(bundle, describe) {
       acpMode: state.fullAccess && state.acpMode && state.acpMode !== "plan" ? "auto" : state.acpMode, planMode: !!state.planMode,
       acpModes: state.acpModes?.map(m => ({ id: m.id, name: m.name })),
       fullAccess: state.fullAccess === true,
-      fastMode: state.fastMode === true && !!state.model?.fastTier,
+      fastMode: state.fastMode === true && state.model?.provider === "codex-app-server" && !!state.model?.fastTier,
     },
     models: Array.isArray(bundle.models) ? bundle.models.map(publicModel).filter(Boolean) : [],
     messages: mobilePage(bundle.messages, cwd, describe),
@@ -172,4 +191,4 @@ function appendMobileEvent(events, event) {
   events.push(event);
 }
 
-module.exports = { mobilePage, mobileEvent, remoteBundle, appendMobileEvent };
+module.exports = { mobilePage, mobileEvent, remoteBundle, remoteSettings, appendMobileEvent };

@@ -166,6 +166,7 @@ function compactSession(session) {
     agent: session.agent || "pi",
     cwd: session.cwd,
     sessionName: session.sessionName,
+    ...(session.acpSessionId ? { acpSessionId: session.acpSessionId } : {}),
     records: session.records.map(compactRecord),
   };
 }

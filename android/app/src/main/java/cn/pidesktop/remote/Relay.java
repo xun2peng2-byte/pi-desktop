@@ -145,7 +145,7 @@ final class Relay {
         } else if (!online && !greeting) {
             greeting = true;
             listener.interrupted("正在验证设备");
-            write(obj("type", "hello_device", "composer", true, "name", Build.MODEL,
+            write(obj("type", "hello_device", "composer", true, "lightSettings", true, "name", Build.MODEL,
                     "platform", "Android " + Build.VERSION.RELEASE));
             main.postDelayed(authTimeout, 15000);
         }

@@ -2,6 +2,8 @@
 
 const http = require("node:http");
 const { randomBytes, randomUUID } = require("node:crypto");
+const { SessionPrompts } = require("./session-prompts");
+const { remotePcTool } = require("./extensions/remote-pc-spec");
 const { ExternalMcpServer, TOOL_CATALOG } = require("./external-mcp");
 const { diagramTool, diagramGuidance } = require("./extensions/diagram-spec");
 const { genuiGuidanceFor } = require("./genui/guidance");
@@ -48,7 +50,7 @@ class DesktopTools extends ExternalMcpServer {
     this.workerOnly = workerOnly;
     this.token = randomBytes(32).toString("hex");
     this.controller = new AbortController();
-    this.questions = new Map();
+    this.prompts = new SessionPrompts(event => this.emitUi(event));
     this.approvalEpoch = 0;
   }
 
@@ -64,6 +66,7 @@ class DesktopTools extends ExternalMcpServer {
     if (!this.workerOnly) {
       tools.push({ definition: diagramTool }, { definition: artifact }, { definition: submitPlan });
       if (process.platform === "win32") tools.push({ definition: windowTool });
+      if (this.services.remotePc) tools.push({ definition: remotePcTool });
     }
     return tools;
   }
@@ -88,30 +91,16 @@ class DesktopTools extends ExternalMcpServer {
 
   ask(form, signal) {
     if (signal?.aborted || !this.emitUi) return Promise.resolve({ cancelled: true });
-    const id = "desktop-" + randomUUID();
-    return new Promise(resolve => {
-      const cancel = () => this.respond({ id, cancelled: true, internal: true });
-      this.questions.set(id, reply => {
-        signal?.removeEventListener("abort", cancel);
-        if (reply.internal) this.emitUi({ type: "extension_ui_resolved", id });
-        resolve(reply);
-      });
-      signal?.addEventListener("abort", cancel, { once: true });
-      this.emitUi({ type: "extension_ui_request", id, ...form });
-    });
+    return this.prompts.ask(form, signal);
   }
 
   respond(reply) {
-    const answer = this.questions.get(reply.id);
-    if (!answer) return false;
-    this.questions.delete(reply.id);
-    answer(reply);
-    return true;
+    return this.prompts.respond(reply);
   }
 
   cancelQuestions() {
     this.approvalEpoch++;
-    for (const id of this.questions.keys()) this.respond({ id, cancelled: true, internal: true });
+    this.prompts.cancelAll();
   }
 
   async review(args, sessionFile, signal) {
@@ -172,7 +161,9 @@ class DesktopTools extends ExternalMcpServer {
         const detail = sshReview ? [sshReview.reason, cwd, args.connection, args.command].join("\n") :
           [cwd, args.connection, args.command, args.action, args.url, args.path, args.task, args.message,
           args.localPath, args.remotePath, args.sql, args.prompt, args.pid].filter(Boolean).join("\n").slice(0, 2500);
-        const reply = await this.ask({ method: "confirm", title: current.backend + " 请求使用 " + name, message: detail }, signal);
+        const form = name === "remote_pc" ? this.services.remotePc.approval(args)
+          : { method: "confirm", title: current.backend + " 请求使用 " + name, message: detail };
+        const reply = await this.ask(form, signal);
         if (reply.confirmed !== true || reply.cancelled) {
           if (sshReview) reviewer.record(sshReview, reply.cancelled ? "cancelled" : "rejected");
           throw new Error("用户未授权本次桌面操作");
@@ -196,6 +187,7 @@ class DesktopTools extends ExternalMcpServer {
         return textResult({ ...data, details: { id: data.artifact.id, title: data.artifact.title,
           type: data.artifact.type, version: data.version, action: args.action } });
       }
+      if (name === "remote_pc") return textResult(await this.services.remotePc.run(args, { ask: (form, cancel) => this.ask(form, cancel), signal }));
       if (name === "window_debug") return textResult(await debugWindow(cwd, args, signal));
       if (name === "memory") {
         if (!["save", "list", "delete", "search"].includes(args.action)) throw new Error("无效的记忆操作");

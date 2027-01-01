@@ -59,7 +59,10 @@ function createKernelRouter({ codexKernel, antigravityAcp, getKernelMode, getLas
       return;
     }
     if (provider === CODEX || (provider === CHATGPT && targetMode === "auto")) {
-      await codexKernel?.status();
+      const status = codex();
+      if (!status.connected || (selection?.modelId && !status.models.some(m => m.id === selection.modelId))) {
+        await codexKernel?.status();
+      }
     }
     if (provider === GOOGLE || (provider === ULTRA && targetMode === "auto")) {
       if (!googleModels().length) await antigravityAcp?.warmStatus?.();

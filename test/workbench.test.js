@@ -15,7 +15,6 @@ const { sessionToMarkdown } = require("../src/main/sessions");
 const { sessionCommand } = require("../src/main/remote-control");
 const { DesktopTools } = require("../src/main/desktop-tools");
 const { PiWorkerManager } = require("../src/main/pi-worker-manager");
-const { AntigravityAcpAdapter } = require("../src/main/antigravity-acp-client");
 
 function fixture(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pi-wb-")));
@@ -203,16 +202,6 @@ test("three worker backends use the same scheduler and worktree service", async 
     assert.equal(worker.worktree.branch, "test");
   }
   assert.deepEqual(calls, ["pi", "codex", "antigravity-acp"]);
-});
-
-test("ACP Fast restores the exact prior setting", async () => {
-  const client = new AntigravityAcpAdapter();
-  client.acpState = { currentModel: { id: "m" }, thinkingLevels: ["low", "medium", "high"], currentThinking: "high" };
-  client._applyConfigOption = async (key, level) => { assert.equal(key, "thought_level"); client.acpState.currentThinking = level; };
-  await client._setFast({ enabled: true, modelId: "m" });
-  assert.equal(client.acpState.currentThinking, "low");
-  await client._setFast({ enabled: false, modelId: "m" });
-  assert.equal(client.acpState.currentThinking, "high");
 });
 
 test("renderer model preserves explicit keys and separates DDL object types", async () => {

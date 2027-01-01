@@ -33,14 +33,24 @@ test("remote envelope interoperability and authentication", async () => {
   await assert.rejects(crypto.decryptPayload(await crypto.importPairingKey(crypto.createPairingSecret()), envelope));
 });
 
-test("kernel routing requires matching account, subscription and model", () => {
+test("kernel routing requires matching account, subscription and model", async () => {
   const model = { id: "model" };
-  const router = createKernelRouter({ codexKernel: { snapshot: () => ({ connected: true, sameAccount: true, models: [model] }) },
-    antigravityAcp: { cachedModels: () => [model] } });
+  let probes = 0;
+  const router = createKernelRouter({
+    codexKernel: {
+      snapshot: () => ({ connected: true, sameAccount: true, models: [model] }),
+      status: async () => { probes += 1; return { connected: true, sameAccount: true, models: [model] }; },
+    },
+    antigravityAcp: { cachedModels: () => [model] },
+  });
   for (const [provider, expected] of [[CHATGPT, CODEX], [ULTRA, GOOGLE], ["openai", "openai"]]) {
     assert.equal(router.resolve({ provider, modelId: model.id }).provider, expected);
     assert.equal(router.resolve({ provider, modelId: "missing" }).provider, provider);
   }
+  await router.prepare({ provider: CODEX, modelId: model.id }, "auto");
+  assert.equal(probes, 0);
+  await router.prepare({ provider: CODEX, modelId: "missing" }, "auto");
+  assert.equal(probes, 1);
   assert.deepEqual([CODEX, GOOGLE, "openai"].map(providerBackend), ["codex", GOOGLE, "pi"]);
 });
 

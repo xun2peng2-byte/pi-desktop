@@ -9,6 +9,7 @@ const { UsageStore, repriceUsage } = require("../src/main/usage");
 const { resolveServiceTier, usageShape } = require("../src/main/usage-records");
 const { quoteUsage } = require("../src/main/usage-pricing");
 const { agentRoots } = require("../src/main/usage-sources");
+const { resolveAntigravityModelPricing } = require("../src/main/antigravity-acp-client");
 
 const model = "gpt-6.3-astra";
 const start = new Date(2026, 11, 26, 0).getTime();
@@ -210,4 +211,112 @@ test("OpenCode: read only persisted assistant messages, honor logged costs, isol
   const after = await store.query();
   assert.deepEqual(after.sourceErrors, ["OpenCode"]);
   assert.equal(after.summary.requests, 1);
+});
+
+test("Antigravity CLI: scan brain transcripts, extract model and thinking, fallback to transcript_full, isolate sessions", async (t) => {
+  const { store, roots, write } = fixture(t, {
+    getModelPricing: (provider, modelId) => provider === "antigravity-acp" ? resolveAntigravityModelPricing(modelId) : null,
+  });
+  const cliA = path.join(roots.acp, "cli-a", ".system_generated", "logs");
+  const cliB = path.join(roots.acp, "cli-b", ".system_generated", "logs");
+  const transcriptA = write(path.join(cliA, "transcript.jsonl"), [
+    { step_index: 0, type: "USER_INPUT", status: "DONE", created_at: timestamp(0), content: "hi" },
+    { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: timestamp(1000), model: "gemini-4-neon-xhigh", input_tokens: 1000, cache_read_tokens: 4000, output_tokens: 120 },
+    { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: timestamp(1000), model: "gemini-4-neon-xhigh", input_tokens: 1000, cache_read_tokens: 4000, output_tokens: 200 },
+    { step_index: 2, type: "GENERIC", status: "DONE", created_at: timestamp(1500), content: 'quoted "PLANNER_RESPONSE" text' },
+    { step_index: 3, type: "PLANNER_RESPONSE", status: "ERROR", created_at: timestamp(2000), model: "gemini-4-carbon-high", input_tokens: 500, cache_read_tokens: 0, output_tokens: 50 },
+    { step_index: 4, type: "PLANNER_RESPONSE", status: "CANCELED", created_at: timestamp(3000), model: "gemini-4-helium-medium", input_tokens: 300, cache_read_tokens: 0, output_tokens: 20 },
+    { step_index: 5, type: "PLANNER_RESPONSE", status: "DONE", created_at: timestamp(3500), model: "gemini-4-neon-high", input_tokens: 0, output_tokens: 0 },
+  ]);
+  fs.appendFileSync(transcriptA, '{"type":"PLANNER_RESPONSE"');
+  // When both transcript.jsonl and transcript_full.jsonl exist, only transcript.jsonl is scanned.
+  write(path.join(cliA, "transcript_full.jsonl"), [
+    { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: timestamp(1000), model: "gemini-4-neon-xhigh", input_tokens: 9999, output_tokens: 999 },
+  ]);
+  // Session with only transcript_full.jsonl and overlapping step_index plus response_id fallback.
+  write(path.join(cliB, "transcript_full.jsonl"), [
+    { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: timestamp(4000), model: "claude-opus-5-5-high", input_tokens: 200, cache_read_tokens: 100, cache_write_tokens: 50, output_tokens: 40 },
+    { type: "PLANNER_RESPONSE", status: "DONE", created_at: timestamp(5000), response_id: "resp-b2", model: "gemini-4-neon", input_tokens: 100, cache_read_tokens: 0, output_tokens: 10 },
+  ]);
+
+  const data = await store.query({ agent: "acp" });
+  assert.equal(data.summary.requests, 5);
+  assert.equal(data.summary.success, 3);
+  assert.equal(data.summary.input, 2100);
+  assert.equal(data.summary.cacheRead, 4100);
+  assert.equal(data.summary.cacheWrite, 50);
+  assert.equal(data.summary.output, 320);
+  assert.equal(data.summary.unpriced, 1);
+  assert.ok(data.filters.agents.some((a) => a.id === "acp" && a.name === "Antigravity" && a.requests === 5));
+
+  const neonXhigh = data.requests.find((r) => r.model === "gemini-4-neon" && r.thinkingLevel === "xhigh");
+  assert.ok(neonXhigh);
+  assert.equal(neonXhigh.agent, "acp");
+  assert.equal(neonXhigh.agentName, "Antigravity");
+  assert.equal(neonXhigh.provider, "antigravity-acp");
+  assert.equal(neonXhigh.usage.output, 200);
+  nearly(neonXhigh.usage.cost.total, (1000 * 3 + 200 * 15 + 4000 * 0.15) / 1e6);
+
+  const errRow = data.requests.find((r) => r.model === "gemini-4-carbon");
+  assert.equal(errRow.success, false);
+  assert.equal(errRow.stopReason, "error");
+  assert.equal(errRow.thinkingLevel, "high");
+
+  const canceledRow = data.requests.find((r) => r.model === "gemini-4-helium");
+  assert.equal(canceledRow.success, false);
+  assert.equal(canceledRow.stopReason, "aborted");
+  assert.equal(canceledRow.pricing.source, "missing");
+  assert.equal(canceledRow.thinkingLevel, "medium");
+
+  const opusRow = data.requests.find((r) => r.model === "claude-opus-5-5");
+  assert.equal(opusRow.usage.cacheWrite, 50);
+  assert.equal(opusRow.thinkingLevel, "high");
+  nearly(opusRow.usage.cost.total, (200 * 4 + 40 * 20 + 100 * 0.2 + 50 * 5) / 1e6);
+});
+
+test("Antigravity CLI: deduplicate sessions mirrored by pi-desktop ACP while keeping standalone sessions", async (t) => {
+  const { store, pi, roots, write } = fixture(t);
+  write(path.join(pi, "mirrored.jsonl"), [
+    { type: "session", version: 3, id: "mirrored.v1", cwd: pi, timestamp: timestamp(0), acp: { backend: "antigravity-acp", sessionId: "mirrored.v1" } },
+    {
+      type: "message", id: "e1", timestamp: timestamp(2500),
+      message: {
+        role: "assistant", provider: "antigravity-acp", model: "gemini-4-neon", thinkingLevel: "high",
+        timestamp: start + 1000, stopReason: "stop",
+        acpTiming: { firstTokenMs: 120, totalDurationMs: 1500 },
+        usage: { input: 600, output: 100, cacheRead: 200, cacheWrite: 0, totalTokens: 900 },
+      },
+    },
+  ]);
+  write(path.join(roots.acp, "mirrored.v1", ".system_generated", "logs", "transcript.jsonl"), [
+    { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: timestamp(1000), model: "gemini-4-neon-high", input_tokens: 600, cache_read_tokens: 200, output_tokens: 100 },
+  ]);
+
+  const liveFile = path.join(pi, "2026-12-26T00-00-00-000Z_live-uuid-2.jsonl");
+  store.observeEvent(liveFile, {
+    type: "acp_usage_progress",
+    turnId: "t1",
+    timestamp: start + 5000,
+    observedAt: start + 6200,
+    provider: "antigravity-acp",
+    model: "gemini-4-neon",
+    usage: { input: 400, output: 80, cacheRead: 100, cacheWrite: 0, totalTokens: 580 },
+  });
+  write(path.join(roots.acp, "live-uuid-2", ".system_generated", "logs", "transcript.jsonl"), [
+    { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: timestamp(5000), model: "gemini-4-neon-high", input_tokens: 400, cache_read_tokens: 100, output_tokens: 80 },
+  ]);
+
+  write(path.join(roots.acp, "standalone-uuid-3", ".system_generated", "logs", "transcript.jsonl"), [
+    { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: timestamp(8000), model: "gemini-4-neon-xhigh", input_tokens: 700, cache_read_tokens: 300, output_tokens: 90 },
+  ]);
+
+  const data = await store.query({ agent: "acp" });
+  assert.equal(data.summary.requests, 3);
+  assert.equal(data.summary.input, 1700);
+  assert.equal(data.summary.output, 270);
+  assert.equal(data.summary.cacheRead, 600);
+  const mirrored = data.requests.find((r) => r.entryId === "e1");
+  assert.equal(mirrored.firstTokenMs, 120);
+  assert.equal(mirrored.totalDurationMs, 1500);
+  assert.ok(data.requests.some((r) => r.entryId === "standalone-uuid-3:1" && r.thinkingLevel === "xhigh"));
 });

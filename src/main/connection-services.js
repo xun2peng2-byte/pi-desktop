@@ -5,14 +5,18 @@ const { readGeneralSettings } = require("./general-settings");
 const { PiRpcClient } = require("./rpc-client");
 const { SshManager } = require("./ssh-manager");
 
-function createConnectionServices({ app, ipcMain, dialog, safeStorage, dbManager, systemProxy, configStore, defaultEmptyProjectCwd, APP_ROOT, loadConfig, saveConfig, sendToRenderer, getWindow, windows, resolvePiCli }) {
+function createConnectionServices({ app, ipcMain, dialog, safeStorage, dbManager, systemProxy, configStore, defaultEmptyProjectCwd, APP_ROOT, loadConfig, saveConfig, sendToRenderer, getWindow, windows, resolvePiCli, askSession }) {
   require("./tool-review").reviewer.configure({
     directory: app.getPath("userData"),
     isFullAccess: () => configStore.getFullAccess(),
     model: () => configStore.load().generalSettings?.reviewModel,
     generate: request => require("./pi-oneshot").runPiOneShot(request),
-    confirm: async ({ connection, command, review, signal }) => {
+    confirm: async ({ connection, command, review, signal, sessionFile }) => {
       if (signal?.aborted) return false;
+      // 有会话时在会话内确认，手机也能批准。侧聊等入口没有会话，仍用系统对话框。
+      const answer = sessionFile && askSession(sessionFile, { method: "confirm", title: "SSH 命令确认",
+        message: [review.reason, connection, command].join("\n\n") }, signal);
+      if (answer) return (await answer).confirmed === true;
       const reply = await dialog.showMessageBox(getWindow() || undefined, {
         title: "SSH 命令确认", type: "warning", message: review.reason,
         detail: String(connection) + "\n\n" + command, buttons: ["拒绝", "执行本次命令"],

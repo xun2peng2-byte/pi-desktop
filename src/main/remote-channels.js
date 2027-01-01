@@ -1,12 +1,13 @@
 "use strict";
 
 const { providerBackend } = require("./chat-kernels");
+const { remoteSettings } = require("./remote-view");
 
 // Mobile sessions use the normal pool, event stream and history, but never
 // call setActive, move the desktop's project, or update its default model.
 function createRemoteChannels({
   pool, state, kernels, isChannelBusy, spawnChannel, disposeChannel, getPreferredBackend,
-  mountSessionHeadless, runChannelOperation, syncSessionSettings, channelBundle,
+  takeSpare, isFullAccess, mountSessionHeadless, runChannelOperation, syncSessionSettings, channelBundle,
   sendToRenderer, now, planModeStore, broadcastPlanMode,
 }) {
   function idleTarget(channel, file) {
@@ -18,17 +19,70 @@ function createRemoteChannels({
     }
   }
 
+  function liveStateOf(channel, rawState) {
+    if (!rawState) return null;
+    return {
+      ...rawState,
+      planMode: !!planModeStore?.isOn(channel.sessionFile),
+      backend: channel.backend,
+      isStreaming: !!channel.streaming,
+      fullAccess: typeof isFullAccess === "function" ? isFullAccess() : !!rawState.fullAccess,
+    };
+  }
+
+  async function resolveTarget(file, { needModels = false, needLevels = false, needState = false } = {}) {
+    const pooled = pool.get(file);
+    if (pooled && !pooled.dead && pooled.client.running) {
+      idleTarget(pooled, file);
+      pooled.lastActive = now();
+      const cached = pooled.bundleCache?.value;
+      const hasModels = !needModels || Array.isArray(cached?.models);
+      const hasLevels = !needLevels || Array.isArray(cached?.thinkingLevels) || !!pooled.thinkingLevelsPromise;
+      const hasState = !needState || !!cached?.state;
+      if (hasModels && hasLevels && hasState) {
+        const thinkingLevels = needLevels && !Array.isArray(cached?.thinkingLevels) && pooled.thinkingLevelsPromise
+          ? await pooled.thinkingLevelsPromise
+          : cached?.thinkingLevels;
+        const stateData = liveStateOf(pooled, cached?.state);
+        return {
+          channel: pooled,
+          bundle: cached ? { ...cached, state: stateData, thinkingLevels } : { state: stateData, thinkingLevels },
+        };
+      }
+    }
+    const bundle = await mountSessionHeadless(file);
+    const channel = pool.get(file);
+    idleTarget(channel, file);
+    return { channel, bundle };
+  }
+
   async function apply(channel, cmd) {
     const file = channel.sessionFile;
-    const synced = await runChannelOperation(channel, async () => {
+    const type = cmd.type;
+    const result = await runChannelOperation(channel, async () => {
       idleTarget(channel, file);
-      const type = cmd.type;
-      const result = await channel.client.sendCommand(cmd, { timeoutMs: 30000 });
-      if (!result?.success) throw new Error(result?.error || "更新会话设置失败");
+      const cachedBefore = channel.bundleCache?.value || null;
+      const sent = await channel.client.sendCommand(cmd, { timeoutMs: 30000 });
+      if (!sent?.success) throw new Error(sent?.error || "更新会话设置失败");
       channel.initialStateResponse = null;
       channel.bundleCache.invalidate();
-      channel.thinkingLevelsPromise = channel.extrasPromise = null;
-      const next = await syncSessionSettings(channel, { clearOnFailure: false });
+      const revisionAfterInvalidate = channel.bundleCache?.revision;
+      if (type === "set_model") {
+        channel.thinkingLevelsPromise = channel.extrasPromise = null;
+      }
+      const levelsTask = type === "set_model"
+        ? (channel.thinkingLevelsPromise = Promise.resolve()
+          .then(() => channel.client.sendCommand({ type: "get_available_thinking_levels" }, { timeoutMs: 30000 }))
+          .then((res) => (res?.success && Array.isArray(res.data?.levels) ? res.data.levels : ["off"]))
+          .catch(() => {
+            channel.thinkingLevelsPromise = null;
+            return ["off"];
+          }))
+        : channel.thinkingLevelsPromise;
+      const [next, levels] = await Promise.all([
+        syncSessionSettings(channel, { clearOnFailure: false, invalidateBundle: false }),
+        levelsTask ? levelsTask.catch(() => null) : Promise.resolve(null),
+      ]);
       if (!next.ok || channel.sessionFile !== file) throw new Error("未能同步会话的最新设置");
       if (type === "set_model") {
         if (next.settings?.model?.id !== cmd.modelId || next.settings?.model?.provider !== cmd.provider) {
@@ -36,45 +90,80 @@ function createRemoteChannels({
         }
         channel.selectionError = null;
       }
-      return next;
+      return { next, levels, cachedBefore, revisionAfterInvalidate };
     });
     channel.lastActive = now();
-    const bundle = await channelBundle(channel, { stateResponse: synced.stateResponse });
+    const { next, levels, cachedBefore, revisionAfterInvalidate } = result;
+    const rawState = next.stateResponse?.success && next.stateResponse.data ? next.stateResponse.data : null;
+    let liveState;
+    let thinkingLevels;
+    if (rawState) {
+      thinkingLevels = Array.isArray(levels) ? levels : cachedBefore?.thinkingLevels;
+      if (cachedBefore && channel.bundleCache && "value" in channel.bundleCache
+          && channel.bundleCache.revision === revisionAfterInvalidate) {
+        channel.bundleCache.value = {
+          ...cachedBefore,
+          state: rawState,
+          ...(Array.isArray(thinkingLevels) ? { thinkingLevels } : {}),
+        };
+        channel.bundleCache.cachedAt = typeof channel.bundleCache.now === "function" ? channel.bundleCache.now() : now();
+      }
+      liveState = liveStateOf(channel, rawState);
+    } else {
+      const bundle = await channelBundle(channel, { stateResponse: next.stateResponse });
+      liveState = bundle.state;
+      thinkingLevels = bundle.thinkingLevels;
+    }
     if (state.activeKey === file) {
       sendToRenderer("pi:event", { type: "__remote_settings__", __sf: file,
-        model: bundle.state.model, thinkingLevel: bundle.state.thinkingLevel, fastMode: bundle.state.fastMode,
-        permissionMode: bundle.state.permissionMode, acpMode: bundle.state.acpMode,
-        speedOnly: cmd.type === "set_fast_mode" && channel.backend === "codex", levels: bundle.thinkingLevels });
+        model: liveState.model, thinkingLevel: liveState.thinkingLevel, fastMode: liveState.fastMode,
+        permissionMode: liveState.permissionMode, acpMode: liveState.acpMode,
+        speedOnly: cmd.type === "set_fast_mode" && channel.backend === "codex", levels: thinkingLevels });
     }
-    return bundle;
+    return { state: liveState, thinkingLevels, stateResponse: next.stateResponse };
   }
 
   function summary(channel) {
     return { file: channel.sessionFile, cwd: channel.cwd, backend: channel.backend };
   }
 
-  async function createRemoteSession(cwd, model = null) {
+  async function launchRemoteSession(cwd, model = null) {
     const target = cwd || state.currentCwd;
     if (!target) throw new Error("请先在电脑上打开一个项目");
     if (!model) await kernels.prepare();
     const backend = model ? providerBackend(model.provider) : getPreferredBackend();
-    const channel = await spawnChannel(target, { backend, initialModelId: model?.modelId, remoteOnly: true });
+    let channel = takeSpare ? await takeSpare(target, backend) : null;
+    if (channel) {
+      channel.remoteOnly = true;
+      channel.spare = false;
+    } else {
+      channel = await spawnChannel(target, { backend, initialModelId: model?.modelId, remoteOnly: true });
+    }
     if (!channel) throw new Error("没有可用的会话，请稍后再试");
+    let stateResponse = channel.initialStateResponse || null;
     try {
       if (model && (channel.settings?.model?.provider !== model.provider || channel.settings.model.id !== model.modelId)) {
-        await apply(channel, { type: "set_model", ...model });
+        const updated = await apply(channel, { type: "set_model", ...model });
+        stateResponse = updated.stateResponse || null;
       }
-      return summary(channel);
+      return { channel, stateResponse };
     } catch (error) {
       disposeChannel(channel, "failed mobile session");
       throw error;
     }
   }
 
+  async function createRemoteSession(cwd, model = null) {
+    const { channel } = await launchRemoteSession(cwd, model);
+    return summary(channel);
+  }
+
   async function changeRemoteSetting(file, command, allowed = () => true) {
-    const bundle = await mountSessionHeadless(file);
-    const channel = pool.get(file);
-    idleTarget(channel, file);
+    const needs = command.type === "set_model" ? { needModels: true }
+      : command.type === "set_thinking_level" ? { needLevels: true }
+      : ["set_fast_mode", "set_codex_permission", "set_acp_mode"].includes(command.type) ? { needState: true }
+      : {};
+    const { channel, bundle } = await resolveTarget(file, needs);
     if (!allowed()) throw new Error("设备授权已撤销");
     // A user-modified draft must never be handed out as a fresh composer.
     channel.preparedFor = null;
@@ -83,23 +172,28 @@ function createRemoteChannels({
       if (setting.type === "set_plan_mode") {
         const on = planModeStore.set(file, setting.enabled);
         broadcastPlanMode({ sessionFile: file, on });
-        return { success: true, data: { ...summary(channel), planMode: on } };
+        return { success: true, data: { ...summary(channel), planMode: on, settings: { planMode: on } } };
       } else {
         if (bundle.state.fullAccess) throw new Error("请先在电脑设置中关闭完全权限，再修改会话权限。");
         if (setting.type === "set_codex_permission") setting.sessionId = bundle.state.sessionId;
         if (setting.type === "set_acp_mode" && setting.mode !== "inherit" && !bundle.state.acpModes?.some(m => m.id === setting.mode))
           throw new Error("当前 ACP 服务不支持此权限");
-        await apply(channel, setting);
+        const updated = await apply(channel, setting);
+        return { success: true, data: { ...summary(channel), settings: remoteSettings(updated.state, updated.thinkingLevels) } };
       }
     } else if (command.type === "set_fast_mode") {
       const model = bundle.state?.model;
-      if (!["codex", "antigravity-acp"].includes(channel.backend) || !model?.fastTier || model.id !== command.modelId || typeof command.enabled !== "boolean")
+      if (channel.backend !== "codex" || !model?.fastTier || model.id !== command.modelId || typeof command.enabled !== "boolean")
         throw new Error("当前会话无法切换 Fast，请确认模型支持此设置且未切换");
       const updated = await apply(channel, { type: command.type, modelId: model.id, enabled: command.enabled });
-      return { success: true, data: { ...summary(channel), fastMode: updated.state.fastMode } };
+      return {
+        success: true,
+        data: { ...summary(channel), fastMode: updated.state.fastMode, settings: remoteSettings(updated.state, updated.thinkingLevels) },
+      };
     } else if (command.type === "set_thinking_level") {
       if (!bundle.thinkingLevels?.includes(command.level)) throw new Error("当前模型不支持这个思考强度");
-      await apply(channel, { type: command.type, level: command.level });
+      const updated = await apply(channel, { type: command.type, level: command.level });
+      return { success: true, data: { ...summary(channel), settings: remoteSettings(updated.state, updated.thinkingLevels) } };
     } else if (command.type === "set_model") {
       const { provider, modelId } = command;
       if (!bundle.models?.some(m => m.provider === provider && m.id === modelId)) throw new Error("模型不在当前电脑的模型列表中");
@@ -107,12 +201,20 @@ function createRemoteChannels({
       const resolved = kernels.resolve({ provider, modelId }, "auto");
       idleTarget(channel, file);
       if (providerBackend(resolved.provider) !== (channel.backend || "pi")) {
-        const created = await createRemoteSession(channel.cwd, resolved);
-        return { success: true, data: created };
+        const { channel: nextChannel, stateResponse } = await launchRemoteSession(channel.cwd, resolved);
+        if (!allowed()) {
+          disposeChannel(nextChannel, "revoked mobile kernel switch");
+          throw new Error("设备授权已撤销");
+        }
+        if (channel.remoteOnly && channel.freshEmpty && !channel.settings?.messageCount) {
+          disposeChannel(channel, "replaced empty mobile kernel");
+        }
+        const nextBundle = await channelBundle(nextChannel, stateResponse ? { stateResponse } : {});
+        return { success: true, data: summary(nextChannel), bundle: nextBundle };
       }
-      await apply(channel, { type: "set_model", ...resolved });
+      const updated = await apply(channel, { type: "set_model", ...resolved });
+      return { success: true, data: { ...summary(channel), settings: remoteSettings(updated.state, updated.thinkingLevels) } };
     } else throw new Error("无效的远程会话设置");
-    return { success: true, data: summary(channel) };
   }
 
   return { createRemoteSession, changeRemoteSetting };

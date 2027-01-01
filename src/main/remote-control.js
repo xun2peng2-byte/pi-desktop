@@ -341,6 +341,7 @@ class RemoteControlManager {
     this.commandDetails = new CommandDetails(this.now);
     this.deviceRegistry = new RemoteDeviceRegistry({ configStore: this.configStore, now: this.now });
     this.deviceSubs = new Map();
+    this.lightSettingsDevices = new Set();
   }
 
   registerIpc(ipcMain) {
@@ -624,6 +625,7 @@ class RemoteControlManager {
     this.outbox = [];
     this.bufferBytes = 0;
     this.deviceSubs.clear();
+    this.lightSettingsDevices.clear();
     this.persist();
     this.updatePower();
     this.connectAll();
@@ -669,6 +671,7 @@ class RemoteControlManager {
     this.seq = 0;
     this.reconnectAttempt = 0;
     this.deviceSubs.clear();
+    this.lightSettingsDevices.clear();
     this.pendingUi.clear();
     this.seenMessageIds.clear();
     this.lastError = "";
@@ -799,6 +802,7 @@ class RemoteControlManager {
     this.mobileCount = [...this.socketMeta.values()].reduce((sum, meta) => sum + (meta.mobileCount || 0), 0);
     if (!this.mobileCount) {
       this.deviceSubs.clear();
+      this.lightSettingsDevices.clear();
       this.uploads?.cancel();
     }
     this.emitStatus();
@@ -988,8 +992,18 @@ class RemoteControlManager {
     return false;
   }
 
+  watchersOf(file) {
+    if (!file) return [];
+    const devices = [];
+    for (const [id, set] of this.deviceSubs.entries()) {
+      if (set.has(file)) devices.push(id);
+    }
+    return devices;
+  }
+
   dropDevice(deviceId) {
     this.uploads?.cancel(deviceId);
+    this.lightSettingsDevices.delete(deviceId);
     if (this.deviceSubs.delete(deviceId)) this.scheduleIndex();
   }
 
@@ -1106,6 +1120,8 @@ class RemoteControlManager {
     }
     this.emitStatus();
     if (seen.revoked) return this.publish({ type: "revoked", deviceId: payload.deviceId });
+    if (payload.lightSettings === true && payload.deviceId) this.lightSettingsDevices.add(payload.deviceId);
+    else if (payload.deviceId) this.lightSettingsDevices.delete(payload.deviceId);
     return this.publish({
       type: "device_ready",
       deviceId: payload.deviceId,
@@ -1358,9 +1374,35 @@ class RemoteControlManager {
         response = { success: true, data: { fullAccess: command.enabled } };
         this.refreshPhones();
       } else if (setting && this.changeRemoteSetting) {
-        response = await this.changeRemoteSetting(file, command, allowed);
-        if (allowed() && response?.success && response.data?.file === file) await this.sendSessionSnapshot(file);
-        this.scheduleIndex();
+        const result = await this.changeRemoteSetting(file, command, allowed);
+        const { bundle: changedBundle, ...clean } = result && typeof result === "object" ? result : {};
+        response = clean;
+        const nextFile = response?.success ? response.data?.file : "";
+        if (allowed() && nextFile === file) {
+          const settings = response.data?.settings;
+          const watchers = this.watchersOf(file);
+          const allLight = !!settings && watchers.length > 0 && watchers.every((id) => this.lightSettingsDevices.has(id));
+          if (allLight) {
+            if (watchers.some((id) => id !== payload.deviceId)) {
+              await this.publish({ type: "session_settings", file, settings });
+            }
+          } else if (settings && this.lightSettingsDevices.has(payload.deviceId)) {
+            await this.publish({ type: "command_result", file, localId, response });
+            void this.sendSessionSnapshot(file).catch((error) => this.onError(error));
+            return undefined;
+          } else {
+            await this.sendSessionSnapshot(file);
+          }
+        } else if (allowed() && nextFile && nextFile !== file) {
+          if (changedBundle && this.lightSettingsDevices.has(payload.deviceId)) {
+            this.watch(payload.deviceId, nextFile);
+            response = {
+              ...response,
+              data: { ...response.data, snapshot: this.snapshotPayload(nextFile, changedBundle) },
+            };
+          }
+          this.scheduleIndex();
+        }
       } else {
         if (localId && (command.type === "prompt" || command.type === "steer")) command.__clientMessageId = localId;
         const result = await this.sendCommand({ ...command, __sessionFile: file });

@@ -7,7 +7,7 @@ const path = require("node:path");
 const test = require("node:test");
 
 const { ShellIntegration, integrationKind } = require("../src/main/shell-integration");
-const { discoverProfiles, resolveProfile } = require("../src/main/terminal-profiles");
+const { discoverProfiles, resolveProfile, findAgyBinary } = require("../src/main/terminal-profiles");
 const { TerminalWorkflows, extractTemplateArguments, parseWorkflowDocument } = require("../src/main/terminal-workflows");
 const { TerminalAi, parseDiagnosis } = require("../src/main/terminal-ai");
 const {
@@ -3679,6 +3679,303 @@ test("OSC 8 truncated/malformed file URIs fall back to stitched buffer path and 
     assert.equal(resDouble.exists, true);
     assert.equal(resDouble.resolved, path.normalize(cnFile));
   } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("discoverProfiles promotes installed agy CLI to default profile and TerminalManager launches it cleanly", () => {
+  const winAgy = "C:\\Users\\Alice\\AppData\\Local\\Programs\\Antigravity\\bin\\agy.exe";
+  const winExisting = new Set([
+    winAgy,
+    "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "C:\\Windows\\System32\\cmd.exe",
+  ]);
+  assert.equal(
+    findAgyBinary({
+      platform: "win32",
+      env: { LOCALAPPDATA: "C:\\Users\\Alice\\AppData\\Local" },
+      homeDir: "C:\\Users\\Alice",
+      existsSync: (p) => winExisting.has(p),
+    }),
+    winAgy,
+  );
+
+  const winRes = discoverProfiles({
+    platform: "win32",
+    env: {
+      SystemRoot: "C:\\Windows",
+      LOCALAPPDATA: "C:\\Users\\Alice\\AppData\\Local",
+      ComSpec: "C:\\Windows\\System32\\cmd.exe",
+    },
+    homeDir: "C:\\Users\\Alice",
+    existsSync: (p) => winExisting.has(p),
+  });
+  assert.equal(winRes.defaultProfileId, "agy");
+  assert.equal(winRes.profiles[0].id, "agy");
+  assert.equal(winRes.profiles[0].kind, "agent");
+  assert.equal(winRes.profiles[0].icon, "agent");
+  assert.equal(winRes.profiles[0].command, "agy");
+  assert.equal(winRes.profiles[0].isDefault, true);
+  assert.equal(winRes.profiles[0].supportsIntegration, true);
+
+  // Explicit PI_DESKTOP_TERMINAL_SHELL still takes slot 0 while agy stays directly below it
+  const customShell = "C:\\Custom\\mysh.exe";
+  const customExisting = new Set([...winExisting, customShell]);
+  const customRes = discoverProfiles({
+    platform: "win32",
+    env: {
+      SystemRoot: "C:\\Windows",
+      LOCALAPPDATA: "C:\\Users\\Alice\\AppData\\Local",
+      ComSpec: "C:\\Windows\\System32\\cmd.exe",
+      PI_DESKTOP_TERMINAL_SHELL: customShell,
+    },
+    homeDir: "C:\\Users\\Alice",
+    existsSync: (p) => customExisting.has(p),
+  });
+  assert.equal(customRes.profiles[0].id, "custom");
+  assert.equal(customRes.profiles[1].id, "agy");
+
+  // Unix discovery finds /opt/homebrew/bin/agy and sets it as default
+  const macExisting = new Set(["/opt/homebrew/bin/agy", "/bin/zsh", "/bin/bash"]);
+  const macRes = discoverProfiles({
+    platform: "darwin",
+    env: { SHELL: "/bin/zsh", PATH: "/usr/bin:/bin" },
+    homeDir: "/Users/alice",
+    existsSync: (p) => macExisting.has(p),
+  });
+  assert.equal(macRes.defaultProfileId, "agy");
+  assert.equal(macRes.profiles[0].file, "/opt/homebrew/bin/agy");
+
+  // TerminalManager spawns agy via host shell integration + PI_TERMINAL_STARTUP_BIN, with direct fallback
+  const dir = createTempDir("pi-agy-profile-");
+  const spawned = [];
+  const fakeSender = { id: 61, isDestroyed: () => false, once: () => {}, send: () => {} };
+  const fakePty = {
+    spawn: (file, args, opts) => {
+      const proc = { file, args, opts, onData: () => {}, onExit: () => {}, write: () => {}, resize: () => {}, kill: () => {} };
+      spawned.push(proc);
+      return proc;
+    },
+  };
+  try {
+    const integration = new ShellIntegration({ fs, path, targetDir: path.join(dir, "si"), enabled: () => true });
+    const manager = new TerminalManager({
+      pty: fakePty,
+      fs: {
+        ...fs,
+        existsSync: (target) => winExisting.has(target) || fs.existsSync(target),
+        statSync: fs.statSync.bind(fs),
+        mkdirSync: fs.mkdirSync.bind(fs),
+        readFileSync: fs.readFileSync.bind(fs),
+        writeFileSync: fs.writeFileSync.bind(fs),
+      },
+      path,
+      platform: "win32",
+      env: {
+        SystemRoot: "C:\\Windows",
+        LOCALAPPDATA: "C:\\Users\\Alice\\AppData\\Local",
+        ComSpec: "C:\\Windows\\System32\\cmd.exe",
+        PATH: "C:\\Windows\\System32",
+      },
+      homeDir: dir,
+      integration,
+    });
+    const created = manager.create(fakeSender, { cwd: dir, profileId: "agy", shellIntegration: true });
+    assert.equal(created.profileId, "agy");
+    assert.equal(created.initialCommand, "agy");
+    assert.equal(created.integration, "powershell");
+    assert.equal(spawned[0].file, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+    assert.equal(spawned[0].opts.env.PI_TERMINAL_STARTUP_BIN, winAgy);
+    assert.equal(spawned[0].opts.env.PI_TERMINAL_STARTUP_CMD, "agy");
+    assert.ok(spawned[0].opts.env.PATH.includes("C:\\Users\\Alice\\AppData\\Local\\Programs\\Antigravity\\bin"));
+    manager.kill(fakeSender, created.id);
+
+    // Without ShellIntegration, falls back to spawning agy directly
+    const directMgr = new TerminalManager({
+      pty: fakePty,
+      fs: {
+        ...fs,
+        existsSync: (target) => target === winAgy || target === "C:\\Windows\\System32\\cmd.exe" || fs.existsSync(target),
+        statSync: fs.statSync.bind(fs),
+      },
+      path,
+      platform: "win32",
+      env: {
+        SystemRoot: "C:\\Windows",
+        LOCALAPPDATA: "C:\\Users\\Alice\\AppData\\Local",
+        ComSpec: "C:\\Windows\\System32\\cmd.exe",
+      },
+      homeDir: dir,
+      integration: null,
+    });
+    const directCreated = directMgr.create(fakeSender, { cwd: dir, profileId: "agy" });
+    assert.equal(directCreated.profileId, "agy");
+    assert.equal(directCreated.initialCommand, "agy");
+    assert.equal(directCreated.integration, "");
+    assert.equal(spawned[1].file, winAgy);
+    directMgr.kill(fakeSender, directCreated.id);
+
+    for (const rel of [
+      ["powershell", "integration.ps1"],
+      ["bash", "integration.bash"],
+      ["zsh", "integration.zsh"],
+    ]) {
+      const script = fs.readFileSync(path.join(__dirname, "..", "src", "main", "shell-integration", ...rel), "utf8");
+      assert.match(script, /PI_TERMINAL_STARTUP_BIN/);
+      assert.match(script, /6973;Cmd;/);
+      assert.match(script, /133;C/);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("TerminalWorkspace + button defaults to agy, shows agy at top of profile menu, and switches default on shell pick", async (t) => {
+  const chromeCandidates = process.platform === "win32"
+    ? [
+      "C:/Program Files/Google/Chrome/Application/chrome.exe",
+      "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
+      "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+      "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
+    ]
+    : process.platform === "darwin"
+      ? ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"]
+      : ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"];
+  const executablePath = chromeCandidates.find((p) => fs.existsSync(p));
+  if (!executablePath) {
+    t.skip("No local Chromium/Edge binary available for agy profile menu DOM test");
+    return;
+  }
+
+  const { chromium } = require("playwright-core");
+  const { pathToFileURL } = require("node:url");
+  const tmpDir = createTempDir("pi-tw-agy-menu-");
+  const rendererDir = path.resolve(__dirname, "..", "src", "renderer");
+  const htmlFile = path.join(tmpDir, "agy-menu.html");
+  let browser;
+  try {
+    fs.writeFileSync(
+      htmlFile,
+      `<!doctype html><html data-theme="light"><head><meta charset="utf-8" />` +
+      `<style>.hidden{display:none !important;}</style>` +
+      `<link rel="stylesheet" href="${pathToFileURL(path.join(rendererDir, "styles-terminal-workspace.css")).href}" />` +
+      `</head><body><section id="terminal-workspace-panel" class="terminal-workspace-panel"></section><script>` +
+      `window.escapeHtml = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));` +
+      `window.toast = () => {}; window.showErrorToast = () => {};` +
+      `window.LazyPanels = { loadSequential: () => Promise.resolve(), loadScript: () => Promise.resolve() };` +
+      `window.Terminal = class { constructor(){ this.options={}; this.cols=120; this.rows=32; this.buffer={active:{length:0,getLine:()=>null}}; }` +
+      `loadAddon(){} open(el){ el.innerHTML='<div class="xterm"></div>'; }` +
+      `write(){} clear(){} scrollToBottom(){} onData(){return{dispose(){}}} onTitleChange(){return{dispose(){}}} registerLinkProvider(){return{dispose(){}}} attachCustomKeyEventHandler(){} focus(){} dispose(){} };` +
+      `window.FitAddon = { FitAddon: class { fit(){} } };` +
+      `</script>` +
+      `<script src="${pathToFileURL(path.join(rendererDir, "terminal-agent-activity.js")).href}"></script><script src="${pathToFileURL(path.join(rendererDir, "terminal-blocks.js")).href}"></script>` +
+      `<script src="${pathToFileURL(path.join(rendererDir, "terminal-suggest.js")).href}"></script>` +
+      require("./helpers/terminal-workspace-html")() +
+      `</body></html>`,
+      "utf8",
+    );
+
+    browser = await chromium.launch({ executablePath, headless: true });
+    const page = await browser.newPage({ viewport: { width: 1000, height: 680 } });
+    const errors = [];
+    page.on("pageerror", (err) => errors.push(err.message));
+    await page.goto(pathToFileURL(htmlFile).href);
+
+    const report = await page.evaluate(async () => {
+      let seq = 0;
+      const createdProfiles = [];
+      const api = {
+        terminalProfiles: async () => ({
+          ok: true,
+          profiles: [
+            { id: "agy", label: "Antigravity CLI (agy)", kind: "agent", icon: "agent", command: "agy", description: "反重力 CLI 终端", supportsIntegration: true, isDefault: true },
+            { id: "powershell", label: "Windows PowerShell", kind: "shell", icon: "powershell", supportsIntegration: true, isDefault: false },
+          ],
+          defaultProfileId: "agy",
+        }),
+        terminalCreate: async (opts) => {
+          createdProfiles.push(opts?.profileId || "");
+          const isAgy = opts?.profileId === "agy";
+          return {
+            ok: true,
+            id: `s_${++seq}`,
+            cwd: "D:\\proj",
+            shell: isAgy ? "Antigravity CLI (agy)" : "Windows PowerShell",
+            profileId: opts?.profileId || "agy",
+            integration: "powershell",
+            ...(isAgy ? { initialCommand: "agy" } : {}),
+          };
+        },
+        terminalWrite: async () => ({ ok: true }),
+        terminalResize: async () => ({ ok: true }),
+        terminalKill: async () => ({ ok: true }),
+        onTerminalData: () => {},
+        onTerminalExit: () => {},
+        onSshShellData: () => {},
+        onSshShellExit: () => {},
+        onSshChanged: () => {},
+        sshList: async () => ({ ok: true, connections: [] }),
+        terminalWorkflowsList: async () => ({ ok: true, items: [] }),
+        gitWorkspaceChanges: async () => ({ ok: true, branch: "main", root: "D:\\proj", files: [] }),
+      };
+
+      // Even if a pre-agy legacy defaultProfile existed, first load with agy upgrades default to agy
+      globalThis.localStorage.setItem("piDesktop.tw.defaultProfile", "powershell");
+      globalThis.TerminalWorkspace.init({ api, state: { cwd: "D:\\proj" } });
+      await globalThis.TerminalWorkspace.openContext();
+
+      // Clicking + opens agy directly
+      globalThis.document.querySelector("#tw-new-tab").click();
+      await new Promise((r) => setTimeout(r, 30));
+
+      const firstTab = globalThis.document.querySelector("#tw-tabs .tw-tab");
+      const firstTabIcon = firstTab?.querySelector(".tw-tab-icon")?.dataset.iconKind || "";
+      const firstTabTitle = firstTab?.querySelector(".tw-tab-title")?.textContent || "";
+      const plusTipAgy = globalThis.document.querySelector("#tw-new-tab")?.getAttribute("data-tip") || "";
+
+      // Open dropdown menu: agy is first with 默认 badge
+      globalThis.document.querySelector("#tw-profile-btn").click();
+      await new Promise((r) => setTimeout(r, 30));
+      const menuItems1 = [...globalThis.document.querySelectorAll("#tw-profile-menu [data-tw-profile]")].map((el) => ({
+        id: el.dataset.twProfile,
+        active: el.classList.contains("active"),
+        badge: el.querySelector(".tw-menu-badge")?.textContent || "",
+      }));
+
+      // Pick Windows PowerShell -> switches default; subsequent + click opens powershell
+      globalThis.document.querySelector('#tw-profile-menu [data-tw-profile="powershell"]').click();
+      await new Promise((r) => setTimeout(r, 30));
+      globalThis.document.querySelector("#tw-new-tab").click();
+      await new Promise((r) => setTimeout(r, 30));
+      const plusTipPs = globalThis.document.querySelector("#tw-new-tab")?.getAttribute("data-tip") || "";
+
+      globalThis.document.querySelector("#tw-profile-btn").click();
+      await new Promise((r) => setTimeout(r, 30));
+      const menuItems2 = [...globalThis.document.querySelectorAll("#tw-profile-menu [data-tw-profile]")].map((el) => ({
+        id: el.dataset.twProfile,
+        active: el.classList.contains("active"),
+        badge: el.querySelector(".tw-menu-badge")?.textContent || "",
+      }));
+
+      return { createdProfiles, firstTabIcon, firstTabTitle, plusTipAgy, plusTipPs, menuItems1, menuItems2 };
+    });
+
+    assert.deepEqual(errors, []);
+    assert.deepEqual(report.createdProfiles, ["agy", "agy", "powershell", "powershell"]);
+    assert.equal(report.firstTabIcon, "agent");
+    assert.equal(report.firstTabTitle, "agy");
+    assert.match(report.plusTipAgy, /Antigravity CLI \(agy\)/);
+    assert.match(report.plusTipPs, /Windows PowerShell/);
+    assert.deepEqual(report.menuItems1, [
+      { id: "agy", active: true, badge: "默认" },
+      { id: "powershell", active: false, badge: "" },
+    ]);
+    assert.deepEqual(report.menuItems2, [
+      { id: "agy", active: false, badge: "CLI" },
+      { id: "powershell", active: true, badge: "默认" },
+    ]);
+  } finally {
+    if (browser) await browser.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

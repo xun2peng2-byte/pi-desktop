@@ -85,3 +85,22 @@ else
   PROMPT_COMMAND="__pi_si_prompt_start${__pi_si_command:+; $__pi_si_command}; __pi_si_prompt_end"
   unset __pi_si_command
 fi
+
+if [ -n "${PI_TERMINAL_STARTUP_BIN-}" ]; then
+  __pi_si_startup_bin=$PI_TERMINAL_STARTUP_BIN
+  __pi_si_startup_cmd=${PI_TERMINAL_STARTUP_CMD:-agy}
+  unset PI_TERMINAL_STARTUP_BIN PI_TERMINAL_STARTUP_CMD
+  case "$PWD" in *[[:cntrl:]]*) ;; *) builtin printf '\033]6973;Cwd;%s\007' "$PWD" ;; esac
+  __pi_si_start_branch=$(__pi_si_git_branch)
+  if [[ "$__pi_si_start_branch" != *[[:cntrl:]]* ]]; then
+    __pi_si_branch="$__pi_si_start_branch"
+    builtin printf '\033]6973;GitBranch;%s\007' "$__pi_si_start_branch"
+  fi
+  case "$__pi_si_startup_cmd" in *[[:cntrl:]]*) ;; *) builtin printf '\033]6973;Cmd;%s\007' "$__pi_si_startup_cmd" ;; esac
+  builtin printf '\033]133;C\007'
+  __pi_si_startup_rc=0
+  "$__pi_si_startup_bin" || __pi_si_startup_rc=$?
+  builtin printf '\033]133;D;%s\007' "$__pi_si_startup_rc"
+  __pi_si_has_prompted=0
+  unset __pi_si_startup_bin __pi_si_startup_cmd __pi_si_start_branch __pi_si_startup_rc
+fi

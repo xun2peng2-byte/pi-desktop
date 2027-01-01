@@ -706,11 +706,13 @@
 .tw-menu-item:hover { background: var(--tw-hover); }
 .tw-menu-item.active { background: var(--tw-accent-soft); }
 .tw-menu-icon { display: inline-flex; width: 14px; height: 14px; color: var(--tw-text-dim); flex: none; }
+.tw-menu-icon.is-agent { color: var(--tw-text); }
 .tw-menu-icon svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; }
 .tw-menu-copy { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1 1 auto; }
 .tw-menu-copy strong { font-size: var(--fs-sm); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tw-menu-copy span { font-size: var(--fs-xs); color: var(--tw-text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tw-menu-badge { font-size: var(--fs-xs); padding: 1px 6px; border-radius: 999px; background: var(--tw-accent-soft); color: var(--tw-accent); font-weight: 600; flex: none; }
+.tw-badge-agent { background: var(--tw-tint); color: var(--tw-text-dim); font-family: var(--mono, monospace); }
 .tw-badge-ssh { background: rgba(63, 185, 80, 0.16); color: var(--tw-green); }
 .tw-badge-swarm { background: color-mix(in srgb, var(--tw-green) 14%, transparent); color: var(--tw-green); font-family: var(--mono, monospace); }
 .tw-menu-empty { padding: 10px 8px; font-size: var(--fs-sm); color: var(--tw-text-faint); }

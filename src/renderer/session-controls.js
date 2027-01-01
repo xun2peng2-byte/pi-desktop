@@ -1149,7 +1149,7 @@ function updateChatGPTFastToggle() {
 
   const connected = state.chatGPTAccountConnected === true;
   const model = state.session?.model;
-  const native = ["codex-app-server", "antigravity-acp"].includes(model?.provider);
+  const native = model?.provider === "codex-app-server";
   const fastMode = native ? state.session.fastMode === true : state.chatGPTFastMode === true;
   const available = native ? !!model.fastTier && !!state.activeFile : connected && model?.provider === "pi-chatgpt" &&
     chatGPTAccountStatus.models?.some(m => m.id === model.id && m.fastTier);
@@ -1158,14 +1158,13 @@ function updateChatGPTFastToggle() {
   toggle.disabled = !available;
   toggle.setAttribute("aria-checked", fastMode ? "true" : "false");
   toggle.classList.toggle("active", fastMode);
-  toggle.setAttribute("data-tip", model?.provider === "antigravity-acp"
-    ? (fastMode ? "关闭快速思考，恢复原强度" : "快速思考 · 使用最低思考强度") : fastMode ? "关闭 Fast 模式" : "开启 Fast 模式");
+  toggle.setAttribute("data-tip", fastMode ? "关闭 Fast 模式" : "开启 Fast 模式");
 }
 
 els.chatGPTFastToggle.addEventListener("click", async (e) => {
   e.stopPropagation();
   const toggle = els.chatGPTFastToggle;
-  const native = ["codex-app-server", "antigravity-acp"].includes(state.session?.model?.provider);
+  const native = state.session?.model?.provider === "codex-app-server";
   const enabled = native ? !state.session.fastMode : !state.chatGPTFastMode;
   toggle.disabled = true;
 
@@ -1176,7 +1175,6 @@ els.chatGPTFastToggle.addEventListener("click", async (e) => {
       if (file !== state.activeFile) return;
       if (!result?.success) throw new Error(result?.error || "设置 Fast 模式失败");
       state.session = { ...state.session, ...result.data };
-      if (result.data.thinkingLevel) { toast("ACP 思考强度 " + result.data.thinkingLevel, "info"); return; }
       toast(result.data.fastMode ? "此会话已开启 Fast 请求" : "此会话已切换到标准速度", "info", 2000);
       return;
     }

@@ -35,7 +35,8 @@ if ($env:PI_WIN_PATH_MERGED -ne '1') {
       $merged = New-Object 'System.Collections.Generic.List[string]'
       foreach ($src in @($env:PATH, $sysPath, $usrPath)) {
         if (-not $src) { continue }
-        foreach ($entry in ($src -split ';')) {
+        $expanded = [Environment]::ExpandEnvironmentVariables($src)
+        foreach ($entry in ($expanded -split ';')) {
           $trimmed = $entry.Trim().Trim('"')
           if (-not $trimmed) { continue }
           $key = $trimmed.TrimEnd('\', '/')
@@ -172,3 +173,32 @@ try {
     }
   }
 } catch { }
+
+if ($env:PI_TERMINAL_STARTUP_BIN) {
+  $__piStartupBin = $env:PI_TERMINAL_STARTUP_BIN
+  $__piStartupCmd = if ($env:PI_TERMINAL_STARTUP_CMD) { $env:PI_TERMINAL_STARTUP_CMD } else { "agy" }
+  Remove-Item Env:PI_TERMINAL_STARTUP_BIN -ErrorAction SilentlyContinue
+  Remove-Item Env:PI_TERMINAL_STARTUP_CMD -ErrorAction SilentlyContinue
+
+  $__piE = $global:__piSiEsc
+  $__piB = $global:__piSiBel
+  $__piStartCwd = ""
+  try { $__piStartCwd = (Get-Location).ProviderPath } catch { }
+  $__piStartPrefix = ""
+  if ($__piStartCwd -and ($__piStartCwd -notmatch '[\x00-\x1f\x7f]')) {
+    $__piStartPrefix += "${__piE}]6973;Cwd;${__piStartCwd}${__piB}"
+    $__piStartBranch = global:__piSiGetGitBranch $__piStartCwd
+    $global:__piSiLastGitBranch = $__piStartBranch
+    if ($__piStartBranch -and ($__piStartBranch -notmatch '[\x00-\x1f\x7f]')) {
+      $__piStartPrefix += "${__piE}]6973;GitBranch;${__piStartBranch}${__piB}"
+    }
+  }
+  if ($__piStartupCmd -and ($__piStartupCmd -notmatch '[\x00-\x1f\x7f]')) {
+    $__piStartPrefix += "${__piE}]6973;Cmd;${__piStartupCmd}${__piB}"
+  }
+  $__piStartPrefix += "${__piE}]133;C${__piB}"
+  [Console]::Write($__piStartPrefix)
+  $global:__piSiHasPrompted = $true
+  $global:__piSiRunning = $true
+  & $__piStartupBin
+}

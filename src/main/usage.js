@@ -10,7 +10,7 @@ const readline = require("readline");
 const { findSessionFiles, mapConcurrent } = require("./session-files");
 const { parseSessionFilesNative } = require("./usage-native");
 const { AgentUsageSources, AGENTS } = require("./usage-sources");
-const { CODEX } = require("./chat-kernels");
+const { CODEX, GOOGLE } = require("./chat-kernels");
 const { quoteUsage, requestMode, serviceMode } = require("./usage-pricing");
 const {
   ACP_TIMING_VERSION,
@@ -48,6 +48,25 @@ function timestampMs(value) {
 
 function normalizeThinkingLevel(value) {
   return typeof value === "string" && value.trim() ? value : null;
+}
+
+function normalizeAcpSessionId(value) {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function safeAcpSessionId(value) {
+  const id = normalizeAcpSessionId(value);
+  if (!id) return null;
+  const safe = id.replace(/[^A-Za-z0-9_-]/g, "");
+  return safe || null;
+}
+
+function acpSessionIdFromPiFile(file) {
+  const base = path.basename(String(file || ""), ".jsonl");
+  const isoMatch = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(?:-\d{3})?Z_([A-Za-z0-9_-]+)$/.exec(base);
+  if (isoMatch) return isoMatch[1];
+  const memMatch = /^acp-([A-Za-z0-9._-]+)$/.exec(base);
+  return memMatch ? memMatch[1] : null;
 }
 
 function recordKey(record) {
@@ -246,6 +265,7 @@ function nativeSessionToParsed(session, file) {
     (session.sessionName != null && typeof session.sessionName !== "string")) return null;
   const cwd = session.cwd || null;
   const sessionName = session.sessionName || null;
+  const acpSessionId = normalizeAcpSessionId(session.acpSessionId);
   const records = [];
   for (const raw of session.records) {
     if (!raw || typeof raw !== "object" || NATIVE_RECORD_FIELDS.some((field) => !Object.prototype.hasOwnProperty.call(raw, field))) return null;
@@ -278,7 +298,7 @@ function nativeSessionToParsed(session, file) {
       thinkingLevel: raw.thinkingLevel,
     }));
   }
-  return { file, cwd, sessionName, records };
+  return { file, cwd, sessionName, ...(acpSessionId ? { acpSessionId } : {}), records };
 }
 
 function createSessionParser(file) {
@@ -287,6 +307,7 @@ function createSessionParser(file) {
     cwd: null,
     sessionName: null,
     isAcp: false,
+    acpSessionId: null,
     acpTurnStartedAt: 0,
     lastEventAt: 0,
     timeline: [],
@@ -332,7 +353,10 @@ function parseSessionLine(parser, raw) {
   if (!entry || typeof entry !== "object") return;
   if (entry.type === "session") {
     parser.cwd = entry.cwd || parser.cwd;
-    if (entry.acp && entry.acp.backend === "antigravity-acp") parser.isAcp = true;
+    if (entry.acp && entry.acp.backend === GOOGLE) {
+      parser.isAcp = true;
+      parser.acpSessionId = normalizeAcpSessionId(entry.acp.sessionId) || parser.acpSessionId;
+    }
     return;
   }
   const entryAt = timestampMs(entry.timestamp);
@@ -467,6 +491,7 @@ function finishSessionParser(parser) {
     file: parser.file,
     cwd: parser.cwd,
     sessionName: parser.sessionName,
+    ...(parser.acpSessionId ? { acpSessionId: parser.acpSessionId } : {}),
     records: parser.records,
   };
 }
@@ -976,9 +1001,38 @@ class UsageStore {
       if (includeRequests) requestRefs.push({ timestamp, ...ref, agent, quote });
     };
 
+    const mirroredAcpSessions = new Set();
+    const rememberMirroredAcp = (sessionId, file) => {
+      const normalized = normalizeAcpSessionId(sessionId);
+      if (normalized) mirroredAcpSessions.add(normalized);
+      const safe = safeAcpSessionId(normalized);
+      if (safe) mirroredAcpSessions.add(safe);
+      const fromFile = acpSessionIdFromPiFile(file);
+      if (fromFile) mirroredAcpSessions.add(fromFile);
+    };
+    for (const session of sessions) {
+      if ((this.live.has(session.file) && session.acpSessionId)
+        || session.records.some((item) => item[COMPACT.PROVIDER] === GOOGLE)) {
+        rememberMirroredAcp(session.acpSessionId, session.file);
+      }
+    }
+    for (const [file, map] of this.live) {
+      for (const rawRecord of map.values()) {
+        if (rawRecord.provider === GOOGLE) {
+          rememberMirroredAcp(rawRecord.acpSessionId, file);
+          break;
+        }
+      }
+    }
+
     const externalKeys = new Set();
     for (const session of [...sessions, ...external]) {
       const local = session.agent === "pi";
+      if (!local && session.agent === "acp" && session.acpSessionId
+        && (mirroredAcpSessions.has(session.acpSessionId)
+          || mirroredAcpSessions.has(safeAcpSessionId(session.acpSessionId)))) {
+        continue;
+      }
       for (const item of session.records) {
         const provider = item[COMPACT.PROVIDER];
         // Codex writes its own rollout. Desktop mirrors preserve per-turn

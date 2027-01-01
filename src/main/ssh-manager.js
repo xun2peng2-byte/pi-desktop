@@ -1012,7 +1012,8 @@ class SshManager {
 
   async handleBridgeRequest(route, body, signal) {
     const review = route === "/execute" ? await require("./tool-review").reviewer.authorizeSsh(
-      body.connection, body.command, signal, String(body.userGoal || "")) : null;
+      body.connection, body.command, signal,
+      { intent: String(body.userGoal || ""), sessionFile: String(body.sessionFile || "") }) : null;
     const result = route === "/transfer"
       ? await this.executor.transferReference(body.connection, {
         direction: body.direction,

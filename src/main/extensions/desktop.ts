@@ -10,6 +10,7 @@ import plan from "./plan-mode.ts";
 import memory from "./memory-tools.ts";
 import patch from "./apply-patch.ts";
 import ssh from "./ssh-tools.ts";
+import remotePc from "./remote-pc-tools.ts";
 import database from "./database-tools.ts";
 import vision from "./vision-tools.ts";
 import testRunner from "./test-runner.ts";
@@ -20,7 +21,7 @@ import integration from "./desktop-integration.ts";
 // 账号提供商仍供独立的侧聊使用。用户自行安装的扩展继续由 Pi 加载。
 const extensions = [
   compaction, todo, desktopTools, browser, image, artifact, genui, plan,
-  memory, patch, ssh, database, vision, testRunner, meter, integration,
+  memory, patch, ssh, remotePc, database, vision, testRunner, meter, integration,
 ];
 
 export default async function desktop(pi: ExtensionAPI) {

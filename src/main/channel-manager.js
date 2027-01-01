@@ -8,6 +8,7 @@ const { createChannelRuntime } = require("./channel-runtime");
 const { createChannelSpares } = require("./channel-spare");
 const { createChannelNavigation } = require("./channel-navigation");
 const { composerDefaults, createRemoteStart } = require("./remote-start");
+const { SessionPrompts } = require("./session-prompts");
 const { createRemoteChannels } = require("./remote-channels");
 const { resolveAntigravityModelPricing } = require("./antigravity-acp-client");
 const { CodexAdapter } = require("./codex-adapter");
@@ -473,6 +474,8 @@ function createChannelManager(deps) {
       client.desktop = desktop;
       desktop.emitUi = event => runtime.forwardChannelEvent(channel, event);
     }
+    // 主进程发起的会话内确认。Pi 会话通常没有 desktop，也要能在手机上回答。
+    channel.prompts = desktop?.prompts || new SessionPrompts(event => runtime.forwardChannelEvent(channel, event));
     client.on("event", (msg) => runtime.forwardChannelEvent(channel, msg));
     client.on("session_updated", () => {
       channel.bundleCache.invalidate();
@@ -899,9 +902,9 @@ function createChannelManager(deps) {
   });
 
   const remoteChannels = createRemoteChannels({
-    planModeStore: deps.planModeStore, broadcastPlanMode: deps.broadcastPlanMode,
+    planModeStore: deps.planModeStore, broadcastPlanMode: deps.broadcastPlanMode, isFullAccess,
     pool, state, kernels, isChannelBusy, spawnChannel, disposeChannel, getPreferredBackend,
-    mountSessionHeadless: navigation.mountSessionHeadless, runChannelOperation,
+    takeSpare: spares.takeSpare, mountSessionHeadless: navigation.mountSessionHeadless, runChannelOperation,
     syncSessionSettings: sessionSettingsApi.syncSessionSettings, channelBundle, sendToRenderer, now,
   });
 
@@ -932,6 +935,12 @@ function createChannelManager(deps) {
       map.set(channel.sessionFile, [...channel.pendingUi.values()]);
     }
     return map;
+  }
+
+  /** 在指定会话内向用户提问。没有对应的会话时返回 null，由调用方决定如何处理。 */
+  function askSession(sessionFile, form, signal) {
+    const channel = pool.get(sessionFile);
+    return channel && !channel.dead ? channel.prompts.ask(form, signal) : null;
   }
 
   function getSessionPendingUi(sessionFile) {
@@ -999,6 +1008,7 @@ function createChannelManager(deps) {
       spawnChannel, disposeChannel, channelBundle, isChannelBusy, now }),
     getSessionBundle,
     getSessionPendingUi,
+    askSession,
     channelStates,
     pendingUiByFile,
     getCurrentCwd: () => state.currentCwd,

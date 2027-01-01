@@ -108,12 +108,12 @@ class ToolReviewer {
     return row;
   }
 
-  async authorizeSsh(connection, command, signal, intent = "") {
+  async authorizeSsh(connection, command, signal, { intent = "", sessionFile = "" } = {}) {
     const review = await this.review({ tool: "SSH", command, intent });
     signal?.throwIfAborted();
     if (review.fullAccess && !this.fullAccess) throw new Error("完全权限已关闭，SSH 命令未执行");
     if (review.ask) {
-      const accepted = await this.confirm?.({ connection, command, review, signal });
+      const accepted = await this.confirm?.({ connection, command, review, signal, sessionFile });
       if (!accepted || signal?.aborted) {
         this.record(review, signal?.aborted ? "cancelled" : "rejected");
         throw new Error("SSH 操作未获确认，未执行。" + review.reason);

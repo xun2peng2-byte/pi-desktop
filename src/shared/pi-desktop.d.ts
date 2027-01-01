@@ -131,6 +131,8 @@ export interface PiDesktop {
   openCodexThread(id: unknown): Promise<unknown>;
   /** codexRemote:changed */
   onCodexRemoteChanged(callback: (...args: unknown[]) => void): () => void;
+  /** remoteHosts:request */
+  remoteHosts(request: unknown): Promise<unknown>;
   /** remoteControl:status */
   remoteControlStatus(): Promise<Result<RemoteStatus>>;
   /** remoteControl:configure */

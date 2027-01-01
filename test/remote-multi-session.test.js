@@ -408,3 +408,67 @@ test("按会话目录读取 Codex 插件和技能，空会话不新建线程，�
   await assert.rejects(inflight, /已切换/);
   assert.equal(stopped, 1);
 });
+
+test("支持轻量设置的手机切换模型不重传全量快照，跨内核直接内联返回新快照", async () => {
+  const newBundle = {
+    cwd: "C:/repo",
+    state: { sessionName: "新内核", sessionFile: "codex.jsonl", backend: "codex", model: { provider: "codex-app-server", id: "gpt-5", privateKey: "secret" } },
+    messages: [],
+    models: [{ provider: "codex-app-server", id: "gpt-5", fastTier: "fast" }],
+    thinkingLevels: ["low", "high"],
+  };
+  const h = harness({
+    changeRemoteSetting: async (file, cmd, allowed) => {
+      assert.ok(allowed());
+      if (cmd.modelId === "same-fast") {
+        return {
+          success: true,
+          data: {
+            file,
+            cwd: "C:/repo",
+            backend: "pi",
+            settings: { backend: "pi", model: { provider: "fixture", id: "same-fast" }, thinkingLevel: "high", thinkingLevels: ["low", "high"], planMode: false, fullAccess: false, fastMode: false },
+          },
+        };
+      }
+      return { success: true, data: { file: "codex.jsonl", cwd: "C:/repo", backend: "codex" }, bundle: newBundle };
+    },
+  });
+  const { manager, socket, key, desktop } = await paired(h);
+  await fromPhone(manager, key, { type: "hello_device", name: "Phone A", platform: "Android", lightSettings: true }, "ph-light00001");
+  await fromPhone(manager, key, { type: "hello_device", name: "Phone B", platform: "Android", lightSettings: true }, "ph-light00002");
+  await fromPhone(manager, key, { type: "subscribe", file: "two.jsonl" }, "ph-light00001");
+  await fromPhone(manager, key, { type: "subscribe", file: "two.jsonl" }, "ph-light00002");
+  socket.sent.length = 0;
+  desktop.mounted.length = 0;
+
+  await fromPhone(manager, key, { type: "command", file: "two.jsonl", localId: "m-1", command: { type: "set_model", provider: "fixture", modelId: "same-fast" } }, "ph-light00001");
+  const samePayloads = await payloads(socket, key);
+  assert.equal(samePayloads.some(p => p.type === "session_snapshot"), false);
+  assert.equal(desktop.mounted.length, 0);
+  const broadcast = samePayloads.find(p => p.type === "session_settings");
+  assert.equal(broadcast.file, "two.jsonl");
+  assert.equal(broadcast.settings.model.id, "same-fast");
+  const sameResult = samePayloads.find(p => p.type === "command_result" && p.localId === "m-1");
+  assert.equal(sameResult.response.data.settings.model.id, "same-fast");
+
+  socket.sent.length = 0;
+  await fromPhone(manager, key, { type: "command", file: "two.jsonl", localId: "m-2", command: { type: "set_model", provider: "codex-app-server", modelId: "gpt-5" } }, "ph-light00001");
+  const crossPayloads = await payloads(socket, key);
+  const crossResult = crossPayloads.find(p => p.type === "command_result" && p.localId === "m-2");
+  assert.equal(crossResult.response.data.file, "codex.jsonl");
+  assert.equal(crossResult.response.data.snapshot.file, "codex.jsonl");
+  assert.equal(crossResult.response.data.snapshot.bundle.state.model.id, "gpt-5");
+  assert.equal("bundle" in crossResult.response, false);
+  assert.equal(JSON.stringify(crossResult).includes("secret"), false);
+  assert.equal(manager.deviceSubs.get("ph-light00001").has("codex.jsonl"), true);
+
+  // 旧客户端未声明 lightSettings 时仍回退推送 session_snapshot
+  await fromPhone(manager, key, { type: "hello_device", name: "Legacy", platform: "Android" }, "ph-legacy0001");
+  await fromPhone(manager, key, { type: "subscribe", file: "two.jsonl" }, "ph-legacy0001");
+  socket.sent.length = 0;
+  await fromPhone(manager, key, { type: "command", file: "two.jsonl", localId: "m-3", command: { type: "set_model", provider: "fixture", modelId: "same-fast" } }, "ph-legacy0001");
+  const legacyPayloads = await payloads(socket, key);
+  assert.equal(legacyPayloads.some(p => p.type === "session_snapshot"), true);
+  manager.stopPairing();
+});

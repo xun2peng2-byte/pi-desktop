@@ -241,7 +241,7 @@ final class ComposerMenu {
     private void models() {
         page(null);
         Conversation data = chat.data;
-        if (chat.isCodex() || chat.isAcp()) {
+        if (chat.isCodex()) {
             LinearLayout speed = row("fast", chat.speedLabel(), false, data.model.optBoolean("fastAvailable"), this::speeds);
             ui.add(speed, ui.icon("right", ui.muted, 16), 20, 24);
         }
@@ -279,7 +279,7 @@ final class ComposerMenu {
         row("back", "速度", false, true, this::models);
         boolean fast = chat.data.fastMode;
         choice("标准", "", !fast, fast ? ui.ink : ui.accent, () -> finish(() -> chat.setFast(false)));
-        choice("Fast", chat.isAcp() ? "使用最低思考强度，关闭后恢复" : "可能更快消耗订阅额度", fast,
+        choice("Fast", "可能更快消耗订阅额度", fast,
                 fast ? ui.accent : ui.ink, () -> finish(() -> chat.setFast(true)));
         position();
     }

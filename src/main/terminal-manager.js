@@ -7,6 +7,7 @@ const { errorText } = require("./error-text");
 const { discoverProfiles, resolveProfile } = require("./terminal-profiles");
 const { TerminalPathIndex, pathDirectories } = require("./terminal-path");
 const { OutputCoalescer } = require("./terminal-output-coalescer");
+const { ensureWindowsSystemPath, expandWindowsEnvVars, windowsSystemExe } = require("./windows-path");
 
 const MIN_COLS = 10;
 const MAX_COLS = 500;
@@ -74,21 +75,10 @@ function shellLabel(file) {
   return base || "Terminal";
 }
 
-function expandWindowsEnvVars(value, env) {
-  const lookup = new Map();
-  for (const [k, v] of Object.entries(env || {})) {
-    if (typeof v === "string") lookup.set(k.toLowerCase(), v);
-  }
-  return String(value || "").replace(/%([^%]+)%/g, (match, name) => {
-    const found = lookup.get(String(name).toLowerCase());
-    return found !== undefined ? found : match;
-  });
-}
-
 function queryWindowsRegistryPathValueAsync(key) {
   return new Promise((resolve) => {
     try {
-      execFile("reg.exe", ["query", key, "/v", "Path"], {
+      execFile(windowsSystemExe("reg.exe"), ["query", key, "/v", "Path"], {
         encoding: "utf8",
         timeout: REG_QUERY_TIMEOUT_MS,
         windowsHide: true,
@@ -112,7 +102,7 @@ function queryWindowsRegistryPathValueAsync(key) {
  */
 function mergeWindowsPathEntries(processPath, machinePath, userPath, env) {
   const combined = [
-    ...String(processPath || "").split(";"),
+    ...expandWindowsEnvVars(processPath, env).split(";"),
     ...expandWindowsEnvVars(machinePath, env).split(";"),
     ...expandWindowsEnvVars(userPath, env).split(";"),
   ];
@@ -436,6 +426,7 @@ class TerminalManager {
         merged[pathKey] = mergedPath;
         winPathMerged = true;
       }
+      ensureWindowsSystemPath(merged, this.platform);
     }
     return {
       ...merged,
@@ -460,9 +451,14 @@ class TerminalManager {
         return { ok: false, error: errorText(error) };
       }
     });
-    ipcMain.handle("terminal:profiles", () => toolsReady
-      ? toolsReady.then(() => this.result(() => this.listProfiles()))
-      : this.result(() => this.listProfiles()));
+    ipcMain.handle("terminal:profiles", async () => {
+      try {
+        await Promise.all([this.ensureWindowsRegistryPathsAsync(), toolsReady]);
+        return { ok: true, ...this.listProfiles() };
+      } catch (error) {
+        return { ok: false, error: errorText(error) };
+      }
+    });
     // 每次按键一条消息：单向发送，不为每个字符往返一次 Promise；会话已结束等失败直接忽略。
     ipcMain.on("terminal:write", (event, id, data) => { this.result(() => this.write(event.sender, id, data)); });
     // 渲染层消费终端数据后的轻量背压回执，用于高吞吐流控（pause/resume）
@@ -547,18 +543,29 @@ class TerminalManager {
     this.profilesCache = null;
   }
 
+  profileDiscoveryEnv() {
+    if (this.platform !== "win32") return this.env;
+    const reg = this.getCachedWindowsRegistryPaths();
+    if (!reg || (!reg.machine && !reg.user)) return this.env;
+    const pathKey = findEnvPathKey(this.env);
+    const mergedPath = mergeWindowsPathEntries(this.env[pathKey] || this.env.PATH || this.env.Path || "", reg.machine, reg.user, this.env);
+    return { ...this.env, [pathKey]: mergedPath };
+  }
+
   listProfiles({ force = false } = {}) {
     const now = Date.now();
-    if (!force && this.profilesCache && this.profilesCache.env === this.env && (now - this.profilesCache.time) < PROFILES_CACHE_TTL_MS) {
+    const regTime = this.platform === "win32" ? (this.winRegPathCache?.time || 0) : 0;
+    if (!force && this.profilesCache && this.profilesCache.env === this.env && this.profilesCache.regTime === regTime && (now - this.profilesCache.time) < PROFILES_CACHE_TTL_MS) {
       return this.profilesCache.value;
     }
     const value = discoverProfiles({
       platform: this.platform,
-      env: this.env,
+      env: this.profileDiscoveryEnv(),
       existsSync: (file) => this.fs.existsSync(file),
       bundledBashPath: this.bundledBashPath,
+      homeDir: this.homeDir,
     });
-    this.profilesCache = { env: this.env, time: now, value };
+    this.profilesCache = { env: this.env, regTime, time: now, value };
     return value;
   }
 
@@ -595,12 +602,33 @@ class TerminalManager {
     const rows = clampDimension(payload.rows, MIN_ROWS, MAX_ROWS, 30);
     let shell;
     let profileId = "";
+    let startupCommand = "";
+    let startupEnv = {};
+    let directAgentFallback = null;
     if (typeof payload.profileId === "string" && payload.profileId.trim()) {
       const { profiles } = this.listProfiles();
       const chosen = resolveProfile(profiles, payload.profileId);
       if (chosen) {
-        shell = { file: chosen.file, args: [...chosen.args], label: chosen.label, custom: !!chosen.custom };
         profileId = chosen.id;
+        if (chosen.kind === "agent") {
+          startupCommand = chosen.command || chosen.id;
+          directAgentFallback = { file: chosen.file, args: [...chosen.args], label: chosen.label };
+          const hostShell = profiles.find((p) => p.kind !== "agent" && p.supportsIntegration);
+          if (hostShell && this.integration) {
+            shell = { file: hostShell.file, args: [...hostShell.args], label: chosen.label, custom: false };
+            startupEnv = {
+              PI_TERMINAL_STARTUP_BIN: chosen.file,
+              PI_TERMINAL_STARTUP_CMD: startupCommand,
+            };
+          } else if (this.platform === "win32" && /\.(?:cmd|bat)$/i.test(chosen.file)) {
+            const cmdExe = this.env.ComSpec || this.env.COMSPEC || "cmd.exe";
+            shell = { file: cmdExe, args: ["/d", "/s", "/c", `"${chosen.file.replace(/"/g, '""')}"`], label: chosen.label, custom: true };
+          } else {
+            shell = { file: chosen.file, args: [...chosen.args], label: chosen.label, custom: true };
+          }
+        } else {
+          shell = { file: chosen.file, args: [...chosen.args], label: chosen.label, custom: !!chosen.custom };
+        }
       }
     }
     if (!shell) {
@@ -610,12 +638,35 @@ class TerminalManager {
         existsSync: (file) => this.fs.existsSync(file),
       });
     }
-    const forceIntegration = payload.shellIntegration === true;
+    const forceIntegration = payload.shellIntegration === true || !!startupEnv.PI_TERMINAL_STARTUP_BIN;
     const integration = this.integration
       ? this.integration.launch(shell, this.env, { force: forceIntegration })
       : { kind: "", args: [], env: {} };
+    if (startupEnv.PI_TERMINAL_STARTUP_BIN && !integration.kind && directAgentFallback) {
+      startupEnv = {};
+      if (this.platform === "win32" && /\.(?:cmd|bat)$/i.test(directAgentFallback.file)) {
+        const cmdExe = this.env.ComSpec || this.env.COMSPEC || "cmd.exe";
+        shell = { file: cmdExe, args: ["/d", "/s", "/c", `"${directAgentFallback.file.replace(/"/g, '""')}"`], label: directAgentFallback.label, custom: true };
+      } else {
+        shell = { file: directAgentFallback.file, args: [...directAgentFallback.args], label: directAgentFallback.label, custom: true };
+      }
+    }
     const id = crypto.randomUUID();
-    const spawnEnv = this.buildSpawnEnv(integration.env);
+    const spawnEnv = this.buildSpawnEnv({ ...integration.env, ...startupEnv });
+    if (directAgentFallback && directAgentFallback.file && this.path) {
+      const pathMod = (this.platform === "win32" ? this.path.win32 : this.path.posix) || this.path;
+      const binDir = pathMod.dirname(directAgentFallback.file);
+      if (binDir && binDir !== ".") {
+        const sep = this.platform === "win32" ? ";" : ":";
+        const pathKey = findEnvPathKey(spawnEnv);
+        const curPath = String(spawnEnv[pathKey] || "");
+        const entries = curPath.split(sep).filter(Boolean);
+        const norm = (v) => (this.platform === "win32" ? v.replace(/[\\/]+$/, "").toLowerCase() : v.replace(/\/+$/, ""));
+        if (!entries.some((entry) => norm(entry) === norm(binDir))) {
+          spawnEnv[pathKey] = curPath ? `${binDir}${sep}${curPath}` : binDir;
+        }
+      }
+    }
     let usedConptyDll = this.useConptyDll;
     const shellArgs = integration.kind === "bash"
       ? shell.args.filter((arg) => arg !== "-l" && arg !== "--login")
@@ -742,6 +793,7 @@ class TerminalManager {
       shell: shell.label,
       profileId,
       integration: integration.kind,
+      ...(startupCommand ? { initialCommand: startupCommand } : {}),
       suggest: integration.kind ? this.suggestMode() : "off",
       runtimeLabel: this.detectRuntimeLabel(cwd),
       windowsPty: this.platform === "win32"

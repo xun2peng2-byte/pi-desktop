@@ -1,6 +1,7 @@
 "use strict";
 
 const { GOOGLE } = require("./chat-kernels");
+const { READ_ACTIONS } = require("./extensions/remote-pc-spec");
 
 const MODES = {
   codex: ["read-only", "workspace-write", "danger-full-access"],
@@ -30,12 +31,14 @@ function desktopPolicy({ backend, mode, plan, fullAccess }) {
         const safe = (["artifact", "draw_diagram"].includes(name) && args.action === "read") ||
           (name === "memory" && ["list", "search"].includes(args.action)) ||
           (name === "database" && ["list", "schema"].includes(args.action)) ||
+          (name === "remote_pc" && READ_ACTIONS.includes(args.action)) ||
           ["ssh_list", "pi_worker_list_models"].includes(name);
         if (!safe) throw new Error("计划或只读模式禁止此桌面操作");
       }
       // These tools can act outside the native CLI's sandbox. Source-specific
       // permissions (including SSH and database write checks) still run afterwards.
       return !full && !restricted && (["browser", "ssh_transfer", "ssh_exec", "window_debug", "generate_image", "describe_image"].includes(name)
+        || (name === "remote_pc" && ["send", "abort"].includes(args.action))
         || (name === "database" && !["list", "schema"].includes(args.action)) || /^pi_worker_(start|run|message)$/.test(name));
     },
   };

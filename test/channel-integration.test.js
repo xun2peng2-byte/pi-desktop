@@ -196,7 +196,14 @@ test("remote model changes and drafts never redirect the foreground channel", as
   assert.ok(manager.channelStates().find(c => c.file === remote.file)?.remoteDraft);
   assert.equal((await manager.getSessionBundle(remote.file)).state.model.id, "second");
   await manager.changeRemoteSetting(remote.file, { type: "set_thinking_level", level: "high" });
-  await manager.changeRemoteSetting(remote.file, { type: "set_model", provider: "fixture", modelId: "first" });
+  const channel = manager.pool.get(remote.file);
+  const callsBefore = channel.client.calls.length;
+  channel.bundleCache.cachedAt = 0; // 模拟超过 30s TTL：同内核换模型仍应复用内存缓存，不重读历史/统计
+  const modelChanged = await manager.changeRemoteSetting(remote.file, { type: "set_model", provider: "fixture", modelId: "first" });
+  assert.equal(modelChanged.data.settings.model.id, "first");
+  assert.deepEqual(modelChanged.data.settings.thinkingLevels, ["off", "low", "high"]);
+  const switchCalls = channel.client.calls.slice(callsBefore).map(c => c.type);
+  assert.ok(!switchCalls.includes("get_messages") && !switchCalls.includes("get_session_stats"));
   await assert.rejects(manager.changeRemoteSetting(remote.file, { type: "set_thinking_level", level: "bad" }), /不支持/);
   await assert.rejects(manager.changeRemoteSetting(remote.file, { type: "set_fast_mode", enabled: true, modelId: "first" }), /Fast/);
   await assert.rejects(manager.changeRemoteSetting(remote.file, { type: "set_model", modelId: "unknown" }), /列表/);

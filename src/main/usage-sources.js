@@ -9,6 +9,7 @@ const path = require("node:path");
 const readline = require("node:readline");
 const { findSessionFiles, mapConcurrent } = require("./session-files");
 const { compactSession, normalizeServiceTier, resolveServiceTier } = require("./usage-records");
+const { ANTIGRAVITY_PROVIDER_ID, parseAcpStepModelInfo } = require("./antigravity-acp-client");
 
 const AGENTS = { pi: "Pi", codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI", opencode: "OpenCode", acp: "Antigravity" };
 const count = (value) => Number.isSafeInteger(value) && value >= 0 ? value : 0;
@@ -22,6 +23,7 @@ function agentRoots(home = os.homedir(), env = process.env) {
     claude: path.join(env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), "projects"),
     gemini: path.join(home, ".gemini", "tmp"),
     opencode: path.join(env.XDG_DATA_HOME || path.join(home, ".local", "share"), "opencode", "opencode.db"),
+    acp: path.join(home, ".gemini", "antigravity-cli", "brain"),
   };
 }
 
@@ -150,9 +152,49 @@ function geminiRecord(row) {
   });
 }
 
+function antigravitySessionId(file) {
+  const logsDir = path.dirname(file);
+  const sysDir = path.dirname(logsDir);
+  if (path.basename(logsDir) === "logs" && path.basename(sysDir) === ".system_generated") {
+    const id = path.basename(path.dirname(sysDir));
+    if (id && id !== "." && id !== "..") return id;
+  }
+  return null;
+}
+
+function antigravityParser(sessionId) {
+  const prefix = sessionId || "";
+  return (row) => {
+    if (row.type !== "PLANNER_RESPONSE") return;
+    const input = count(row.input_tokens);
+    const output = count(row.output_tokens);
+    const cacheRead = count(row.cache_read_tokens);
+    const cacheWrite = count(row.cache_write_tokens);
+    if (!(input + output + cacheRead + cacheWrite)) return;
+    const { modelId, thinkingLevel } = parseAcpStepModelInfo(row.model);
+    const status = typeof row.status === "string" ? row.status.trim().toUpperCase() : "DONE";
+    const stopReason = status === "ERROR" ? "error" : status === "CANCELED" || status === "CANCELLED" ? "aborted" : "stop";
+    const success = stopReason === "stop";
+    const step = Number.isSafeInteger(row.step_index) && row.step_index >= 0 ? row.step_index : null;
+    const rawId = step != null
+      ? String(step)
+      : label(row.response_id) || [row.created_at, input, output, cacheRead, cacheWrite].join(":");
+    return record(prefix ? `${prefix}:${rawId}` : rawId, row.created_at, ANTIGRAVITY_PROVIDER_ID, modelId || row.model, {
+      input, output, cacheRead, cacheWrite,
+    }, {
+      success, status: success ? 200 : 500, stopReason,
+      ...(thinkingLevel ? { thinkingLevel } : {}),
+    });
+  };
+}
+
 async function parseAgentFile(agent, file) {
   const rows = new Map();
-  const parse = agent === "codex" ? codexParser() : agent === "claude" ? claudeRecord : geminiRecord;
+  const acpSessionId = agent === "acp" ? antigravitySessionId(file) : null;
+  const parse = agent === "codex" ? codexParser()
+    : agent === "claude" ? claudeRecord
+      : agent === "acp" ? antigravityParser(acpSessionId || file)
+        : geminiRecord;
   const accept = (value) => {
     if (!value || typeof value !== "object") return;
     const r = parse(value);
@@ -169,13 +211,32 @@ async function parseAgentFile(agent, file) {
     for await (const line of lines) {
       if (agent === "codex" && !/"(?:session_meta|turn_context|thread_settings_applied|token_count|token_usage_record|item_completed|task_started|user_message)"/.test(line)) continue;
       if (agent === "claude" && !line.includes('"usage"')) continue;
+      if (agent === "acp" && !line.includes('"PLANNER_RESPONSE"')) continue;
       let json;
       try { json = JSON.parse(line); } catch { continue; } // partial final line while streaming
       accept(json);
     }
   }
   const records = rows.size || !parse.unpaired ? rows : parse.unpaired;
-  return compactSession({ agent, file, records: [...records.values()] });
+  return compactSession({
+    agent,
+    file,
+    ...(acpSessionId ? { acpSessionId } : {}),
+    records: [...records.values()],
+  });
+}
+
+async function acpFiles(root) {
+  const sessions = await fsp.readdir(root, { withFileTypes: true }).catch(() => []);
+  const files = await mapConcurrent(sessions.filter((s) => s.isDirectory()), async (session) => {
+    const logs = path.join(root, session.name, ".system_generated", "logs");
+    const entries = await fsp.readdir(logs, { withFileTypes: true }).catch(() => []);
+    const names = new Set(entries.filter((e) => e.isFile()).map((e) => e.name));
+    if (names.has("transcript.jsonl")) return path.join(logs, "transcript.jsonl");
+    if (names.has("transcript_full.jsonl")) return path.join(logs, "transcript_full.jsonl");
+    return null;
+  });
+  return files.filter(Boolean);
 }
 
 async function geminiFiles(root) {
@@ -237,13 +298,14 @@ class AgentUsageSources {
   }
 
   async read() {
-    const { codex, claude, gemini, opencode } = this.roots;
+    const { codex, claude, gemini, opencode, acp } = this.roots;
     const jobs = [];
     const collect = (agent, files) => files.forEach((file) => jobs.push({ agent, file }));
     await Promise.all([
       ...(codex || []).map(async (root) => collect("codex", (await findSessionFiles(root)).filter((f) => path.basename(f).startsWith("rollout-")))),
       claude && findSessionFiles(claude).then((files) => collect("claude", files)),
       gemini && geminiFiles(gemini).then((files) => collect("gemini", files)),
+      acp && acpFiles(acp).then((files) => collect("acp", files)),
     ]);
     if (opencode) collect("opencode", [opencode]);
     const seen = new Set(jobs.map((job) => job.file));

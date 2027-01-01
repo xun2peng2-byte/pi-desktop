@@ -1,8 +1,9 @@
 "use strict";
 
-// 跨平台 Shell Profile 发现模块：为 Warp 风格终端模式列出可用的本地 Shell（PowerShell 7 /
-// Windows PowerShell / Git Bash / CMD / WSL / zsh / bash / fish），供新建标签与分屏选择。
+// 跨平台终端 Profile 发现模块：为 Warp 风格终端模式列出可用的 Antigravity CLI (agy) 与本地 Shell
+// （PowerShell 7 / Windows PowerShell / Git Bash / CMD / WSL / zsh / bash / fish），供新建标签与分屏选择。
 
+const os = require("node:os");
 const path = require("node:path");
 const { integrationKind } = require("./shell-integration");
 
@@ -10,11 +11,72 @@ function findInPath(binaryName, env = process.env, existsSync = () => false, pla
   const rawPath = env.PATH || env.Path || "";
   if (!rawPath) return "";
   const sep = platform === "win32" ? ";" : ":";
+  const pathMod = platform === "win32" ? path.win32 : path.posix;
   for (const entry of rawPath.split(sep)) {
     const dir = entry.trim().replace(/^"|"$/g, "");
     if (!dir) continue;
-    const candidate = path.join(dir, binaryName);
+    const candidate = pathMod.join(dir, binaryName);
     if (existsSync(candidate)) return candidate;
+  }
+  return "";
+}
+
+function findAgyBinary({
+  platform = process.platform,
+  env = process.env,
+  homeDir = undefined,
+  existsSync = () => false,
+} = {}) {
+  const pathMod = platform === "win32" ? path.win32 : path.posix;
+  const sep = platform === "win32" ? ";" : ":";
+  const resolvedHome = typeof homeDir === "string"
+    ? homeDir
+    : (env === process.env ? os.homedir() : String(env?.USERPROFILE || env?.HOME || ""));
+  const candidates = [];
+
+  if (typeof env?.PI_DESKTOP_AGY_PATH === "string" && env.PI_DESKTOP_AGY_PATH.trim()) {
+    candidates.push(env.PI_DESKTOP_AGY_PATH.trim());
+  }
+
+  const names = platform === "win32" ? ["agy.exe", "agy.cmd", "agy"] : ["agy"];
+  const rawPath = String(env?.PATH || env?.Path || "");
+  for (const entry of rawPath.split(sep)) {
+    const dir = entry.trim().replace(/^"|"$/g, "");
+    if (!dir) continue;
+    for (const name of names) candidates.push(pathMod.join(dir, name));
+  }
+
+  if (platform === "win32") {
+    const localAppData = env?.LOCALAPPDATA || (resolvedHome ? pathMod.join(resolvedHome, "AppData", "Local") : "");
+    if (localAppData) {
+      candidates.push(pathMod.join(localAppData, "agy", "bin", "agy.exe"));
+      candidates.push(pathMod.join(localAppData, "agy", "bin", "agy.cmd"));
+      candidates.push(pathMod.join(localAppData, "Programs", "Antigravity", "bin", "agy.exe"));
+      candidates.push(pathMod.join(localAppData, "Programs", "Antigravity", "bin", "agy.cmd"));
+    }
+    if (resolvedHome) {
+      candidates.push(pathMod.join(resolvedHome, ".local", "bin", "agy.exe"));
+      candidates.push(pathMod.join(resolvedHome, ".antigravity", "bin", "agy.exe"));
+    }
+  } else {
+    candidates.push("/opt/homebrew/bin/agy", "/usr/local/bin/agy", "/usr/bin/agy");
+    if (resolvedHome) {
+      candidates.push(pathMod.join(resolvedHome, ".local", "bin", "agy"));
+      candidates.push(pathMod.join(resolvedHome, ".antigravity", "bin", "agy"));
+    }
+  }
+
+  const seen = new Set();
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    const key = normalizePathKey(candidate, platform);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    try {
+      if (existsSync(candidate)) return candidate;
+    } catch {
+      // 忽略无权限路径
+    }
   }
   return "";
 }
@@ -29,11 +91,12 @@ function discoverProfiles({
   env = process.env,
   existsSync = () => false,
   bundledBashPath = "",
+  homeDir = undefined,
 } = {}) {
   const profiles = [];
   const seen = new Set();
 
-  const add = ({ id, label, file, args = [], icon = "shell", custom = false }) => {
+  const add = ({ id, label, file, args = [], icon = "shell", custom = false, kind = "shell", command = "", description = "", supportsIntegration = undefined }) => {
     if (!file || !existsSync(file)) return;
     const key = `${id}:${normalizePathKey(file, platform)}`;
     if (seen.has(key)) return;
@@ -44,8 +107,11 @@ function discoverProfiles({
       file,
       args,
       icon,
+      kind,
+      ...(command ? { command } : {}),
+      ...(description ? { description } : {}),
       custom,
-      supportsIntegration: !custom && !!integrationKind(file),
+      supportsIntegration: typeof supportsIntegration === "boolean" ? supportsIntegration : (!custom && !!integrationKind(file)),
     });
   };
 
@@ -114,6 +180,25 @@ function discoverProfiles({
     }
   }
 
+  const agyPath = findAgyBinary({ platform, env, homeDir, existsSync });
+  if (agyPath) {
+    const hasIntegratingShell = profiles.some((p) => p.supportsIntegration);
+    const agyProfile = {
+      id: "agy",
+      label: "Antigravity CLI (agy)",
+      file: agyPath,
+      args: [],
+      icon: "agent",
+      kind: "agent",
+      command: "agy",
+      description: "反重力 CLI 终端",
+      custom: false,
+      supportsIntegration: hasIntegratingShell,
+    };
+    const insertAt = profiles[0]?.id === "custom" ? 1 : 0;
+    profiles.splice(insertAt, 0, agyProfile);
+  }
+
   const defaultProfileId = profiles.length ? profiles[0].id : "";
   return {
     profiles: profiles.map((p, index) => ({ ...p, isDefault: index === 0 })),
@@ -134,4 +219,5 @@ module.exports = {
   discoverProfiles,
   resolveProfile,
   findInPath,
+  findAgyBinary,
 };

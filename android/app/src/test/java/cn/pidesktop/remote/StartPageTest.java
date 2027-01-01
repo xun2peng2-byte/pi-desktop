@@ -106,4 +106,31 @@ public class StartPageTest {
         assertEquals(2, reads.size());
         assertEquals(2, seen.size());
     }
+
+    @Test public void lightSettingsUpdateModelWithoutRebuildingHistory() {
+        Conversation page = new Conversation(obj("file", "s.jsonl", "cwd", "/repo", "backend", "antigravity-acp"));
+        page.snapshot(obj("bundle", obj(
+                "state", obj("model", obj("provider", "antigravity-acp", "id", "gemini-4-neon"),
+                        "backend", "antigravity-acp", "thinkingLevel", "medium", "acpMode", "default", "fastMode", false),
+                "thinkingLevels", new JSONArray().put("low").put("medium").put("high"),
+                "messages", new JSONArray().put(obj("role", "user", "content", "hello")))));
+        int versionBefore = page.historyVersion;
+        assertEquals(1, page.rows.size());
+        page.applySettings(obj(
+                "backend", "antigravity-acp",
+                "model", obj("provider", "antigravity-acp", "id", "gemini-4-carbon"),
+                "thinkingLevel", "high",
+                "thinkingLevels", new JSONArray().put("low").put("high"),
+                "acpMode", "plan",
+                "fastMode", false,
+                "planMode", true));
+        assertEquals(versionBefore, page.historyVersion);
+        assertEquals(1, page.rows.size());
+        assertEquals("gemini-4-carbon", page.modelLabel());
+        assertEquals("high", page.effort);
+        assertEquals(2, page.levels.length());
+        assertEquals("plan", page.permission);
+        assertTrue(page.planMode);
+        assertFalse(page.fastMode);
+    }
 }

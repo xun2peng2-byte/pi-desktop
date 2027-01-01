@@ -173,6 +173,7 @@ test("desktop RPC loads bundled extensions and excludes only legacy todo", () =>
     path.join(ROOT, "src", "main", "extensions", "memory-tools.ts"),
     APPLY_PATCH_EXTENSION_PATH,
     SSH_TOOLS_EXTENSION_PATH,
+    path.join(ROOT, "src", "main", "extensions", "remote-pc-tools.ts"),
     DATABASE_TOOLS_EXTENSION_PATH,
     VISION_TOOLS_EXTENSION_PATH,
     TEST_RUNNER_EXTENSION_PATH,

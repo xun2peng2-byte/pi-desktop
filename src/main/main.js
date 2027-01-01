@@ -6,6 +6,10 @@ const fs = require("fs");
 const path = require("path");
 const { execFile, spawn } = require("child_process");
 const { runtimeRootForInstallation } = require("./runtime-root");
+const { ensureWindowsSystemPath } = require("./windows-path");
+
+// 父进程可能以缺失 System32 的 PATH 启动本应用，先补齐，所有终端 / ACP / pi 子进程统一继承。
+ensureWindowsSystemPath(process.env);
 
 const APP_ROOT = path.join(__dirname, "..", "..");
 
@@ -599,6 +603,7 @@ function initDeferredServices() {
 
   const { credentialCodec, sshManager } = require("./connection-services").createConnectionServices({
     app, ipcMain, dialog, safeStorage, dbManager, systemProxy, configStore, defaultEmptyProjectCwd, APP_ROOT, loadConfig, saveConfig, sendToRenderer, getWindow: () => win, windows, resolvePiCli,
+    askSession: (...args) => channelManager.askSession(...args),
   });
 
   const sitePublisher = SitePublisher ? new SitePublisher({
@@ -632,6 +637,7 @@ function initDeferredServices() {
     ...imageGenerationBridge.environment(),
     ...artifactBridge.environment(),
     ...memoryService.environment(),
+    ...remotePc.environment(),
     // DEV_WORKBENCH_BEGIN
     ...devAgentIntegrations.environment(),
     // DEV_WORKBENCH_END
@@ -719,8 +725,8 @@ function initDeferredServices() {
     app, ipcMain, configStore, resolvePiCli, codexKernel, antigravityAcp, systemProxy, getRpcEnvironment, channelManager, emptyProjectCwd, sendToRenderer, getWorktrees: () => worktreeServiceRef, smokeLog, silentTest: SILENT_TEST,
   });
 
-  const { externalMcp, remoteControl } = require("./remote-services").createRemoteServices({
-    app, ipcMain, configStore, credentialCodec, channelManager, emptyProjectCwd, sendToRenderer, dbManager, sshManager, browserManager, memoryService, visionBridge, imageGenerationBridge, piWorkerManager, nativeImage, powerMonitor, powerSaveBlocker, getProjects, listSessions, listedSession, shell, workspaceCheckpoints, getWindow: () => win,
+  const { externalMcp, remoteControl, remotePc } = require("./remote-services").createRemoteServices({
+    app, ipcMain, configStore, credentialCodec, channelManager, emptyProjectCwd, sendToRenderer, dbManager, sshManager, browserManager, memoryService, visionBridge, imageGenerationBridge, piWorkerManager, nativeImage, powerMonitor, powerSaveBlocker, getProjects, listSessions, listedSession, shell, workspaceCheckpoints, getWindow: () => win, planModeStore,
   });
   remotePlanChanged = ({ sessionFile, on }) => remoteControl.forwardChannelEvent({
     sessionFile, event: { type: "plan_mode", enabled: on },
@@ -916,7 +922,7 @@ function initDeferredServices() {
   });
 
   const { startAgentBridges } = require("./bridge-startup").createBridgeStartup({
-    automation, sshManager, dbManager, visionBridge, browserManager, imageGenerationBridge, artifactBridge, memoryService, startup, externalMcp, configStore, antigravityAcp, channelManager, sendToRenderer, smokeLog,
+    automation, sshManager, dbManager, visionBridge, browserManager, imageGenerationBridge, artifactBridge, memoryService, remotePc, startup, externalMcp, configStore, antigravityAcp, channelManager, sendToRenderer, smokeLog,
   });
 
   Object.assign(services, {
@@ -959,6 +965,7 @@ function initDeferredServices() {
     externalMcp,
     piWorkerManager,
     remoteControl,
+    remotePc,
     terminalManager,
     terminalSwarm,
     filePreview,

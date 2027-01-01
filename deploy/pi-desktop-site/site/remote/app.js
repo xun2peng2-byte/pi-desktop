@@ -473,6 +473,7 @@ async function hello() {
     deviceId: state.device.id,
     name: state.device.name,
     platform: state.device.platform,
+    lightSettings: true,
   });
   if (state.seq) await requestResync();
   else await requestIndex();
@@ -574,6 +575,7 @@ function applyPayload(payload) {
     return;
   }
   if (payload.type === "session_snapshot") return applySessionSnapshot(payload);
+  if (payload.type === "session_settings") return applySessionSettings(payload.file, payload.settings);
   if (payload.type === "snapshot") return applyDesktopSnapshot(payload);
   if (payload.type === "events") return applyEvents(payload);
   if (payload.type === "command_result") return applyCommandResult(payload);
@@ -697,6 +699,18 @@ function queueSave(entry) {
   }, SAVE_DEBOUNCE_MS);
   if (typeof timer.unref === "function") timer.unref();
   state.saveTimers.set(entry.file, timer);
+}
+
+function applySessionSettings(file, settings) {
+  if (!file || !settings || typeof settings !== "object") return undefined;
+  const entry = sessionState(file);
+  if (!entry.bundle?.state) return undefined;
+  const { thinkingLevels, ...statePatch } = settings;
+  Object.assign(entry.bundle.state, statePatch);
+  if (Array.isArray(thinkingLevels)) entry.bundle.thinkingLevels = thinkingLevels;
+  queueSave(entry);
+  if (state.current === file) renderSessionHeader();
+  return undefined;
 }
 
 function applySessionSnapshot(payload) {
@@ -1415,7 +1429,7 @@ function rememberDraft() {
   else state.drafts.delete(state.current);
 }
 
-async function openSession(file) {
+async function openSession(file, preloaded = false) {
   if (!file || state.current === file && state.view === "session") return;
   tap(8);
   const previous = state.current;
@@ -1457,7 +1471,7 @@ async function openSession(file) {
   }
   renderNow();
   // 订阅、渲染模块、本机缓存三件事并行，谁也不等谁。
-  const subscribing = subscribeSession(file);
+  const subscribing = preloaded ? Promise.resolve(true) : subscribeSession(file);
   // 渲染模块到位前先用纯文本显示，到位后再整块升级为 Markdown，绝不卡住打开动作。
   ensureRenderers().then(() => {
     if (state.view !== "session" || state.current !== file) return;
@@ -2965,8 +2979,15 @@ elements.sessionCreate.addEventListener("click", requestNewSession);
 async function remoteSetting(command, file) {
   try {
     const result = await requestDesktop(command, file).promise;
-    if (file !== state.current) return;
-    if (result?.file && result.file !== file) return openSession(result.file);
+    if (file !== state.current) {
+      if (result?.file && result.file !== file && result.snapshot) unsubscribeSession(result.file);
+      return;
+    }
+    if (result?.file && result.file !== file) {
+      if (result.snapshot) applySessionSnapshot(result.snapshot);
+      return openSession(result.file, !!result.snapshot);
+    }
+    if (result?.settings) applySessionSettings(file, result.settings);
     showNotice("已更新");
   } catch (error) { showNotice(error.message, "error"); }
 }
@@ -2978,8 +2999,8 @@ function sessionSettings() {
   const file = state.current;
   const options = [{ value: "plan", label: session.planMode ? "关闭计划模式" : "开启计划模式" },
     { value: "model", label: "切换模型与内核", note: session.model?.name }];
-  if (session.model?.fastAvailable) options.push({ value: "fast", label: session.fastMode ? "关闭快速模式" : "开启快速模式",
-    note: session.backend === "antigravity-acp" ? "使用最低思考强度" : "Fast" });
+  if (session.backend === "codex" && session.model?.fastAvailable) options.push({ value: "fast", label: session.fastMode ? "关闭快速模式" : "开启快速模式",
+    note: "Fast" });
   if (bundle.thinkingLevels?.length > 1) options.push({ value: "thinking", label: "思考强度", note: session.thinkingLevel });
   const codex = session.backend === "codex";
   const modes = codex ? ["read-only", "workspace-write", "danger-full-access"].map(id => ({ id, name: id })) : session.acpModes;

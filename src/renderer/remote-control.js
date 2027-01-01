@@ -454,6 +454,7 @@ function renderRemoteControl() {
       remoteOperation = "";
       renderRemoteControl();
       if (page === "computer") void runNativeAction("status");
+      if (page === "devices") void runHostAction({ action: "list" });
     });
     tab.setAttribute("aria-pressed", String(remotePage === page));
     tabs.append(tab);
@@ -461,6 +462,7 @@ function renderRemoteControl() {
   modal.append(head, tabs);
   if (remotePage === "computer") return renderNativeControl(modal);
   if (remotePage === "devices") {
+    renderRemoteHosts(modal);
     renderNativeThreads(modal);
     modal.append(remoteOption("控制其他设备", "在官方桌面应用中选择已配对的电脑，继续处理那台电脑上的 Codex 对话。", nativeButton("打开 Codex ↗", () => openCodexConnections("devices"))));
     modal.append(remoteOption("SSH 项目", "在远端主机上运行 Codex，使用远端文件、依赖和登录。", nativeButton("Codex SSH ↗", () => openCodexConnections("ssh"))));

@@ -362,7 +362,7 @@ function createChannelRuntime(ctx) {
         markPromptPending(channel);
         pushPoolStatus();
       }
-      const response = wireCommand?.type === "extension_ui_response" && channel.client.desktop?.respond(wireCommand)
+      const response = wireCommand?.type === "extension_ui_response" && channel.prompts?.respond(wireCommand)
         ? { type: "response", command: "extension_ui_response", success: true }
         : await channel.client.sendCommand(wireCommand);
       if (

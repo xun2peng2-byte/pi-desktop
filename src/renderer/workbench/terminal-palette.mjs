@@ -282,11 +282,12 @@ export function createTerminalPalette({
     }
 
     for (const p of state.profiles) {
+      const isAgent = p.kind === "agent";
       items.push({
-        group: "新建 Shell 标签页",
+        group: "新建终端标签页",
         title: `新建 ${p.label}`,
         shortcut: "",
-        keywords: `shell new tab ${p.id} ${p.label}`,
+        keywords: `${isAgent ? "agy antigravity cli agent 反重力 " : ""}shell new tab ${p.id} ${p.label} ${p.command || ""}`,
         run: () => createTab({ profileId: p.id }),
       });
     }

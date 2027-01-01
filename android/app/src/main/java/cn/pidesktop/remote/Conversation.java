@@ -241,6 +241,26 @@ final class Conversation {
         for (int i = 0; i < list.length(); i++) approval(list.optJSONObject(i));
     }
 
+    /** Apply a lightweight settings update in place without rebuilding transcript history. */
+    void applySettings(JSONObject settings) {
+        if (settings == null) return;
+        if (settings.has("model")) {
+            JSONObject current = settings.optJSONObject("model");
+            model = current == null ? new JSONObject() : current;
+        }
+        if (settings.has("backend") && !settings.isNull("backend"))
+            backend = settings.optString("backend", model.optString("provider", backend));
+        if (settings.has("fastMode")) fastMode = settings.optBoolean("fastMode");
+        if (settings.has("planMode")) planMode = settings.optBoolean("planMode");
+        if (settings.has("fullAccess")) fullAccess = settings.optBoolean("fullAccess");
+        if (!settings.isNull("permissionMode")) permission = settings.optString("permissionMode");
+        else if (!settings.isNull("acpMode")) permission = settings.optString("acpMode");
+        if (settings.has("acpModes")) acpModes = array(settings, "acpModes");
+        if (settings.has("thinkingLevel") && !settings.isNull("thinkingLevel"))
+            effort = settings.optString("thinkingLevel");
+        if (settings.has("thinkingLevels")) levels = array(settings, "thinkingLevels");
+    }
+
     private boolean mergesQueue() { return "antigravity-acp".equals(backend); }
 
     private void syncQueue() {

@@ -9,8 +9,10 @@ const { ExternalMcpServer } = require("./external-mcp");
 const { RemoteControlManager } = require("./remote-control");
 const { saveFullAccess } = require("./general-settings");
 const { createRemoteFileReader } = require("./remote-files");
+const { RemoteHosts } = require("./remote-hosts");
+const { RemotePc } = require("./remote-pc");
 
-function createRemoteServices({ app, ipcMain, configStore, credentialCodec, channelManager, emptyProjectCwd, sendToRenderer, dbManager, sshManager, browserManager, memoryService, visionBridge, imageGenerationBridge, piWorkerManager, nativeImage, powerMonitor, powerSaveBlocker, getProjects, listSessions, listedSession, shell, workspaceCheckpoints, getWindow }) {
+function createRemoteServices({ app, ipcMain, configStore, credentialCodec, channelManager, emptyProjectCwd, sendToRenderer, dbManager, sshManager, browserManager, memoryService, visionBridge, imageGenerationBridge, piWorkerManager, nativeImage, powerMonitor, powerSaveBlocker, getProjects, listSessions, listedSession, shell, workspaceCheckpoints, getWindow, planModeStore }) {
   const externalMcp = new ExternalMcpServer({
     configStore,
     codec: credentialCodec,
@@ -82,7 +84,13 @@ function createRemoteServices({ app, ipcMain, configStore, credentialCodec, chan
   });
   remoteControl.registerIpc(ipcMain);
   remoteControl.resume().catch((error) => console.warn("[remote-control] resume failed:", errorText(error)));
-  return { externalMcp, remoteControl };
+  const remoteHosts = new RemoteHosts({ configStore, codec: credentialCodec, hostName: require("node:os").hostname() });
+  remoteHosts.registerIpc(ipcMain);
+  const remotePc = new RemotePc({ hosts: remoteHosts, askSession: channelManager.askSession,
+    isPlan: file => planModeStore.isOn(file), isFullAccess: () => configStore.getFullAccess() });
+  // 只供应用内会话使用。外部终端 MCP 的工具清单不包含它。
+  externalMcp.services.remotePc = remotePc;
+  return { externalMcp, remoteControl, remotePc };
 }
 
 module.exports = { createRemoteServices };

@@ -1,6 +1,6 @@
 "use strict";
 
-function createBridgeStartup({ automation, sshManager, dbManager, visionBridge, browserManager, imageGenerationBridge, artifactBridge, memoryService, startup, externalMcp, configStore, antigravityAcp, channelManager, sendToRenderer, smokeLog }) {
+function createBridgeStartup({ automation, sshManager, dbManager, visionBridge, browserManager, imageGenerationBridge, artifactBridge, memoryService, remotePc, startup, externalMcp, configStore, antigravityAcp, channelManager, sendToRenderer, smokeLog }) {
   function startAgentBridges() {
     const bridges = [
       ["ssh", () => sshManager.startBridge()],
@@ -10,6 +10,7 @@ function createBridgeStartup({ automation, sshManager, dbManager, visionBridge, 
       ["image generation", () => imageGenerationBridge.startBridge()],
       ["artifact", () => artifactBridge.startBridge()],
       ["memory", () => memoryService.startBridge(), (error) => startup.startupWarnings.push(`跨会话记忆服务启动失败：${error.message}`)],
+      ["remote pc", () => remotePc.startBridge(), (error) => startup.startupWarnings.push(`其他电脑服务启动失败：${error.message}`)],
       ["external mcp", () => externalMcp.startIfEnabled(), (error) => startup.startupWarnings.push(`终端 MCP 服务启动失败：${error.message}`)],
     ];
     // Antigravity ACP 探测会拉起外部 CLI 子进程，放后台异步刷新，绝不阻塞首屏频道启动。

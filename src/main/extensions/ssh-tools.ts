@@ -2,6 +2,8 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 
+const { postBridge } = require("./bridge-request.js");
+
 const EXEC_TOOL_NAME = "ssh_exec";
 const TRANSFER_TOOL_NAME = "ssh_transfer";
 const TOOL_NAMES = [EXEC_TOOL_NAME, TRANSFER_TOOL_NAME];
@@ -76,30 +78,16 @@ function bridgeEndpoints(): { bridge: string; token: string } {
 
 async function callBridge<T>(path: string, body: unknown, signal: AbortSignal, cancelledMessage: string): Promise<T> {
   const { bridge, token } = bridgeEndpoints();
-  let response: Response;
+  let response: { ok: boolean; status: number; result: (T & { error?: string }) | null };
   try {
-    response = await fetch(`${bridge}${path}`, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${token}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify(body),
-      signal,
-    });
+    response = await postBridge(`${bridge}${path}`, { token, body, signal });
   } catch (error) {
     if (signal?.aborted) throw new Error(cancelledMessage);
     throw new Error(`无法连接 pi-desktop SSH 代理：${error instanceof Error ? error.message : String(error)}`);
   }
 
-  let result: (T & { ok?: boolean; error?: string }) | null;
-  try {
-    result = (await response.json()) as T & { ok?: boolean; error?: string };
-  } catch {
-    throw new Error(`pi-desktop SSH 代理返回了无效响应（HTTP ${response.status}）`);
-  }
-  if (!response.ok || !result?.ok) throw new Error(result?.error || `SSH 代理请求失败（HTTP ${response.status}）`);
-  return result;
+  if (!response.ok) throw new Error(response.result?.error || `SSH 代理请求失败（HTTP ${response.status}）`);
+  return response.result as T;
 }
 
 export default function sshToolsExtension(pi: ExtensionAPI) {
@@ -121,7 +109,7 @@ export default function sshToolsExtension(pi: ExtensionAPI) {
       command: Type.String({ description: "Shell command to execute on the remote host" }),
       timeoutSeconds: Type.Optional(Type.Number({ minimum: 1, maximum: 600, description: "Timeout in seconds (default 120)" })),
     }),
-    async execute(_toolCallId, params, signal, onUpdate) {
+    async execute(_toolCallId, params, signal, onUpdate, ctx) {
       onUpdate?.({
         content: [{ type: "text", text: `正在连接 SSH「${params.connection}」...` }],
         details: { connection: params.connection, running: true },
@@ -131,6 +119,7 @@ export default function sshToolsExtension(pi: ExtensionAPI) {
         connection: params.connection,
         command: params.command,
         userGoal,
+        sessionFile: ctx.sessionManager.getSessionFile() || "",
         timeoutSeconds: params.timeoutSeconds,
       }, signal, "SSH 命令已取消");
 

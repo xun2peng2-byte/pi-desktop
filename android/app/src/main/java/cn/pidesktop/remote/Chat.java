@@ -496,7 +496,7 @@ final class Chat {
         model.setText(data.modelLabel());
         effort.setText(levelLabel(data.effort));
         effort.setVisibility(data.levels.length() > 1 ? View.VISIBLE : View.GONE);
-        fast.setVisibility((isCodex() || isAcp()) && !data.running ? View.VISIBLE : View.GONE);
+        fast.setVisibility(isCodex() && !data.running ? View.VISIBLE : View.GONE);
         boolean enabled = data.fastMode && data.model.optBoolean("fastAvailable");
         fast.setImageDrawable(u.glyph("fast", enabled ? u.accent : u.muted, 20));
         fast.setBackground(u.ripple(enabled ? u.tint : 0, 20, 0));
@@ -522,7 +522,7 @@ final class Chat {
     private void submitReady(String text, long submittedEdit) {
         if (data.start != null && !available()) { rejectFirst("会话已变化，消息未发送"); return; }
         if (draftState.tool != null && !data.composerTools) { rejectFirst("当前会话不支持所选工具"); return; }
-        if (draftState.tool == null && attachments.isEmpty() && (isCodex() || isAcp()) && text.matches("(?i)/fast( +(on|off|status))?")) {
+        if (draftState.tool == null && attachments.isEmpty() && isCodex() && text.matches("(?i)/fast( +(on|off|status))?")) {
             String op = text.toLowerCase(java.util.Locale.ROOT);
             if (op.endsWith("status")) u.toast(speedLabel());
             else setFast(op.endsWith("on") || !op.endsWith("off") && !data.fastMode);
@@ -718,28 +718,37 @@ final class Chat {
         whenReady(() -> applyChange(cmd));
     }
 
-    /** Commit the selected change once. The desktop publishes the updated snapshot before acknowledging. */
+    /** Commit the selected change once. New hosts return updated settings or an inline snapshot directly. */
     private void applyChange(JSONObject cmd) {
         if (!available()) { u.toast("会话状态已变化，设置未修改"); return; }
         boolean first = data.start != null;
+        boolean empty = first || (data.rows.isEmpty() && !data.hasMore && data.queue.isEmpty());
         a.claim(data);
         changing = true;
         render(false);
         a.command(data.file, cmd, result -> {
             changing = false;
-            if (!a.current(this)) return;
             JSONObject applied = result == null ? null : result.optJSONObject("data");
-            if (applied != null && !applied.optString("file").isEmpty()
-                    && !data.file.equals(applied.optString("file"))) {
-                if (first) a.retarget(data, applied);
+            boolean moved = applied != null && !applied.optString("file").isEmpty()
+                    && !data.file.equals(applied.optString("file"));
+            if (!a.current(this)) {
+                if (moved && applied.optJSONObject("snapshot") != null)
+                    a.subscription(applied.optString("file"), false);
+                return;
+            }
+            if (moved) {
+                if (empty) a.retarget(data, applied);
                 else a.open(applied);
                 return;
             }
-            if (applied != null && applied.has("planMode")) {
-                data.planMode = applied.optBoolean("planMode");
-            } else if (applied != null && applied.has("fastMode")) {
-                data.fastMode = applied.optBoolean("fastMode");
-                u.toast(isAcp() ? "已更新快速思考" : data.fastMode ? "已开启 Fast，可能更快消耗额度" : "已切换到标准速度");
+            if (applied != null) {
+                JSONObject settings = applied.optJSONObject("settings");
+                if (settings != null) data.applySettings(settings);
+                if (applied.has("planMode")) data.planMode = applied.optBoolean("planMode");
+                if (applied.has("fastMode")) {
+                    data.fastMode = applied.optBoolean("fastMode");
+                    u.toast(data.fastMode ? "已开启 Fast，可能更快消耗额度" : "已切换到标准速度");
+                }
             }
             render(false);
         });

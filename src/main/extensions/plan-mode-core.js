@@ -3,6 +3,8 @@
 // 计划模式的判定逻辑（纯函数，可单测）：哪些工具调用会改动项目、哪些 bash 命令只是查看。
 // 宁可误拦也不放过：拿不准的命令一律拦下，模型会在拦截原因里看到该怎么做。
 
+const { READ_ACTIONS: REMOTE_PC_READ_ACTIONS } = require("./remote-pc-spec");
+
 const PLAN_CUSTOM_TYPE = "pi-desktop-plan-mode";
 
 // 会改动文件、远程主机，或能运行任意代码的工具：计划模式下一律拦截
@@ -226,6 +228,7 @@ function planBlockReason(toolName, input) {
   else if (toolName === "bash") problem = bashProblem(args.command);
   else if (toolName === "browser" && !BROWSER_READ_ACTIONS.has(args.action)) problem = `浏览器 ${args.action || ""} 操作会改动页面或写文件`.replace(/\s+/g, " ");
   else if (toolName === "database" && args.action === "execute") problem = "数据库 execute 会修改数据";
+  else if (toolName === "remote_pc" && !REMOTE_PC_READ_ACTIONS.includes(args.action)) problem = "remote_pc 会让其他电脑执行任务";
   if (!problem) return null;
   return `计划模式：这次调用被拦截（${problem}）。计划模式下只调研、不改动——可以读文件、搜索、运行只读命令（cat/ls/rg/git status/log/diff 等）。` +
     "把要做的改动写进方案，用 exit_plan_mode 提交；用户批准后计划模式会关闭，再动手。";

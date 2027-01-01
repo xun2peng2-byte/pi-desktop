@@ -716,6 +716,12 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
                     if (link.recovering()) settle();
                 }
             }
+            case "session_settings" -> {
+                if (chat != null && chat.data.file.equals(file)) {
+                    chat.data.applySettings(payload.optJSONObject("settings"));
+                    chat.render(false);
+                }
+            }
             case "events" -> {
                 if (chat != null && chat.data.file.equals(file)) chat.events(Conversation.array(payload, "events"));
             }
@@ -849,10 +855,17 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         subscription(data.file, false);
         drafts.move(selected, data.file, summary.optString("file"));
         data.created(summary);
+        JSONObject snapshot = summary.optJSONObject("snapshot");
+        if (snapshot != null && data.file.equals(snapshot.optString("file"))) {
+            chat.snapshot(snapshot);
+            if (inbox != null) inbox.render();
+            return;
+        }
         data.ready = false;
         chat.watchLoad();
         subscription(data.file, true);
         chat.render(false);
+        if (inbox != null) inbox.render();
     }
 
     /** Send a subscription change for an actual desktop file. */
@@ -881,7 +894,9 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         nav.close();
         Conversation data = new Conversation(summary);
         show(data);
-        subscription(data.file, true);
+        JSONObject snapshot = summary.optJSONObject("snapshot");
+        if (snapshot != null && data.file.equals(snapshot.optString("file"))) chat.snapshot(snapshot);
+        else subscription(data.file, true);
     }
 
     private void show(Conversation data) {

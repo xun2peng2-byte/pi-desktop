@@ -79,6 +79,8 @@ test("ACP handles split Unicode, mode approval, dynamic tools and restores sessi
   const first = await command("get_state");
   assert.equal(first.backend, "antigravity-acp");
   assert.equal(first.messageCount, 0);
+  assert.equal(first.model.fastTier, undefined);
+  assert.equal(first.fastMode, undefined);
   assert.equal(calls[1].params.mcpServers[0].name, "fixture");
   assert.equal(calls[1].params._meta.antigravity.systemPrompt.append, "fixture");
   assert.equal((await command("get_available_models")).models.length, 2);
@@ -88,7 +90,7 @@ test("ACP handles split Unicode, mode approval, dynamic tools and restores sessi
   await command("set_session_name", { name: "中文项目" });
   await command("set_model", { modelId: "gemini-4-carbon" });
   await command("set_thinking_level", { level: "medium" });
-  await command("set_fast_mode", { modelId: "gemini-4-carbon", enabled: true });
+  assert.equal((await client.sendCommand({ type: "set_fast_mode", modelId: "gemini-4-carbon", enabled: true })).success, false);
   assert.ok(!fs.existsSync(first.sessionFile));
   assert.equal((await command("set_acp_mode", { mode: "plan" })).mode, "plan");
   assert.equal((await command("set_acp_mode", { mode: "inherit" })).effectiveMode, "default");
@@ -133,14 +135,14 @@ test("ACP handles split Unicode, mode approval, dynamic tools and restores sessi
   assert.equal((await command("sync_acp_orchestration")).preservedHistory, true);
   assert.equal((await command("get_session_stats")).totalMessages, count);
   await command("new_session");
-  assert.equal((await command("get_state")).fastMode, false);
+  assert.equal((await command("get_state")).fastMode, undefined);
   await command("switch_session", { sessionPath: first.sessionFile });
   const state = await command("get_state");
   assert.equal(state.sessionName, "订单项目");
   assert.equal(state.model.id, "gemini-4-carbon");
-  assert.equal(state.thinkingLevel, "low");
-  assert.equal(state.fastMode, true);
-  assert.equal((await command("set_fast_mode", { modelId: state.model.id, enabled: false })).thinkingLevel, "medium");
+  assert.equal(state.thinkingLevel, "medium");
+  assert.equal(state.model.fastTier, undefined);
+  assert.equal((await client.sendCommand({ type: "set_fast_mode", modelId: state.model.id, enabled: false })).success, false);
   assert.equal((await client.sendCommand({ type: "fork" })).success, false);
   assert.equal((await client.sendCommand({ type: "unknown" })).success, false);
   await client.transcript.flush();

@@ -117,6 +117,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
     ipcRenderer.on("codexRemote:changed", listener);
     return () => ipcRenderer.removeListener("codexRemote:changed", listener);
   },
+  remoteHosts: (request) => ipcRenderer.invoke("remoteHosts:request", request),
   remoteControlStatus: () => ipcRenderer.invoke("remoteControl:status"),
   remoteControlConfigure: (config) => ipcRenderer.invoke("remoteControl:configure", config),
   remoteControlStart: () => ipcRenderer.invoke("remoteControl:start"),

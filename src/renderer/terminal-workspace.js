@@ -17,6 +17,7 @@ export default (() => {
   const STORE = {
     termTheme: "piDesktop.tw.themeMode",
     defaultProfile: "piDesktop.tw.defaultProfile",
+    defaultProfileAgyInit: "piDesktop.tw.defaultProfileAgyInit",
     sidebarOpen: "piDesktop.tw.sidebarOpen",
     rightDrawerTab: "piDesktop.tw.rightDrawerTab",
     rightDrawerWidth: "piDesktop.tw.rightDrawerWidth",
@@ -451,6 +452,7 @@ export default (() => {
       `</div>`;
 
     bindShellEvents(root);
+    syncNewTabButtonTip();
 
     resizeObserver = new ResizeObserver(() => scheduleFitAll());
     const canvas = root.querySelector("#tw-canvas");
@@ -563,7 +565,7 @@ export default (() => {
   function bindShellEvents(root) {
     root.querySelector("#tw-sidebar-btn").addEventListener("click", () => toggleSidebar());
     root.querySelector("#tw-new-tab").addEventListener("click", () => {
-      createTab({ profileId: readStore(STORE.defaultProfile, "") || defaultProfileId });
+      createTab({ profileId: activeDefaultProfileId() });
     });
 
     root.querySelector("#tw-profile-btn").addEventListener("click", (event) => {
@@ -687,7 +689,9 @@ export default (() => {
         const pid = localBtn.dataset.twProfile;
         const asSplit = event.shiftKey;
         closeProfileMenu();
+        writeStore(STORE.defaultProfileAgyInit, "1");
         writeStore(STORE.defaultProfile, pid);
+        syncNewTabButtonTip();
         if (asSplit && activePane()) splitActivePane("horizontal", { profileId: pid });
         else createTab({ profileId: pid });
         return;
@@ -916,6 +920,30 @@ export default (() => {
   // Shell Profiles、SSH 主机与工作流加载
   // ---------------------------------------------------------------------------
 
+  function activeDefaultProfileId() {
+    const saved = readStore(STORE.defaultProfile, "");
+    if (saved && (!profiles.length || profiles.some((p) => p.id === saved))) return saved;
+    return defaultProfileId || profiles[0]?.id || "";
+  }
+
+  function preferredShellProfileId() {
+    const saved = readStore(STORE.defaultProfile, "");
+    const savedProfile = saved ? profiles.find((p) => p.id === saved) : null;
+    if (savedProfile && savedProfile.kind !== "agent") return savedProfile.id;
+    const shellProfile = profiles.find((p) => p.kind !== "agent");
+    return shellProfile?.id || defaultProfileId || "";
+  }
+
+  function syncNewTabButtonTip() {
+    const btn = panel()?.querySelector("#tw-new-tab");
+    if (!btn) return;
+    const pid = activeDefaultProfileId();
+    const profile = profiles.find((p) => p.id === pid);
+    const tip = profile ? `新建 ${profile.label} 终端` : "新建终端标签页";
+    btn.setAttribute("data-tip", tip);
+    btn.setAttribute("aria-label", tip);
+  }
+
   async function refreshProfiles() {
     if (!api || typeof api.terminalProfiles !== "function") return;
     try {
@@ -923,6 +951,11 @@ export default (() => {
       if (res && res.ok && Array.isArray(res.profiles)) {
         profiles = res.profiles;
         defaultProfileId = res.defaultProfileId || (profiles[0]?.id || "");
+        if (profiles.some((p) => p.id === "agy") && readStore(STORE.defaultProfileAgyInit, "") !== "1") {
+          writeStore(STORE.defaultProfileAgyInit, "1");
+          writeStore(STORE.defaultProfile, "");
+        }
+        syncNewTabButtonTip();
         if (profileMenuOpen) renderProfileMenu();
       }
     } catch {
@@ -979,14 +1012,21 @@ export default (() => {
   function renderProfileMenu() {
     const menu = panel()?.querySelector("#tw-profile-menu");
     if (!menu) return;
-    const activeDefault = readStore(STORE.defaultProfile, "") || defaultProfileId;
+    const activeDefault = activeDefaultProfileId();
+    const hasAgent = profiles.some((p) => p.kind === "agent");
     const localRows = profiles.length
       ? profiles.map((p) => {
         const isDef = p.id === activeDefault;
+        const isAgent = p.kind === "agent" || p.icon === "agent";
+        const iconHtml = isAgent ? ICONS.agent : ICONS.terminal;
+        const subtitle = p.description || (p.supportsIntegration ? "Shell 集成 · OSC 133" : "基础终端");
+        const badgeHtml = isDef
+          ? `<span class="tw-menu-badge">默认</span>`
+          : (isAgent ? `<span class="tw-menu-badge tw-badge-agent">CLI</span>` : "");
         return `<button type="button" class="tw-menu-item${isDef ? " active" : ""}" role="menuitem" data-tw-profile="${esc(p.id)}">` +
-          `<span class="tw-menu-icon">${ICONS.terminal}</span>` +
-          `<span class="tw-menu-copy"><strong>${esc(p.label)}</strong><span>${p.supportsIntegration ? "Shell 集成 · OSC 133" : "基础终端"}</span></span>` +
-          (isDef ? `<span class="tw-menu-badge">默认</span>` : "") +
+          `<span class="tw-menu-icon${isAgent ? " is-agent" : ""}">${iconHtml}</span>` +
+          `<span class="tw-menu-copy"><strong>${esc(p.label)}</strong><span>${esc(subtitle)}</span></span>` +
+          badgeHtml +
           `</button>`;
       }).join("")
       : `<div class="tw-menu-empty">未检测到本地 Shell</div>`;
@@ -1013,8 +1053,12 @@ export default (() => {
       `<span class="tw-menu-badge tw-badge-swarm">蜂群</span>` +
       `</button>`;
 
+    const localCaption = hasAgent
+      ? "本地终端（Shift 点击可分屏打开）"
+      : "本地 Shell（Shift 点击可分屏打开）";
+
     menu.innerHTML =
-      `<div class="tw-menu-caption">本地 Shell（Shift 点击可分屏打开）</div>` +
+      `<div class="tw-menu-caption">${localCaption}</div>` +
       localRows +
       sshRows +
       swarmRows;
@@ -1106,7 +1150,7 @@ export default (() => {
     if (next) return activateTab(next.id);
     renderActiveLayout();
     if (!tabs.length && visible) {
-      createTab({ profileId: readStore(STORE.defaultProfile, "") || defaultProfileId });
+      createTab({ profileId: activeDefaultProfileId() });
     }
   }
 
@@ -1199,7 +1243,7 @@ export default (() => {
     const inheritedCwd = options.cwd || (current.kind === "local" ? current.stream.cwd : currentProjectCwd());
     const inheritedProfile = options.sshConnectionId
       ? ""
-      : (options.profileId || current.profileId || readStore(STORE.defaultProfile, "") || defaultProfileId);
+      : (options.profileId || current.profileId || activeDefaultProfileId());
     const nextPane = await createPane(tab.id, {
       ...options,
       cwd: inheritedCwd,
@@ -1699,6 +1743,7 @@ export default (() => {
     let shellLabel = "终端";
     let profileId = options.profileId || "";
     let integration = "";
+    let initialCommand = "";
     let windowsPty = null;
     let sshMeta = null;
 
@@ -1757,19 +1802,21 @@ export default (() => {
       shellLabel = res.shell || "终端";
       profileId = res.profileId || profileId;
       integration = res.integration || "";
+      initialCommand = typeof res.initialCommand === "string" ? res.initialCommand.trim() : "";
       if (integration) setSuggestMode(res.suggest);
       windowsPty = res.windowsPty || null;
       if (res.runtimeLabel) options._runtimeLabel = res.runtimeLabel;
       if (!pendingLocalData.has(sessionId)) pendingLocalData.set(sessionId, "");
     }
 
+    const isAgentPane = !isSsh && (profileId === "agy" || isAgyCommandText(initialCommand));
     const el = document.createElement("div");
     el.className = "tw-pane";
     el.dataset.paneId = paneId;
     el.innerHTML =
       `<div class="tw-pane-head" data-pane-head>` +
       `  <div class="tw-pane-meta">` +
-      `    <span class="tw-pane-shell${isSsh ? " is-ssh" : ""}">${isSsh ? ICONS.ssh : ICONS.terminal}<span>${esc(shellLabel)}</span></span>` +
+      `    <span class="tw-pane-shell${isSsh ? " is-ssh" : (isAgentPane ? " is-agent" : "")}">${isSsh ? ICONS.ssh : (isAgentPane ? ICONS.agent : ICONS.terminal)}<span>${esc(shellLabel)}</span></span>` +
       `    <span class="tw-pane-cwd" data-pane-cwd title="${esc(cwd)}">${esc(shortDir(cwd))}</span>` +
       `    <span class="tw-pane-branch hidden" data-pane-branch></span>` +
       `    <span class="tw-pane-status hidden" data-pane-status></span>` +
@@ -1969,6 +2016,10 @@ export default (() => {
     panes.set(paneId, pane);
     if (isSsh) panesBySshSession.set(sessionId, pane);
     else panesByLocalSession.set(sessionId, pane);
+
+    if (!isSsh && initialCommand) {
+      pane.stream.beginSubmittedCommand(initialCommand);
+    }
 
     const earlyMap = isSsh ? pendingSshData : pendingLocalData;
     const earlyData = earlyMap.get(sessionId);
@@ -2639,7 +2690,7 @@ export default (() => {
       scheduleAgentIdleCheck(pane);
     }
 
-    if (!pane.stream.hasIntegration && pane.stream.activeBlock && pane.stream.activeBlock.status === "running") {
+    if (!pane.stream.hasIntegration && !pane.agentActivity && pane.stream.activeBlock && pane.stream.activeBlock.status === "running") {
       clearTimeout(pane.idleTimer);
       pane.idleTimer = setTimeout(() => {
         pane.stream.markIdleFallback();
@@ -3458,7 +3509,7 @@ export default (() => {
     const targetCwd = options.cwd || (current && current.kind === "local" ? current.stream?.cwd : "") || currentProjectCwd();
     const tab = await createTab({
       cwd: targetCwd || undefined,
-      profileId: options.profileId || readStore(STORE.defaultProfile, "") || defaultProfileId,
+      profileId: options.profileId || preferredShellProfileId(),
     });
     if (!tab) return null;
     if (options.title) {
@@ -4441,7 +4492,7 @@ export default (() => {
       await createTab(options);
     } else if (!tabs.length) {
       if (!initialTabPromise) {
-        initialTabPromise = createTab({ profileId: readStore(STORE.defaultProfile, "") || defaultProfileId })
+        initialTabPromise = createTab({ profileId: activeDefaultProfileId() })
           .finally(() => { initialTabPromise = null; });
       }
       await initialTabPromise;

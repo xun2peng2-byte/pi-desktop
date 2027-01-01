@@ -180,7 +180,7 @@ function registerShutdown(options) {
         () => s.devReloader?.stop(), () => s.piMaintenance?.shutdown(),
         () => s.frontendPackager?.shutdown(), () => s.sitePublisher?.shutdown(),
         () => s.automation?.shutdown(), () => s.piWorkerManager?.shutdown(),
-        () => s.remoteControl?.shutdown(), () => s.terminalSwarm?.shutdown(),
+        () => s.remoteControl?.shutdown(), () => s.remotePc?.shutdown(), () => s.terminalSwarm?.shutdown(),
         () => s.terminalManager?.killAll(), () => s.channelManager?.killAllChannels(),
         () => s.dbManager?.shutdown(), () => s.visionBridge?.shutdown(),
         () => s.browserManager?.close(), () => s.imageGenerationBridge?.shutdown(),

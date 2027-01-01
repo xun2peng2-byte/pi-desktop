@@ -816,7 +816,7 @@ window.ChatFind = (() => {
 // 这些模块在加载时就绑好各自的按钮/弹层监听，所以拦下首次点击、加载完再重放。
 // ---------------------------------------------------------------------------
 const SSH_PANEL_PATHS = ["styles-ssh.css", "ssh-suggest.js", "ssh-manager.js"];
-const REMOTE_CONTROL_PATHS = ["styles-remote-control.css", "remote-control.js"];
+const REMOTE_CONTROL_PATHS = ["styles-remote-control.css", "remote-hosts.js", "remote-control.js"];
 const TERMINAL_PANEL_PATHS = ["styles-terminal.css", "terminal-unicode.js", "terminal-xterm.js", "terminal-clipboard.js", "terminal-prompt.js", "terminal-suggest.js", "terminal-panel.js"];
 
 let terminalPanelReady = null;
