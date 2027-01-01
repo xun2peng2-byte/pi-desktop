@@ -194,6 +194,7 @@ body.col-resizing-inspector * { cursor: col-resize !important; }
 .session-inspector-progress i { position: absolute; inset: 0 auto 0 0; display: block; background: var(--green); }
 .session-inspector-todo { display: flex; flex-direction: column; gap: 8px; padding: 11px 12px; font-size: var(--fs-sm); }
 .session-inspector-todo .todo-row { align-items: flex-start; }
+.session-inspector-todo .todo-priority { margin-top: 6px; }
 .session-inspector-todo .todo-af { display: block; margin-top: 1px; font-size: var(--fs-xs); }
 .session-inspector-todo .todo-af::before { content: ""; }
 
@@ -247,7 +248,7 @@ body.col-resizing-inspector * { cursor: col-resize !important; }
 }
 .session-inspector-tool-icon svg { width: 13px; height: 13px; fill: currentColor; }
 .session-inspector-tool-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
-.session-inspector-tool-title { display: flex; align-items: center; gap: 6px; color: var(--text); font-size: var(--fs-sm); font-weight: 650; }
+.session-inspector-tool-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--text); font-size: var(--fs-sm); font-weight: 650; }
 .session-inspector-tool-status { display: inline-flex; align-items: center; gap: 4px; flex: none; color: var(--text-faint); font-size: var(--fs-xs); font-weight: 500; }
 .session-inspector-tool-status.running { color: var(--yellow); }
 .session-inspector-tool-status.done { color: var(--green); }

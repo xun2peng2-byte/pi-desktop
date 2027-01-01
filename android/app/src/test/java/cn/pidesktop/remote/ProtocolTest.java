@@ -37,9 +37,44 @@ public class ProtocolTest {
         assertEquals(host.device, new Wire.Host(host.saved(), true).device);
         for (String bad : new String[]{"", "PI123456", "https://example.invalid/#pair=broken",
                 good.replace("https:", "http:"), url("ws://example.invalid/ws"),
+                url("ws://8.8.8.8:8787/ws"), url("ws://172.32.0.1:8787/ws"),
                 url("wss://user:pass@example.invalid/ws"), url("https://example.invalid/ws")}) {
             assertThrows(Exception.class, () -> Wire.Host.fromLink(bad));
         }
+    }
+
+    @Test public void acceptsPrivateLanRelayUrlsAndPersistsCandidates() throws Exception {
+        byte[] secret = new byte[32];
+        Arrays.fill(secret, (byte) 7);
+        JSONArray relayUrls = new JSONArray()
+                .put("ws://192.168.1.42:8787/pi-desktop/remote-ws")
+                .put("ws://10.0.0.5:8787/ws")
+                .put("ws://172.16.4.9:8787/ws")
+                .put("ws://127.0.0.1:8787/ws")
+                .put("ws://169.254.1.2:8787/ws")
+                .put("ws://[::1]:8787/ws")
+                .put("ws://example.invalid/ws") // public ws:// must be dropped!
+                .put("wss://sub.superlower.bond/pi-desktop/remote-ws");
+        String payload = obj("sessionId", "abcdefghijklmnOP1234_567", "hostName", "局域网电脑",
+                "relayUrl", "wss://sub.superlower.bond/pi-desktop/remote-ws",
+                "relayUrls", relayUrls,
+                "secret", Wire.encode(secret)).toString();
+        Wire.Host host = Wire.Host.fromLink("https://example.invalid/remote/#pair=" + Wire.encode(Wire.utf8(payload)));
+        assertEquals("wss://sub.superlower.bond/pi-desktop/remote-ws", host.relay);
+        assertEquals(7, host.relays.size());
+        assertEquals("ws://192.168.1.42:8787/pi-desktop/remote-ws", host.relays.get(0));
+        assertFalse(host.relays.contains("ws://example.invalid/ws"));
+
+        Wire.Host restored = new Wire.Host(host.saved(), true);
+        assertEquals(host.relays, restored.relays);
+
+        // Private LAN ws:// can also be the sole relayUrl.
+        Wire.Host lanOnly = Wire.Host.fromLink(url("ws://192.168.10.8:9000/ws"));
+        assertEquals("ws://192.168.10.8:9000/ws", lanOnly.relay);
+        assertTrue(Wire.Host.isPrivateLanHost("localhost"));
+        assertTrue(Wire.Host.isPrivateLanHost("[fe80::1]"));
+        assertFalse(Wire.Host.isPrivateLanHost("172.15.0.1"));
+        assertFalse(Wire.Host.isPrivateLanHost("172.32.0.1"));
     }
 
     @Test public void decryptNodeFixtureAndIgnoreReplayedId() throws Exception {

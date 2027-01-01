@@ -2,6 +2,8 @@ package cn.pidesktop.remote;
 
 import android.annotation.SuppressLint;
 import android.content.res.Configuration;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -10,22 +12,33 @@ import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 
+import androidx.annotation.NonNull;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsAnimationCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.drawerlayout.widget.DrawerLayout;
 
+import java.util.List;
+
 import static cn.pidesktop.remote.Ui.M;
 
-/** The page with its sidebar, which slides in on phones and stays visible on large screens. */
+/**
+ * The page with its sidebar: slides in on phones (min(320dp, 82% width)) and stays pinned on
+ * >=840dp tablets, with smooth 1:1 IME keyboard inset animation via WindowInsetsAnimationCompat.
+ */
 final class Navigator {
-    private static final int SIDE_WIDTH = 320, SIDE_MARGIN = 56, PAGE_WIDTH = 760;
+    private static final int SIDE_WIDTH = 320, PAGE_WIDTH = 760;
+    private static final float SIDE_WIDTH_RATIO = 0.82f;
     private static final int PINNED_WIDTH = 840, PINNED_HEIGHT = 480;
     final LinearLayout layout, page;
-    private final LinearLayout side;
+    private final SideContainer side;
     private final DrawerLayout drawer;
     private final MainActivity a;
     private boolean pinned;
+    private boolean imeAnimating;
+    private Insets lastSystemEdges = Insets.NONE;
+    private int lastImeBottom;
 
     Navigator(MainActivity activity) {
         a = activity;
@@ -35,7 +48,8 @@ final class Navigator {
         drawer = new DrawerLayout(a);
         page = new Page();
         page.setOrientation(LinearLayout.VERTICAL);
-        side = column();
+        side = new SideContainer();
+        side.setOrientation(LinearLayout.VERTICAL);
         // Taps between the rows must not reach the page below.
         side.setClickable(true);
         drawer.addView(page, new DrawerLayout.LayoutParams(M, M));
@@ -51,10 +65,73 @@ final class Navigator {
             if (r - l != or - ol) ViewCompat.requestApplyInsets(layout);
         });
         ViewCompat.setOnApplyWindowInsetsListener(layout, (view, insets) -> {
-            pad(insets.getInsets(WindowInsetsCompat.Type.systemBars()
-                    | WindowInsetsCompat.Type.ime() | WindowInsetsCompat.Type.displayCutout()));
+            lastSystemEdges = insets.getInsets(WindowInsetsCompat.Type.systemBars()
+                    | WindowInsetsCompat.Type.displayCutout());
+            if (!imeAnimating) {
+                lastImeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom;
+            }
+            applyPadding(lastSystemEdges, Math.max(lastSystemEdges.bottom, lastImeBottom));
             return insets;
         });
+        ViewCompat.setWindowInsetsAnimationCallback(layout, new WindowInsetsAnimationCompat.Callback(
+                WindowInsetsAnimationCompat.Callback.DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+            @Override public void onPrepare(@NonNull WindowInsetsAnimationCompat animation) {
+                if ((animation.getTypeMask() & WindowInsetsCompat.Type.ime()) != 0) {
+                    imeAnimating = true;
+                }
+            }
+
+            @NonNull
+            @Override public WindowInsetsCompat onProgress(
+                    @NonNull WindowInsetsCompat insets,
+                    @NonNull List<WindowInsetsAnimationCompat> runningAnimations) {
+                Insets sys = insets.getInsets(WindowInsetsCompat.Type.systemBars()
+                        | WindowInsetsCompat.Type.displayCutout());
+                int ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom;
+                lastSystemEdges = sys;
+                lastImeBottom = ime;
+                applyPadding(sys, Math.max(sys.bottom, ime));
+                return insets;
+            }
+
+            @Override public void onEnd(@NonNull WindowInsetsAnimationCompat animation) {
+                if ((animation.getTypeMask() & WindowInsetsCompat.Type.ime()) != 0) {
+                    imeAnimating = false;
+                    WindowInsetsCompat rootInsets = ViewCompat.getRootWindowInsets(layout);
+                    if (rootInsets != null) {
+                        lastSystemEdges = rootInsets.getInsets(WindowInsetsCompat.Type.systemBars()
+                                | WindowInsetsCompat.Type.displayCutout());
+                        lastImeBottom = rootInsets.getInsets(WindowInsetsCompat.Type.ime()).bottom;
+                        applyPadding(lastSystemEdges, Math.max(lastSystemEdges.bottom, lastImeBottom));
+                    }
+                }
+            }
+        });
+    }
+
+    /** Drawer surface with distinct drawerBg and a crisp 1dp right hairline border. */
+    private final class SideContainer extends LinearLayout {
+        private final Paint borderPaint = new Paint();
+
+        SideContainer() {
+            super(a);
+            borderPaint.setStyle(Paint.Style.FILL);
+        }
+
+        void applyTheme() {
+            if (a.ui == null) return;
+            setBackgroundColor(a.ui.drawerBg);
+            borderPaint.setColor(a.ui.hairline);
+            invalidate();
+        }
+
+        @Override protected void dispatchDraw(Canvas canvas) {
+            super.dispatchDraw(canvas);
+            if (a.ui == null) return;
+            int w = getWidth(), h = getHeight();
+            int stroke = Math.max(1, a.ui.dp(1));
+            canvas.drawRect(w - stroke, 0, w, h, borderPaint);
+        }
     }
 
     /** A swipe to the right opens the sidebar from anywhere, since the screen edge belongs to the back gesture. */
@@ -102,25 +179,26 @@ final class Navigator {
         return false;
     }
 
-    private LinearLayout column() {
-        LinearLayout column = new LinearLayout(a);
-        column.setOrientation(LinearLayout.VERTICAL);
-        return column;
-    }
-
-    private void pad(Insets edges) {
+    private void applyPadding(Insets edges, int bottom) {
         int gutter = a.ui == null ? 0 : Math.max(0, (page.getWidth() - a.ui.dp(PAGE_WIDTH)) / 2);
-        page.setPadding(Math.max(pinned ? 0 : edges.left, gutter), edges.top, Math.max(edges.right, gutter), edges.bottom);
+        page.setPadding(Math.max(pinned ? 0 : edges.left, gutter), edges.top, Math.max(edges.right, gutter), bottom);
         side.setPadding(edges.left, edges.top, 0, edges.bottom);
     }
 
+    void refreshTheme() {
+        if (a.ui == null) return;
+        drawer.setScrimColor(a.ui.scrim);
+        side.applyTheme();
+    }
+
     boolean pinned() { return pinned; }
+    boolean isOpen() { return drawable() && drawer.isDrawerVisible(side); }
 
     /** Null hides the sidebar until a computer is selected. */
     void sidebar(View content) {
         side.removeAllViews();
         if (content != null) {
-            side.setBackgroundColor(a.ui.bg);
+            refreshTheme();
             side.addView(content, new LinearLayout.LayoutParams(M, M));
         }
         arrange(a.getResources().getConfiguration());
@@ -135,10 +213,13 @@ final class Navigator {
         }
         drawer.setDrawerLockMode(available && !pinned ? DrawerLayout.LOCK_MODE_UNLOCKED : DrawerLayout.LOCK_MODE_LOCKED_CLOSED);
         if (available) {
-            int width = a.ui.dp(Math.min(SIDE_WIDTH, config.screenWidthDp - SIDE_MARGIN));
+            int screenPx = a.getResources().getDisplayMetrics().widthPixels;
+            int maxPx = a.ui.dp(SIDE_WIDTH);
+            int width = pinned ? maxPx : Math.min(maxPx, Math.round(screenPx * SIDE_WIDTH_RATIO));
             if (pinned) layout.addView(side, 0, new LinearLayout.LayoutParams(width, M));
             else drawer.addView(side, new DrawerLayout.LayoutParams(width, M, Gravity.START));
         }
+        refreshTheme();
         ViewCompat.requestApplyInsets(layout);
     }
 
@@ -147,6 +228,11 @@ final class Navigator {
     void open() {
         a.dismissKeyboard();
         if (drawable()) drawer.openDrawer(side);
+    }
+
+    void openImmediate() {
+        a.dismissKeyboard();
+        if (drawable()) drawer.openDrawer(side, false);
     }
 
     /** Returns whether the sidebar was covering the page. */

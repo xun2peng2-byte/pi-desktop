@@ -17,6 +17,7 @@ const META_CACHE_VERSION = 2;
 const SESSION_CONTENT_TYPES = new Set(["message", "custom_message", "branch_summary", "compaction"]);
 const META_BUFFER_FAST_LIMIT = 2 * 1024 * 1024;
 const SESSION_INFO_NEEDLE = Buffer.from('"session_info"');
+const SWARM_MODE_NEEDLE = Buffer.from('"swarm_mode_change"');
 const ROLE_KEY_NEEDLE = Buffer.from('"role"');
 const USER_ROLE_TAIL = Buffer.from('user"');
 const ASSISTANT_ROLE_TAIL = Buffer.from('assistant"');
@@ -346,6 +347,49 @@ async function sessionHasMessages(file) {
   }
 }
 
+function lastSwarmModeFromBuffer(buffer) {
+  let pos = buffer.lastIndexOf(SWARM_MODE_NEEDLE);
+  while (pos !== -1) {
+    const prevNl = buffer.lastIndexOf(10, pos);
+    const lineStart = prevNl === -1 ? 0 : prevNl + 1;
+    const nextNl = buffer.indexOf(10, pos);
+    const lineEnd = nextNl === -1 ? buffer.length : nextNl;
+    try {
+      const entry = JSON.parse(stripCr(buffer.subarray(lineStart, lineEnd)).toString("utf8"));
+      if (entry?.type === "swarm_mode_change" && typeof entry.enabled === "boolean") {
+        return entry.enabled;
+      }
+    } catch { /* ignore malformed/partial line */ }
+    if (prevNl <= 0) break;
+    pos = buffer.lastIndexOf(SWARM_MODE_NEEDLE, prevNl - 1);
+  }
+  return null;
+}
+
+async function readAcpSwarmMode(file) {
+  try {
+    const stat = await fsp.stat(file);
+    if (!stat.isFile() || stat.size <= 0) return null;
+    if (stat.size <= META_BUFFER_FAST_LIMIT) {
+      const raw = await fsp.readFile(file);
+      return lastSwarmModeFromBuffer(raw);
+    }
+    let last = null;
+    await scanLines(file, (line) => {
+      if (!line.length || !line.includes(SWARM_MODE_NEEDLE)) return;
+      try {
+        const entry = JSON.parse(line.toString("utf8"));
+        if (entry?.type === "swarm_mode_change" && typeof entry.enabled === "boolean") {
+          last = entry.enabled;
+        }
+      } catch { /* ignore */ }
+    }, { endExclusive: stat.size });
+    return last;
+  } catch {
+    return null;
+  }
+}
+
 /** 只读文件头取会话的 cwd 与后端信息（跨项目/跨后端重挂时用于拉起对应引擎） */
 async function readSessionHeader(file) {
   const stream = fs.createReadStream(file, { encoding: "utf8", start: 0, end: 4096 });
@@ -364,10 +408,15 @@ async function readSessionHeader(file) {
     const header = JSON.parse(first.split("\n")[0]);
     const backend = sessionBackend(header);
     const acpSessionId = header && header.acp && typeof header.acp.sessionId === "string" ? header.acp.sessionId : null;
+    let swarmMode = null;
+    if (backend === "antigravity-acp") {
+      swarmMode = await readAcpSwarmMode(file);
+    }
     return {
       cwd: header && header.cwd ? sessionPathMapper(header.cwd) : null,
       backend,
       acpSessionId,
+      ...(typeof swarmMode === "boolean" ? { swarmMode, lastSwarmMode: swarmMode } : {}),
     };
   } catch {
     return { cwd: null, backend: "pi", acpSessionId: null };

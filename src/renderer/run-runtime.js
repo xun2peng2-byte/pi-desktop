@@ -68,6 +68,8 @@ els.btnSound.addEventListener("click", () => {
 // --- 运行计时（pi CLI 的 Working... + 秒数） ---
 
 const RUN_PHASE_LABELS = Object.freeze({
+  connecting: "正在连接 Antigravity",
+  loading_session: "正在恢复会话",
   sending: "正在发送",
   starting: "准备中",
   thinking: "思考中",
@@ -79,6 +81,145 @@ const RUN_PHASE_LABELS = Object.freeze({
   finishing: "收尾中",
   background: "后台测试运行中",
 });
+
+function toTurnPhaseAttr(phase) {
+  if (phase === "connecting") return "connecting";
+  if (phase === "loading_session") return "loading_session";
+  if (phase === "tool") return "tool";
+  if (phase === "responding" || phase === "streaming") return "streaming";
+  if ((phase === "sending" || !phase) && (state.projectConnecting || state.sessionPreparing)) return "connecting";
+  return "thinking";
+}
+
+function syncPendingAssistantPhase(phase) {
+  const attr = toTurnPhaseAttr(phase);
+  const pending = state.pendingAssistantBlock;
+  if (pending && pending.el) {
+    pending.turnPhase = attr;
+    if (pending.el.dataset.turnPhase !== attr) pending.el.dataset.turnPhase = attr;
+    const labelEl = pending.phEl?.querySelector?.(".streaming-thought-label")
+      || pending.el.querySelector?.(".streaming-thought-label");
+    if (labelEl) {
+      const next = runPhaseLabel(phase || (attr === "connecting" ? "connecting" : "thinking"));
+      if (labelEl.textContent !== next) labelEl.textContent = next;
+    }
+  }
+  const active = state.currentAssistant;
+  if (active && active.streaming && active.el && active.el.dataset) {
+    if (active.el.dataset.turnPhase !== attr) active.el.dataset.turnPhase = attr;
+  }
+}
+
+function mountPendingAssistantShell({ file, clientMessageId = null, phase = "thinking" } = {}) {
+  if (typeof document === "undefined") return null;
+  removePendingAssistantBlock();
+  const attr = toTurnPhaseAttr(phase);
+  const block = {
+    kind: "assistant",
+    message: { role: "assistant", content: [] },
+    streaming: true,
+    status: "streaming",
+    pendingTurn: true,
+    turnPhase: attr,
+    clientMessageId,
+    __file: file,
+  };
+  state.pendingAssistantBlock = block;
+  appendBlock(block, { reveal: true });
+  if (block.el) {
+    block.el.classList.remove("assistant-without-prose");
+    block.el.classList.add("is-streaming", "is-pending-turn");
+    block.el.dataset.turnPhase = attr;
+    syncPendingAssistantPhase(phase);
+  }
+  return block;
+}
+
+function removePendingAssistantBlock(target = null) {
+  const block = target || state.pendingAssistantBlock;
+  if (!block) return;
+  if (state.pendingAssistantBlock === block) state.pendingAssistantBlock = null;
+  if (!block.pendingTurn) return;
+  const idx = state.blocks.indexOf(block);
+  if (idx >= 0) state.blocks.splice(idx, 1);
+  if (block.el) block.el.remove();
+}
+
+function upgradePendingAssistantBlock(message, meta = {}) {
+  const block = state.pendingAssistantBlock;
+  if (!block || !block.pendingTurn || !state.blocks.includes(block)) return null;
+  state.pendingAssistantBlock = null;
+  block.pendingTurn = false;
+  block.message = message;
+  block.streaming = true;
+  block.runId = meta.runId || state.request?.runId || null;
+  block.status = "streaming";
+  if (block.el) {
+    block.el.classList.remove("is-pending-turn");
+    block.el.classList.add("is-streaming");
+    block.el.dataset.turnPhase = toTurnPhaseAttr(state.runPhase || "thinking");
+  }
+  state.currentAssistant = block;
+  return block;
+}
+
+function mountOptimisticTurn(item, { file = state.activeFile, phase = "thinking", reveal = true } = {}) {
+  const rawMessage = String(item.message || "").trim();
+  const parsed = parseUserMessage(rawMessage);
+  const optimisticUserBlock = {
+    kind: "user",
+    text: parsed.text || item.rawText || "",
+    rawText: rawMessage,
+    images: (item.images || []).map((img) => ({ mimeType: img.mimeType, data: img.data })),
+    databaseRefs: parsed.databaseReferences,
+    contextRefs: parsed.contextReferences,
+    entryId: null,
+    ts: Date.now(),
+    clientMessageId: item.clientMessageId,
+    status: "sending",
+    __optimistic: true,
+    __file: file,
+  };
+  closeCurrentActivityGroup();
+  collapseDeferredTurnProcesses();
+  appendBlock(optimisticUserBlock, { reveal });
+  state.pendingUserBlocks = state.pendingUserBlocks || [];
+  state.pendingUserBlocks.push(optimisticUserBlock);
+  setRequestStatus("sending", { clientMessageId: item.clientMessageId, runId: null, error: null });
+  setRunPhase(phase);
+  const assistantBlock = mountPendingAssistantShell({
+    file,
+    clientMessageId: item.clientMessageId,
+    phase,
+  });
+  optimisticUserBlock.__pendingAssistant = assistantBlock;
+  if (window.__piChatPerf) window.__piChatPerf.markUiFeedback();
+  const turn = { userBlock: optimisticUserBlock, assistantBlock };
+  item.__optimisticTurn = turn;
+  return turn;
+}
+
+function removeOptimisticTurn(turn) {
+  if (!turn) return;
+  if (turn.assistantBlock) removePendingAssistantBlock(turn.assistantBlock);
+  if (turn.userBlock) removePendingUserBlock(turn.userBlock);
+}
+
+function rekeyOptimisticTurn(fromFile, toFile) {
+  if (!toFile || fromFile === toFile) return false;
+  let moved = false;
+  for (const block of state.pendingUserBlocks || []) {
+    if (block && block.__file === fromFile) {
+      block.__file = toFile;
+      moved = true;
+    }
+  }
+  if (state.pendingAssistantBlock && state.pendingAssistantBlock.__file === fromFile) {
+    state.pendingAssistantBlock.__file = toFile;
+    moved = true;
+  }
+  return moved;
+}
 
 function setRequestStatus(status, patch = {}) {
   const prev = state.request || { status: "idle", runId: null, clientMessageId: null, error: null, updatedAt: 0 };
@@ -113,8 +254,10 @@ function setRunPhase(phase, { startedAt = null } = {}) {
     state.runStarts.set(state.activeFile, startedAt);
     state.runStartedAt = startedAt;
   }
+  syncPendingAssistantPhase(state.runPhase);
   refreshStreamingThought();
   updateRunIndicator();
+  if (typeof updateChatScrollButton === "function") updateChatScrollButton(undefined, undefined, { phaseOnly: true });
 }
 
 function startRunTimer() {
@@ -322,29 +465,48 @@ function resolveBusySendMode(complementary) {
   return preferred === "queue" ? "steer" : "queue";
 }
 
+function isAcpBackendSession() {
+  return state.session?.backend === "antigravity-acp";
+}
+
+function busySendLabel(mode) {
+  if (mode === "steer" && isAcpBackendSession()) return "中断并追问";
+  return SendMode.LABELS[mode] || mode;
+}
+
 function updateSendButtonTip() {
   if (!els.btnSend) return;
   let tip = "发送（Enter）";
   const commandDraft = els.input?.value.trim().startsWith("/");
+  const acp = isAcpBackendSession();
   let busyMode = "";
   if (state.isStreaming && !commandDraft) {
     const enter = resolveBusySendMode(false);
     const other = resolveBusySendMode(true);
     busyMode = enter;
-    tip = `${SendMode.LABELS[enter]}（Enter）` + (other !== enter ? ` · Ctrl+Enter ${SendMode.LABELS[other]}` : "");
+    tip = `${busySendLabel(enter)}（Enter）` + (other !== enter ? ` · Ctrl+Enter ${busySendLabel(other)}` : "");
   }
   if (busyMode && els.btnSend.dataset.busyMode !== busyMode) els.btnSend.dataset.busyMode = busyMode;
   else if (!busyMode && els.btnSend.dataset.busyMode) delete els.btnSend.dataset.busyMode;
   els.composerSendMode.hidden = !busyMode || els.btnSend.classList.contains("hidden") || els.btnSend.disabled;
-  if (!els.composerSendMode.hidden) {
+  if (!els.composerSendMode.hidden && els.composerSendMode.children) {
     for (const button of els.composerSendMode.children) {
       button.setAttribute("aria-pressed", String(button.dataset.mode === busyMode));
+      if (button.dataset.mode === "steer") {
+        const nextText = acp ? "中断并追问" : "补充本轮";
+        const nextTip = acp ? "中断当前生成后在原会话继续追问" : "当前步骤结束后补充要求，不中断本轮";
+        if (button.textContent !== nextText) button.textContent = nextText;
+        if (button.dataset.tip !== nextTip) {
+          if (typeof PiTooltip !== "undefined" && typeof PiTooltip.setText === "function") PiTooltip.setText(button, nextTip);
+          else button.dataset.tip = nextTip;
+        }
+      }
     }
   }
   if (els.input && !(window.PlanMode && typeof PlanMode.isOn === "function" && PlanMode.isOn())) {
     const isArchived = !!(state.activeFile && state.archived && state.archived.has(state.activeFile));
     const placeholder = state.isStreaming
-      ? (steerAvailable() && queueState().items.length ? PiPlatform.shortcutText("继续输入… Ctrl+Enter 将排队消息全部插话发送") : "继续输入，补充要求或下一步任务…")
+      ? (steerAvailable() && queueState().items.length ? PiPlatform.shortcutText(acp ? "继续输入… Ctrl+Enter 中断并发送排队消息" : "继续输入… Ctrl+Enter 将排队消息全部插话发送") : "继续输入，补充要求或下一步任务…")
       : isArchived
         ? "发送新消息以恢复并继续会话…"
         : "发送消息，@ 引用 · / 命令";
@@ -384,6 +546,7 @@ function queueState() {
   // 保留最后一次在前台看到的模型能力，后台续发不能借用别的会话的设置。
   qs.autoThinking = !!(state.autoThinking && state.session?.model?.reasoning);
   qs.levels = state.thinkingLevels;
+  qs.backend = state.session?.backend || "";
   qs.supportsImages = !Array.isArray(state.session?.model?.input) || state.session.model.input.includes("image");
   return qs;
 }
@@ -435,7 +598,10 @@ function queueItemChip(item, qs) {
       `</div>`;
   }
   let primary;
-  if (steerAvailable()) primary = `<button class="queue-act jump" data-act="steer" data-tip="${state.session?.backend === "antigravity-acp" ? "中断生成后在原会话继续" : "在当前步骤结束后插入这条消息"}">插话</button>`;
+  if (steerAvailable()) {
+    const acp = isAcpBackendSession();
+    primary = `<button class="queue-act jump" data-act="steer" data-tip="${acp ? "中断当前生成后在原会话继续追问" : "在当前步骤结束后插入这条消息"}">${acp ? "中断追问" : "插话"}</button>`;
+  }
   if (state.isStreaming) primary = (primary || "") + `<button class="queue-act jump" data-act="jump" data-tip="立即终止当前回复并发送此消息">插队</button>`;
   else if (qs.sending || qs.stopping) primary = '<button class="queue-act jump" data-act="jump" disabled>等待中</button>';
   else primary = `<button class="queue-act jump" data-act="jump" data-tip="立即发送">发送</button>`;
@@ -584,6 +750,10 @@ async function sendMessageCommand(cmd) {
 
 function removePendingUserBlock(block) {
   if (!block) return;
+  if (block.__pendingAssistant) {
+    removePendingAssistantBlock(block.__pendingAssistant);
+    block.__pendingAssistant = null;
+  }
   const pending = block.__local ? state.pendingVisionBlocks : state.pendingUserBlocks;
   const pendingIndex = pending?.indexOf(block) ?? -1;
   if (pendingIndex < 0) return; // message_start 已接管
@@ -649,7 +819,9 @@ async function dispatchQueueItem(item, reveal, sendFile, qs, submission) {
   const isSlash = typeof message === "string" && message.trim().startsWith("/");
 
   const foreground = sendFile === state.activeFile;
-  if (foreground && window.__piChatPerf) window.__piChatPerf.begin(clientMessageId);
+  if (foreground && window.__piChatPerf && window.__piChatPerf.last?.clientMessageId !== clientMessageId) {
+    window.__piChatPerf.begin(clientMessageId);
+  }
 
   // 所选模型无识图能力：先把用户消息（含图片）本地渲染出来，识图在后台进行，
   // 完成后把描述拼进消息再发给会话所选模型——像真识图模型一样无感（会话模型不变）
@@ -688,49 +860,47 @@ async function dispatchQueueItem(item, reveal, sendFile, qs, submission) {
     pendingVisionBlock.rawText = message.trim();
     if (state.activeFile === sendFile) rerenderUserBlock(pendingVisionBlock);
   } else if (!isSlash && sendFile === state.activeFile) {
-    // 乐观展示用户消息：发送瞬间即在聊天流中可见，不等待 RPC 回环；后续由 message_start(user) 原位接管不重复。
-    const parsed = parseUserMessage(String(message || "").trim());
-    optimisticUserBlock = {
-      kind: "user",
-      text: parsed.text || item.rawText || "",
-      rawText: String(message || "").trim(),
-      images: (images || []).map((img) => ({ mimeType: img.mimeType, data: img.data })),
-      databaseRefs: parsed.databaseReferences,
-      contextRefs: parsed.contextReferences,
-      entryId: null,
-      ts: Date.now(),
-      clientMessageId,
-      status: "sending",
-      __optimistic: true,
-      __file: sendFile,
-    };
-    closeCurrentActivityGroup();
-    collapseDeferredTurnProcesses();
-    appendBlock(optimisticUserBlock, { reveal });
-    state.pendingUserBlocks = state.pendingUserBlocks || [];
-    state.pendingUserBlocks.push(optimisticUserBlock);
-    setRequestStatus("sending", { clientMessageId, runId: null, error: null });
-    setRunPhase("sending");
-    if (window.__piChatPerf) window.__piChatPerf.markUiFeedback();
+    // 乐观展示用户消息与等待中助手壳：发送瞬间即在聊天流中可见，不等待 RPC 回环；
+    // 若 composer.js 已在同步快路径中预先挂载，直接接管不重复创建。
+    const preMounted = item.__optimisticTurn;
+    if (preMounted && preMounted.userBlock && state.blocks.includes(preMounted.userBlock)) {
+      optimisticUserBlock = preMounted.userBlock;
+      optimisticUserBlock.__file = sendFile;
+      if (preMounted.assistantBlock) preMounted.assistantBlock.__file = sendFile;
+      item.__optimisticTurn = null;
+      if (state.runPhase === "connecting") setRunPhase("thinking");
+    } else {
+      const turn = mountOptimisticTurn(item, { file: sendFile, phase: "sending", reveal });
+      optimisticUserBlock = turn.userBlock;
+      item.__optimisticTurn = null;
+    }
   }
 
-  // 思考档位「自动」：本次请求前按消息复杂度临时决定（auto 是 pi-desktop 本地档位，
-  // pi 侧只认具体级别，故发送前把计算出的级别同步过去）。
+  // 思考档位「自动」：ACP 通道直接随 prompt 下发 thinkingLevel，消除发送前串行 IPC；
+  // Pi/Codex 通道维持既有 set_thinking_level 命令同步。
+  let acpAutoThinkingLevel = null;
   if (qs.autoThinking && !submission.cancelled) {
-    const result = await sendMessageCommand({
-      type: "set_thinking_level",
-      level: autoThinkingLevel(message, qs.levels),
-      __automatic: true,
-      __sessionFile: sendFile,
-    });
-    if (!result?.success) toast(result?.error || "自动思考设置失败，将沿用当前档位", "warning");
+    const level = autoThinkingLevel(message, qs.levels);
+    if (qs.backend === "antigravity-acp") {
+      acpAutoThinkingLevel = level;
+    } else {
+      const result = await sendMessageCommand({
+        type: "set_thinking_level",
+        level,
+        __automatic: true,
+        __sessionFile: sendFile,
+      });
+      if (!result?.success) toast(result?.error || "自动思考设置失败，将沿用当前档位", "warning");
+    }
   }
   const cmd = { type: "prompt", message, __sessionFile: sendFile, __clientMessageId: clientMessageId };
+  if (acpAutoThinkingLevel) cmd.thinkingLevel = acpAutoThinkingLevel;
   if (images && images.length) cmd.images = images;
   const res = submission.cancelled ? { success: false, cancelled: true } : await sendMessageCommand(cmd);
   if (!res || res.success === false) {
     if (optimisticUserBlock?.status === "completed" || pendingVisionBlock?.status === "completed") return true;
     removePendingUserBlock(pendingVisionBlock || optimisticUserBlock);
+    removePendingAssistantBlock();
     if (sendFile === state.activeFile && !state.isStreaming && !res?.cancelled) {
       setRunPhase(null);
       setRequestStatus("error", { error: (res && res.error) || "消息发送失败" });
@@ -746,6 +916,7 @@ async function dispatchQueueItem(item, reveal, sendFile, qs, submission) {
   }
   if (res.deduplicated || res.data?.disposition === "deduplicated") {
     removePendingUserBlock(pendingVisionBlock || optimisticUserBlock);
+    removePendingAssistantBlock();
     if (sendFile === state.activeFile && !state.isStreaming && state.request?.clientMessageId === clientMessageId) {
       setRunPhase(null);
       setRequestStatus("idle");
@@ -755,6 +926,7 @@ async function dispatchQueueItem(item, reveal, sendFile, qs, submission) {
   }
   if (res.data?.disposition === "handled") {
     removePendingUserBlock(pendingVisionBlock);
+    removePendingAssistantBlock();
     if (optimisticUserBlock) {
       optimisticUserBlock.__optimistic = false;
       optimisticUserBlock.status = "completed";
@@ -1020,7 +1192,8 @@ async function stopActiveRun() {
     }
   }
 
-  // 立即冻结正在流式输出的助手消息，保留屏幕上已看到的所有文字。
+  // 立即清理尚未收到首段的乐观占位助手壳，并冻结正在流式输出的助手消息。
+  removePendingAssistantBlock();
   if (state.currentAssistant) {
     const frozen = state.currentAssistant;
     frozen.streaming = false;

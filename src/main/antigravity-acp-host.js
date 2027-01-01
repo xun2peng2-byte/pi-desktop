@@ -12,6 +12,28 @@ const { errorText } = require("./error-text");
 const ACP_PROTOCOL_VERSION = 1;
 const ACP_STOPPED_CODE = "ACP_STOPPED";
 const DEFAULT_INIT_TIMEOUT_MS = 30000;
+const DEFAULT_IDLE_GRACE_MS = 5 * 60 * 1000;
+const REPLAY_SKIP_UPDATE_RE = /"sessionUpdate"\s*:\s*"(?:agent_message_chunk|agent_thought_chunk|user_message_chunk|tool_call|tool_call_update)"/;
+
+function extractLineSessionId(line) {
+  const keyIdx = line.indexOf('"sessionId"');
+  if (keyIdx === -1) return null;
+  const colonIdx = line.indexOf(":", keyIdx + 11);
+  if (colonIdx === -1) return null;
+  const openQuote = line.indexOf('"', colonIdx + 1);
+  if (openQuote === -1) return null;
+  const closeQuote = line.indexOf('"', openQuote + 1);
+  if (closeQuote === -1) return null;
+  return line.slice(openQuote + 1, closeQuote);
+}
+
+function isDiscardableReplayLine(line, replayingSessions) {
+  if (!replayingSessions || replayingSessions.size === 0) return false;
+  if (!line.includes('"session/update"')) return false;
+  if (!REPLAY_SKIP_UPDATE_RE.test(line)) return false;
+  const sid = extractLineSessionId(line);
+  return !!(sid && replayingSessions.has(sid));
+}
 
 function createStoppedError(message = "Antigravity ACP 进程已停止") {
   const error = new Error(message);
@@ -64,6 +86,7 @@ class AntigravityAcpServer extends EventEmitter {
     this.agentCapabilities = null;
     this.authMethods = [];
     this.startPromise = null;
+    this.replayingSessions = new Set();
   }
 
   get running() {
@@ -97,7 +120,7 @@ class AntigravityAcpServer extends EventEmitter {
     proc.stdin?.on?.("error", () => {});
 
     const decoder = new StringDecoder("utf8");
-    let buffer = "";
+    const pendingParts = [];
 
     proc.stdout?.on("data", (chunk) => {
       if (this.proc !== proc) return;
@@ -105,17 +128,25 @@ class AntigravityAcpServer extends EventEmitter {
       let start = 0;
       let idx;
       while ((idx = text.indexOf("\n", start)) !== -1) {
-        let line = buffer + text.slice(start, idx);
-        buffer = "";
+        const segment = text.slice(start, idx);
+        let line;
+        if (pendingParts.length) {
+          pendingParts.push(segment);
+          line = pendingParts.join("");
+          pendingParts.length = 0;
+        } else {
+          line = segment;
+        }
         start = idx + 1;
         if (line.endsWith("\r")) line = line.slice(0, -1);
         if (!line.trim()) continue;
+        if (isDiscardableReplayLine(line, this.replayingSessions)) continue;
         let msg;
         try { msg = JSON.parse(line); }
         catch { continue; }
         this._dispatch(msg);
       }
-      buffer += text.slice(start);
+      if (start < text.length) pendingParts.push(text.slice(start));
     });
 
     proc.stderr?.on("data", (chunk) => {
@@ -144,7 +175,9 @@ class AntigravityAcpServer extends EventEmitter {
     });
 
     proc.on("close", () => {
-      buffer += decoder.end();
+      const tail = decoder.end();
+      if (tail) pendingParts.push(tail);
+      pendingParts.length = 0;
     });
 
     const initRes = await this.request("initialize", {
@@ -264,13 +297,77 @@ class AntigravityAcpServer extends EventEmitter {
 }
 
 class AntigravityAcpHost {
-  constructor(createServer) {
+  constructor(createServer, { idleGraceMs = DEFAULT_IDLE_GRACE_MS } = {}) {
     this.createServer = createServer;
+    this.idleGraceMs = Number.isFinite(Number(idleGraceMs)) && Number(idleGraceMs) >= 0
+      ? Number(idleGraceMs)
+      : DEFAULT_IDLE_GRACE_MS;
     this.clients = new Set();
     this.owners = new Map();
     this.server = null;
     this.ready = null;
     this.keepAliveCount = 0;
+    this.idleTimer = null;
+    this.consecutiveCloseTimeouts = 0;
+  }
+
+  _clearIdleTimer() {
+    if (!this.idleTimer) return;
+    clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+  }
+
+  _scheduleIdleDispose() {
+    this._clearIdleTimer();
+    if (!(this.idleGraceMs > 0)) {
+      this.dispose({ reason: "idle" });
+      return;
+    }
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      if (!this.clients.size && this.keepAliveCount <= 0) {
+        this.dispose({ reason: "idle" });
+      }
+    }, this.idleGraceMs);
+    if (typeof this.idleTimer.unref === "function") this.idleTimer.unref();
+  }
+
+  disposeIfIdle() {
+    if (this.clients.size > 0 || this.keepAliveCount > 0 || !this.server) return false;
+    this.dispose({ reason: "idle" });
+    return true;
+  }
+
+  setReplaying(client, sessionId, active) {
+    if (!sessionId) return;
+    if (active) {
+      if (client) client._replayingSessionId = sessionId;
+      this.server?.replayingSessions?.add(sessionId);
+    } else {
+      if (client && client._replayingSessionId === sessionId) client._replayingSessionId = null;
+      this.server?.replayingSessions?.delete(sessionId);
+    }
+  }
+
+  closeSessionAsync(client, sessionId = client?.sessionId) {
+    if (!sessionId) return;
+    this.setReplaying(client, sessionId, false);
+    this.unbind(client, sessionId);
+    const server = this.server;
+    if (!server?.running) return;
+    server.request("session/close", { sessionId }, 3000)
+      .then(() => {
+        if (this.server === server) this.consecutiveCloseTimeouts = 0;
+      })
+      .catch((err) => {
+        if (this.server !== server) return;
+        if (/timeout/i.test(String(err?.message || ""))) {
+          this.consecutiveCloseTimeouts += 1;
+          if (this.consecutiveCloseTimeouts >= 2 && this.owners.size === 0 && !this.clients.size) {
+            this.dispose({ reason: "wedged" });
+          }
+        }
+      });
   }
 
   isRunning() {
@@ -282,10 +379,12 @@ class AntigravityAcpHost {
   }
 
   async acquire(client) {
+    this._clearIdleTimer();
     this.clients.add(client);
     if (!this.server) {
       const server = this.createServer();
       this.server = server;
+      this.consecutiveCloseTimeouts = 0;
       server.on("stderr", (text) => {
         if (this.server !== server) return;
         for (const conn of this.clients) conn.emit("stderr", text);
@@ -296,6 +395,7 @@ class AntigravityAcpHost {
       });
       server.on("exit", (info) => {
         if (this.server !== server) return;
+        this._clearIdleTimer();
         this.server = null;
         this.ready = null;
         this.owners.clear();
@@ -367,18 +467,27 @@ class AntigravityAcpHost {
     }
   }
 
-  release(client, { closeSession = true } = {}) {
+  release(client, { closeSession = true, allowIdleGrace = true } = {}) {
     if (!this.clients.delete(client)) return;
+    if (client._replayingSessionId) {
+      this.server?.replayingSessions?.delete(client._replayingSessionId);
+      client._replayingSessionId = null;
+    }
     const sid = client.sessionId;
+    const keepProcess = this.clients.size > 0 || this.keepAliveCount > 0 || (allowIdleGrace && this.idleGraceMs > 0);
     if (sid && this.owners.get(sid) === client) {
       this.owners.delete(sid);
       client.sessionId = null;
-      if (closeSession && (this.clients.size > 0 || this.keepAliveCount > 0) && this.server?.running) {
+      if (closeSession && keepProcess && this.server?.running) {
         this.server.request("session/close", { sessionId: sid }, 5000).catch(() => { /* ignore */ });
       }
     }
     if (!this.clients.size && this.keepAliveCount <= 0) {
-      this.dispose();
+      if (allowIdleGrace && this.idleGraceMs > 0 && this.server?.running) {
+        this._scheduleIdleDispose();
+      } else {
+        this.dispose({ reason: "release" });
+      }
     }
   }
 
@@ -388,6 +497,7 @@ class AntigravityAcpHost {
 
   /** Warm and retain the shared process even when no channel is currently attached. */
   async warm() {
+    this._clearIdleTimer();
     this.keepAliveCount += 1;
     const probe = this.connection();
     try {
@@ -408,11 +518,16 @@ class AntigravityAcpHost {
   releaseKeepAlive() {
     this.keepAliveCount = Math.max(0, this.keepAliveCount - 1);
     if (!this.clients.size && this.keepAliveCount <= 0) {
-      this.dispose();
+      if (this.idleGraceMs > 0 && this.server?.running) {
+        this._scheduleIdleDispose();
+      } else {
+        this.dispose({ reason: "release" });
+      }
     }
   }
 
-  dispose() {
+  dispose({ reason = "dispose" } = {}) {
+    this._clearIdleTimer();
     this.keepAliveCount = 0;
     const server = this.server;
     this.server = null;
@@ -421,7 +536,7 @@ class AntigravityAcpHost {
     const clients = [...this.clients];
     this.clients.clear();
     for (const conn of clients) {
-      conn._onServerExit({ code: 0, signal: null, stderr: "", intentional: false });
+      conn._onServerExit({ code: 0, signal: null, stderr: "", intentional: false, reason });
     }
     server?.stop();
   }
@@ -514,6 +629,14 @@ class AntigravityAcpConnection extends EventEmitter {
     this.host.unbind(this, sessionId);
   }
 
+  setReplaying(sessionId, active) {
+    this.host.setReplaying(this, sessionId, active);
+  }
+
+  closeSessionAsync(sessionId = this.sessionId) {
+    this.host.closeSessionAsync(this, sessionId);
+  }
+
   _onServerExit(info) {
     this.server = null;
     this.sessionId = null;
@@ -523,18 +646,19 @@ class AntigravityAcpConnection extends EventEmitter {
     }
   }
 
-  stop({ closeSession = true } = {}) {
+  stop({ closeSession = true, allowIdleGrace = true } = {}) {
     if (this.stopped) return;
     this.stopped = true;
     this.server = null;
     this.pending.clear();
-    this.host.release(this, { closeSession });
+    this.host.release(this, { closeSession, allowIdleGrace });
   }
 }
 
 module.exports = {
   ACP_PROTOCOL_VERSION,
   ACP_STOPPED_CODE,
+  DEFAULT_IDLE_GRACE_MS,
   AntigravityAcpServer,
   AntigravityAcpHost,
   AntigravityAcpConnection,

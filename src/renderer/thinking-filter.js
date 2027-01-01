@@ -1,4 +1,5 @@
 // Remove reasoning emitted inline by providers as text tags.
+// Incremental O(Δ) prefix caching avoids rescanning the full 0..N buffer on every streaming chunk.
 "use strict";
 
 const THINKING_TAG_NAMES = ["think", "thinking", "analysis", "reasoning", "thought"];
@@ -7,6 +8,7 @@ const THINKING_TAG_RE = /<\s*(\/?)\s*(think|thinking|analysis|reasoning|thought)
 // DCP（dynamic-context-pruning）扩展注入的环境元数据：消息尾定位标签与系统提醒。
 // 只做展示层过滤，不改动会话原文。
 const DCP_TAG_RE = /<dcp-id>[\s\S]*?<\/dcp-id>|<dcp-system-reminder>[\s\S]*?<\/dcp-system-reminder>/g;
+const DCP_OPEN_RE = /<dcp-(?:id|system-reminder)>/g;
 
 function stripDcpTags(text) {
   if (text == null) return "";
@@ -31,11 +33,33 @@ function incompleteTagStart(text) {
 }
 
 /**
- * Strip inline reasoning tags while carrying an open tag across text parts.
- * The state object is intentionally caller-owned so streamed text parts can be
- * sanitized in order without exposing a partial reasoning block.
+ * Find the longest safe prefix offset in raw `str` that cannot be affected by future appended bytes
+ * (i.e. stops before any unclosed `<dcp-...>` block or trailing incomplete `<...` tag).
  */
-function stripThinking(text, state = { depth: 0, pending: "" }) {
+function safeRawPrefixEnd(str) {
+  let limit = str.length;
+  const lastLt = str.lastIndexOf("<");
+  if (lastLt >= 0 && str.indexOf(">", lastLt) === -1) {
+    limit = lastLt;
+  }
+  if (str.includes("<dcp-")) {
+    DCP_OPEN_RE.lastIndex = 0;
+    let m;
+    while ((m = DCP_OPEN_RE.exec(str))) {
+      const openTag = m[0];
+      const closeTag = openTag === "<dcp-id>" ? "</dcp-id>" : "</dcp-system-reminder>";
+      const closeIdx = str.indexOf(closeTag, m.index + openTag.length);
+      if (closeIdx === -1) {
+        if (m.index < limit) limit = m.index;
+        break;
+      }
+      DCP_OPEN_RE.lastIndex = closeIdx + closeTag.length;
+    }
+  }
+  return limit;
+}
+
+function stripThinkingRaw(text, state) {
   const cleaned = stripDcpTags(text);
   if (state.depth === 0 && !state.pending && !cleaned.includes("<")) return cleaned;
   const source = `${state.pending || ""}${cleaned}`;
@@ -64,6 +88,176 @@ function stripThinking(text, state = { depth: 0, pending: "" }) {
   return output;
 }
 
+// Small LRU cache of growing string prefixes so repeated streaming calls do O(Δ) work.
+const PREFIX_CACHE_LIMIT = 16;
+const PREFIX_CACHE_MIN_LEN = 256;
+const prefixCache = [];
+
+function findPrefixEntry(str, startDepth, startPending) {
+  const len = str.length;
+  for (let i = prefixCache.length - 1; i >= 0; i--) {
+    const entry = prefixCache[i];
+    if (entry.startDepth !== startDepth || entry.startPending !== startPending) continue;
+    if (entry.srcLen > len) continue;
+    if (entry.srcLen === len && entry.src === str) return { entry, index: i, exact: true };
+    if (
+      entry.safeSrcLen > 0 &&
+      entry.safeSrcLen <= len &&
+      str.charCodeAt(0) === entry.c0 &&
+      str.charCodeAt(entry.safeSrcLen - 1) === entry.cSafeLast &&
+      str.startsWith(entry.safeSrc)
+    ) {
+      return { entry, index: i, exact: false };
+    }
+  }
+  return null;
+}
+
+function storePrefixEntry(entry, existingIndex = -1) {
+  if (existingIndex >= 0) prefixCache.splice(existingIndex, 1);
+  prefixCache.push(entry);
+  if (prefixCache.length > PREFIX_CACHE_LIMIT) prefixCache.shift();
+}
+
+/**
+ * Strip inline reasoning tags while carrying an open tag across text parts.
+ * The state object is intentionally caller-owned so streamed text parts can be
+ * sanitized in order without exposing a partial reasoning block.
+ */
+function stripThinking(text, state = { depth: 0, pending: "" }) {
+  if (text == null) return "";
+  const str = String(text);
+  const startDepth = state.depth || 0;
+  const startPending = state.pending || "";
+
+  if (startDepth === 0 && !startPending && !str.includes("<")) return str;
+
+  if (str.length >= PREFIX_CACHE_MIN_LEN) {
+    const hit = findPrefixEntry(str, startDepth, startPending);
+    if (hit) {
+      const { entry, index, exact } = hit;
+      if (exact) {
+        state.depth = entry.endDepth;
+        state.pending = entry.endPending;
+        storePrefixEntry(entry, index);
+        return entry.fullOut;
+      }
+      // Incremental O(Δ) resume from safe committed prefix.
+      const tailRaw = str.slice(entry.safeSrcLen);
+      const nextSafeEnd = safeRawPrefixEnd(str);
+      const deltaState = { depth: entry.safeDepth, pending: entry.safePending };
+      if (nextSafeEnd > entry.safeSrcLen) {
+        const newlySafeRaw = str.slice(entry.safeSrcLen, nextSafeEnd);
+        const newlySafeOut = stripThinkingRaw(newlySafeRaw, deltaState);
+        const safeOut = entry.safeOut + newlySafeOut;
+        const safeDepth = deltaState.depth;
+        const safePending = deltaState.pending;
+        const remRaw = str.slice(nextSafeEnd);
+        const remOut = remRaw ? stripThinkingRaw(remRaw, deltaState) : "";
+        const fullOut = safeOut + remOut;
+        state.depth = deltaState.depth;
+        state.pending = deltaState.pending;
+        storePrefixEntry({
+          startDepth,
+          startPending,
+          src: str,
+          srcLen: str.length,
+          safeSrc: str.slice(0, nextSafeEnd),
+          safeSrcLen: nextSafeEnd,
+          c0: str.charCodeAt(0),
+          cSafeLast: str.charCodeAt(nextSafeEnd - 1),
+          safeOut,
+          safeDepth,
+          safePending,
+          fullOut,
+          endDepth: state.depth,
+          endPending: state.pending,
+        }, index);
+        return fullOut;
+      }
+      const remOut = stripThinkingRaw(tailRaw, deltaState);
+      const fullOut = entry.safeOut + remOut;
+      state.depth = deltaState.depth;
+      state.pending = deltaState.pending;
+      entry.src = str;
+      entry.srcLen = str.length;
+      entry.fullOut = fullOut;
+      entry.endDepth = state.depth;
+      entry.endPending = state.pending;
+      storePrefixEntry(entry, index);
+      return fullOut;
+    }
+
+    const safeEnd = safeRawPrefixEnd(str);
+    const workState = { depth: startDepth, pending: startPending };
+    const safeOut = safeEnd > 0 ? stripThinkingRaw(str.slice(0, safeEnd), workState) : "";
+    const safeDepth = workState.depth;
+    const safePending = workState.pending;
+    const remOut = safeEnd < str.length ? stripThinkingRaw(str.slice(safeEnd), workState) : "";
+    const fullOut = safeOut + remOut;
+    state.depth = workState.depth;
+    state.pending = workState.pending;
+    if (safeEnd > 0) {
+      storePrefixEntry({
+        startDepth,
+        startPending,
+        src: str,
+        srcLen: str.length,
+        safeSrc: str.slice(0, safeEnd),
+        safeSrcLen: safeEnd,
+        c0: str.charCodeAt(0),
+        cSafeLast: str.charCodeAt(safeEnd - 1),
+        safeOut,
+        safeDepth,
+        safePending,
+        fullOut,
+        endDepth: state.depth,
+        endPending: state.pending,
+      });
+    }
+    return fullOut;
+  }
+
+  return stripThinkingRaw(str, state);
+}
+
+/** Create a dedicated stateful incremental filter for streaming a single text part. */
+function createStreamFilter() {
+  let lastSource = "";
+  let safeSrcLen = 0;
+  let safeOut = "";
+  let safeDepth = 0;
+  let safePending = "";
+  let lastOut = "";
+  return {
+    reset() {
+      lastSource = "";
+      safeSrcLen = 0;
+      safeOut = "";
+      safeDepth = 0;
+      safePending = "";
+      lastOut = "";
+    },
+    process(text) {
+      const str = text == null ? "" : String(text);
+      if (str === lastSource) return lastOut;
+      if (!str.startsWith(lastSource.slice(0, safeSrcLen))) this.reset();
+      const nextSafeEnd = safeRawPrefixEnd(str);
+      const st = { depth: safeDepth, pending: safePending };
+      if (nextSafeEnd > safeSrcLen) {
+        safeOut += stripThinkingRaw(str.slice(safeSrcLen, nextSafeEnd), st);
+        safeSrcLen = nextSafeEnd;
+        safeDepth = st.depth;
+        safePending = st.pending;
+      }
+      const rem = str.slice(safeSrcLen);
+      lastOut = rem ? safeOut + stripThinkingRaw(rem, st) : safeOut;
+      lastSource = str;
+      return lastOut;
+    },
+  };
+}
+
 /** Sanitize all text parts in order, preserving the original part boundaries. */
 function stripThinkingParts(parts) {
   const state = { depth: 0, pending: "" };
@@ -87,6 +281,6 @@ function visibleMessageText(message) {
 
 // Keep the browser global lexical scope collision-free: app.js also exposes a
 // top-level `api` handle for the Electron preload bridge.
-const thinkingFilterApi = { stripThinking, stripThinkingParts, visibleMessageText, stripDcpTags };
+const thinkingFilterApi = { stripThinking, stripThinkingParts, visibleMessageText, stripDcpTags, createStreamFilter };
 if (typeof module !== "undefined" && module.exports) module.exports = thinkingFilterApi;
 if (typeof window !== "undefined") window.PiThinkingFilter = thinkingFilterApi;

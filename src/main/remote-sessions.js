@@ -3,11 +3,38 @@
 // 远程会话索引：把「桌面当前视图」升级成「整台机器的会话清单」。
 // 手机据此看到全部项目/会话的实时状态（运行中、待确认、空闲），
 // 而不再只是桌面正在显示的那一个会话。
+const path = require("node:path");
 const { plainText } = require("../renderer/genui-segments");
+const { stripThinking } = require("../renderer/thinking-filter");
 
 const PREVIEW_CHARS = 140;
 const MAX_TRACKED = 512;
 const STATE_ORDER = { attention: 0, running: 1, error: 2, idle: 3 };
+
+function fileKey(file) {
+  if (typeof file !== "string" || !file) return "";
+  if (process.platform === "win32" && (file.includes("\\") || file.includes("/") || /^[a-zA-Z]:/.test(file))) {
+    return path.resolve(file).toLowerCase();
+  }
+  return file;
+}
+
+function buildFileSet(list) {
+  const exact = new Set();
+  const normalized = new Set();
+  if (Array.isArray(list)) {
+    for (const item of list) {
+      if (typeof item !== "string" || !item) continue;
+      exact.add(item);
+      normalized.add(fileKey(item));
+    }
+  }
+  return {
+    has(file) {
+      return !!(file && (exact.has(file) || normalized.has(fileKey(file))));
+    },
+  };
+}
 
 function textOfMessage(message) {
   if (!message || typeof message !== "object") return "";
@@ -23,8 +50,9 @@ function textOfMessage(message) {
 }
 
 function preview(value) {
-  // 智能界面的 DIL 源码换成标签，会话清单只显示文字摘要
-  const text = String(plainText(String(value || ""))).replace(/\s+/g, " ").trim();
+  // 智能界面的 DIL 源码换成标签，会话清单只显示文字摘要（同步剥离内联思考与 DCP 标签）
+  const cleaned = stripThinking(String(value || ""));
+  const text = String(plainText(cleaned)).replace(/\s+/g, " ").trim();
   return text.length > PREVIEW_CHARS ? `${text.slice(0, PREVIEW_CHARS)}…` : text;
 }
 
@@ -153,6 +181,8 @@ class RemoteSessionIndex {
   build({ navigation, channels = [], activeFile = "", subscriptions = [] } = {}) {
     const sessions = Array.isArray(navigation && navigation.sessions) ? navigation.sessions : [];
     const projects = Array.isArray(navigation && navigation.projects) ? navigation.projects : [];
+    const pinnedSet = buildFileSet(navigation && navigation.pinned);
+    const archivedSet = buildFileSet(navigation && navigation.archived);
     const loaded = new Map();
     for (const channel of channels) {
       if (channel && typeof channel.file === "string" && channel.file) loaded.set(channel.file, channel);
@@ -168,6 +198,8 @@ class RemoteSessionIndex {
         backend: session.backend,
         title: session.name || session.title || "",
         mtime: Number.isFinite(session.mtime) ? session.mtime : 0,
+        pinned: session.pinned === true || pinnedSet.has(session.file),
+        archived: session.archived === true || archivedSet.has(session.file),
       });
     }
     // 只在内存里存在（刚建、尚未落盘）的频道也要出现在手机清单里。
@@ -179,21 +211,32 @@ class RemoteSessionIndex {
         project: projectName(channel.cwd),
         title: channel.title || "",
         mtime: 0,
+        pinned: pinnedSet.has(file),
+        archived: archivedSet.has(file),
       });
     }
     // A speculative start is not a conversation, even when a kernel wrote its header to disk.
     for (const [file, channel] of loaded) {
       if (channel.prepared && !channel.busy && !channel.pendingUi) known.delete(file);
     }
-    const items = [...known.values()].map((session) => {
+    const items = [];
+    for (const session of known.values()) {
       const entry = this.entries.get(session.file);
       const channel = loaded.get(session.file);
       const running = !!(entry && entry.running) || !!(channel && channel.busy);
       const attention = !!(entry && entry.attention) || !!(channel && channel.pendingUi);
+      const archived = session.archived === true;
+      // 归档会话默认不进入手机清单，避免与桌面侧栏错位；但正在运行或待确认的任务保持可见。
+      if (archived && !running && !attention) continue;
       const merged = {
-        ...session,
+        file: session.file,
+        cwd: session.cwd,
+        project: session.project,
         title: (entry && entry.title) || session.title,
         backend: channel?.backend || (entry && entry.backend) || session.backend || "pi",
+        mtime: session.mtime,
+        pinned: session.pinned === true,
+        ...(archived ? { archived: true } : {}),
         running,
         attention,
         error: entry ? entry.error : "",
@@ -204,11 +247,13 @@ class RemoteSessionIndex {
         updatedAt: Math.max(entry ? entry.updatedAt : 0, session.mtime || 0),
       };
       merged.state = stateOf({ running, attention, error: merged.error });
-      return merged;
-    });
+      items.push(merged);
+    }
     items.sort((left, right) => {
       const rank = STATE_ORDER[left.state] - STATE_ORDER[right.state];
       if (rank !== 0) return rank;
+      const pinRank = (right.pinned ? 1 : 0) - (left.pinned ? 1 : 0);
+      if (pinRank !== 0) return pinRank;
       return (right.updatedAt || 0) - (left.updatedAt || 0);
     });
     return { revision: this.revision, projects, activeFile, sessions: items };
@@ -223,6 +268,8 @@ function sessionEqual(a, b) {
     && a.backend === b.backend
     && a.title === b.title
     && a.state === b.state
+    && !!a.pinned === !!b.pinned
+    && !!a.archived === !!b.archived
     && a.running === b.running
     && a.attention === b.attention
     && a.error === b.error

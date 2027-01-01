@@ -40,8 +40,27 @@ function syncRunUiTimer(restart = false) {
 function tickRunUi() {
   runUiTimer = null;
   tickRunStats();
+  tickLiveToolTimers();
+  if (typeof tickLiveReasoningTimers === "function") tickLiveReasoningTimers();
   updateRunIndicator();
   syncRunUiTimer();
+}
+
+function isAcpSession() {
+  return state.session?.backend === "antigravity-acp" || state.session?.model?.provider === "antigravity-acp";
+}
+
+/** 运行中工具行实时耗时更新：仅改已有文本节点，零 DOM 重建、零强制布局。 */
+function tickLiveToolTimers() {
+  if (!state || !state.toolBlocks || !state.toolBlocks.size) return;
+  const now = Date.now();
+  for (const block of state.toolBlocks.values()) {
+    if (!block || block.status !== "running" || !block.startedAt || !block.el) continue;
+    const metaEl = block.el.querySelector(":scope > .tool-item-header > .tool-meta.is-live");
+    if (!metaEl) continue;
+    const text = fmtDuration(Math.max(0, now - block.startedAt) / 1000);
+    if (metaEl.textContent !== text) metaEl.textContent = text;
+  }
 }
 
 document.addEventListener("visibilitychange", () => syncRunUiTimer(true));
@@ -226,7 +245,7 @@ function toolRowPreview(name, keyArg) {
 }
 
 // 路径只在展示层缩短，完整目标保留在提示和预览按钮上。窄窗口先让目录让位。
-function toolTargetHtml(name, preview) {
+function toolTargetHtml(name, preview, block = null) {
   if (!preview) return "";
   const sep = '<span class="tool-sep" aria-hidden="true"></span>';
   if (!["read", "read_image", "edit", "write", "apply_patch"].includes(name)) {
@@ -236,9 +255,15 @@ function toolTargetHtml(name, preview) {
   const file = parts.pop();
   const directory = parts.length > 2 ? ["…", ...parts.slice(-2)] : parts;
   const prefix = directory.length ? `${directory.join("/")}/` : "";
+  const loc = Array.isArray(block?.locations) ? block.locations[0] : null;
+  const openPath = loc?.path || preview;
+  const lineAttr = Number.isFinite(loc?.line) && loc.line > 0 ? ` data-fp-line="${loc.line}"` : "";
+  const anchorAttr = block && window.FilePreviewDock && isAcpSession() && block.status === "done"
+    ? ` data-tool-fp-open="${escapeHtml(openPath)}"${lineAttr}${name === "read" ? "" : " data-fp-source"}`
+    : "";
   return `${sep}<span class="tool-preview tool-path">` +
     `<span class="tool-path-dir" dir="rtl"><bdi dir="ltr">${escapeHtml(prefix)}</bdi></span>` +
-    `<span class="tool-path-name">${escapeHtml(file)}</span></span>`;
+    `<span class="tool-path-name${anchorAttr ? " is-clickable" : ""}"${anchorAttr}>${escapeHtml(file)}</span></span>`;
 }
 
 /** 折叠摘要只占一行，展开详情可查看原文。 */
@@ -834,9 +859,13 @@ const ACTIVITY_CATEGORIES = Object.freeze({
   code: { live: "正在执行代码", done: "已执行代码", icon: "code" },
   webSearch: { live: "正在搜索网页", done: "已搜索网页", icon: "search" },
   webFetch: { live: "正在访问网页", done: "已访问网页", icon: "web" },
+  database: { live: "正在查询数据库", done: "已查询数据库", icon: "database" },
+  ssh: { live: "正在执行远程操作", done: "已执行远程操作", icon: "ssh" },
+  swarm: { live: "正在蜂群协作", done: "已完成蜂群协作", icon: "swarm" },
   subagents: { live: "正在协调子任务", done: "已协调子任务", icon: "generic" },
   plan: { live: "正在更新计划", done: "已更新计划", icon: "todo" },
   questions: { live: "等待你的操作", done: "已发起询问", icon: "generic" },
+  mcp: { live: "正在调用外部工具", done: "已调用外部工具", icon: "mcp" },
   tools: { live: "正在调用工具", done: "已调用工具", icon: "generic" },
 });
 
@@ -844,17 +873,21 @@ function activityCategory(item) {
   const name = activityToolName(item);
   if (name === "generate_image") return "generateImage";
   if (name === "read_image" || (name === "read" && (item.images?.length || /\.(png|jpe?g|webp|gif|bmp|svg)(?:$|[?#])/i.test(item.args?.file_path || item.args?.path || "")))) return "readImage";
-  if (["grep", "glob", "find", "search", "search_files", "search_code", "file_search"].includes(name) || name.endsWith("_inspect")) return "search";
+  if (["grep", "grep_search", "glob", "find", "find_by_name", "search", "search_files", "search_code", "file_search"].includes(name) || name.endsWith("_inspect")) return "search";
   if (LOOKUP_TOOLS.has(name)) return "read";
-  if (["write", "write_file"].includes(name)) return "write";
-  if (["edit", "apply_patch", "str_replace_editor"].includes(name)) return "edit";
-  if (SHELL_TOOLS.has(name) || name === "write_stdin" || name === "test_run" || name.startsWith("terminal_")) return "commands";
+  if (["write", "write_file", "write_to_file"].includes(name)) return "write";
+  if (["edit", "edit_file", "apply_patch", "str_replace_editor", "replace_file_content", "multi_replace_file_content"].includes(name)) return "edit";
+  if (SHELL_TOOLS.has(name) || ["run_command", "command_status", "send_command_input", "write_stdin", "test_run", "manage_task"].includes(name) || name.startsWith("terminal_")) return "commands";
   if (["code", "run_code"].includes(name)) return "code";
-  if (name === "web_search") return "webSearch";
-  if (["web_fetch", "fetch", "browser"].includes(name)) return "webFetch";
+  if (["web_search", "search_web"].includes(name)) return "webSearch";
+  if (["web_fetch", "fetch", "read_url", "read_url_content", "browser", "window_debug"].includes(name) || name.startsWith("browser_")) return "webFetch";
+  if (name === "database" || name.startsWith("db_")) return "database";
+  if (name === "remote_pc" || name.startsWith("ssh_")) return "ssh";
+  if (["swarm", "post_message", "read_board", "swarm_wait", "run_workflow"].includes(name)) return "swarm";
   if (name === "subagent" || name.startsWith("subagent_") || name.startsWith("pi_worker_")) return "subagents";
-  if (["todo", "todo_batch", "todo_write", "checklist", "create_goal", "get_goal", "update_goal"].includes(name)) return "plan";
+  if (["todo", "todo_batch", "todo_write", "checklist", "create_goal", "get_goal", "update_goal", "schedule"].includes(name)) return "plan";
   if (["ask_user_question", "request_user_input"].includes(name)) return "questions";
+  if (typeof item?.name === "string" && /^mcp[_-]/.test(item.name)) return "mcp";
   return "tools";
 }
 
@@ -919,21 +952,54 @@ function activityCategorySummary(categories) {
  */
 function activityGroupHeading(group, activity = activityGroupActivity(group)) {
   const items = activity.items;
-  if (transcriptPolicy().showToolDetails && items.length === 1) {
+  const acp = isAcpSession();
+  if ((transcriptPolicy().showToolDetails || acp) && items.length === 1) {
     const [item] = items;
     return {
       icon: toolIconName(item.name),
       title: toolRowLabel(item.name),
-      detail: activityDetail(item) || toolKeyArg(item.args, item.name),
+      detail: item.target || activityDetail(item) || toolKeyArg(item.args, item.name),
     };
   }
   const category = activity.live ? activityCategory(activity.live) : activity.categories[0];
-  const thinking = transcriptPolicy().mode === "standard" && group.presentationLive && !group.closed && category === "commands";
+  const thinking = !acp && transcriptPolicy().mode === "standard" && group.presentationLive && !group.closed && category === "commands";
   return {
     icon: category ? ACTIVITY_CATEGORIES[category].icon : "think",
     title: thinking ? "正在思考" : activityGroupSummary(group, activity),
-    detail: transcriptPolicy().showToolDetails && activity.live ? activityDetail(activity.live) : "",
+    detail: (transcriptPolicy().showToolDetails || acp) && activity.live
+      ? (activity.live.target || activityDetail(activity.live))
+      : "",
   };
+}
+
+function activityGroupMetaText(group, metrics) {
+  if (!isAcpSession() || !metrics.count) return "";
+  const parts = [];
+  if (metrics.count > 1) parts.push(`${metrics.count} 项`);
+  if (group.startedAt != null && group.endedAt != null && group.endedAt >= group.startedAt) {
+    const secs = (group.endedAt - group.startedAt) / 1000;
+    if (secs >= 0.05) parts.push(fmtDuration(secs));
+  }
+  return parts.join(" · ");
+}
+
+function scheduleActivityBodySync(group, { follow = false } = {}) {
+  if (!group || !group.el) return;
+  if (follow) group._pendingFollow = true;
+  if (group._fadeRaf) return;
+  group._fadeRaf = requestAnimationFrame(() => {
+    group._fadeRaf = 0;
+    const shouldFollow = !!group._pendingFollow;
+    group._pendingFollow = false;
+    const el = group.el;
+    if (!el || !el.isConnected) return;
+    const body = el.querySelector(".activity-body");
+    if (!body) return;
+    if (shouldFollow && !group.closed && group.followBody) {
+      body.scrollTop = body.scrollHeight;
+    }
+    updateActivityScrollFades(group);
+  });
 }
 
 function refreshActivityGroup(group) {
@@ -957,7 +1023,7 @@ function refreshActivityGroup(group) {
     leadingIcon.innerHTML = toolIconSvg(heading.icon);
     leadingIcon.dataset.icon = heading.icon;
   }
-  // 详细模式下补充当前目标，展开后行内已有完整信息。
+  // 详细模式或 ACP 会话下补充当前目标，展开后行内已有完整信息。
   const current = el.querySelector(".activity-current");
   if (current) {
     const detail = expanded ? "" : heading.detail;
@@ -970,6 +1036,12 @@ function refreshActivityGroup(group) {
   if (todoMeta) {
     todoMeta.hidden = !todo;
     todoMeta.textContent = todo ? `任务 ${todo.done}/${todo.total}` : "";
+  }
+  const metaBadge = el.querySelector(".activity-meta");
+  if (metaBadge) {
+    const metaText = activityGroupMetaText(group, metrics);
+    metaBadge.hidden = !metaText;
+    if (metaText && metaBadge.textContent !== metaText) metaBadge.textContent = metaText;
   }
   const header = el.querySelector(".activity-header");
   if (header) {
@@ -989,11 +1061,9 @@ function refreshActivityGroup(group) {
     }
   }
   if (expanded) mountActivityItems(group, metrics.items);
-  if (expanded && !flat && !group.closed && group.followBody) {
-    const body = el.querySelector(".activity-body");
-    if (body) body.scrollTop = body.scrollHeight;
+  if (expanded && !flat && el.isConnected) {
+    scheduleActivityBodySync(group, { follow: !group.closed && !!group.followBody });
   }
-  if (expanded && !flat && el.isConnected) updateActivityScrollFades(group);
 }
 
 /** 新操作落地时的入场动效：整行上浮淡入，可在批次内依次错开。 */
@@ -1036,6 +1106,7 @@ function renderActivityGroup(el, group) {
     '<span class="activity-summary"></span>' +
     '<span class="activity-current" hidden><span class="activity-current-text"></span></span>' +
     '<span class="activity-todo-meta" hidden></span>' +
+    '<span class="activity-meta" hidden></span>' +
     '<span class="activity-failure" hidden></span>' +
     `</button><div class="activity-body" id="${group.id}-body" role="region" aria-label="这批工作步骤"></div>`;
   if (!el.dataset.bound) {
@@ -1543,7 +1614,11 @@ function renderToolCard(el, block) {
   // 重渲染（运行中状态更新）不能打断正在播放的入场动效。
   const entering = el.classList.contains("tool-row-enter");
   el.className = `tool-card${isCommand ? " tool-card-command" : ""}${isChangeDisclosure ? " tool-card-edit" : ""} st-${block.status || "waiting"}${entering ? " tool-row-enter" : ""}`;
-  const keyArg = isTodoTool(block.name) ? todoKeyArg(block.args) : toolKeyArg(block.args, block.name);
+  const locPath = Array.isArray(block.locations) && block.locations[0]?.path ? block.locations[0].path : "";
+  const keyArg = (isTodoTool(block.name) ? todoKeyArg(block.args) : toolKeyArg(block.args, block.name))
+    || block.target
+    || locPath
+    || (typeof block.title === "string" && block.title !== block.name ? block.title : "");
 
   const patch = toolPatch(block);
   const failedPatch = block.name === "apply_patch" && block.status === "error";
@@ -1570,15 +1645,27 @@ function renderToolCard(el, block) {
         ? '<span class="tool-status error">✗</span>'
         : '<span class="tool-status">…</span>';
 
-  const standardCommand = isCommand && transcriptPolicy().mode === "standard";
-  const nameHtml = `<span class="tool-name">${escapeHtml(standardCommand ? commandRowLabel(block) : toolRowLabel(block.name))}</span>`;
-  const rowMeta = block.status === "done" || block.status === "error" ? toolRowMeta(block.name, block) : "";
-  const metaHtml = rowMeta ? `<span class="tool-meta">${escapeHtml(rowMeta)}</span>` : "";
+  const standardCommand = isCommand && transcriptPolicy().mode === "standard" && !isAcpSession();
+  const mcpInfo = typeof parseMcpToolName === "function" ? parseMcpToolName(block.name) : null;
+  const mcpPillHtml = mcpInfo ? `<span class="tool-mcp-pill" data-tip="MCP · ${escapeHtml(mcpInfo.server)}">${escapeHtml(mcpInfo.server)}</span>` : "";
+  const nameHtml = `<span class="tool-name">${escapeHtml(standardCommand ? commandRowLabel(block) : toolRowLabel(block.name))}</span>${mcpPillHtml}`;
+
+  let metaHtml = "";
+  if (block.status === "running" && block.startedAt) {
+    const liveSecs = Math.max(0, (Date.now() - block.startedAt) / 1000);
+    metaHtml = `<span class="tool-meta is-live">${escapeHtml(fmtDuration(liveSecs))}</span>`;
+  } else if (block.status === "done" || block.status === "error") {
+    const rowMeta = toolRowMeta(block.name, block);
+    if (rowMeta) metaHtml = `<span class="tool-meta">${escapeHtml(rowMeta)}</span>`;
+  }
+  const exitPillHtml = block.exitCode != null && block.exitCode !== 0
+    ? `<span class="tool-exit-pill">exit ${escapeHtml(String(block.exitCode))}</span>`
+    : "";
 
   el.classList.add("tool-card-inline", isCommand ? "tool-card-inline-command" : "tool-card-inline-disclosure");
   if (isChangeDisclosure) el.classList.add("tool-card-inline-edit");
-  const rawCommand = typeof block.args?.command === "string" ? block.args.command : "";
-  const preview = isCommand ? commandRowPreview(rawCommand) : toolRowPreview(block.name, keyArg);
+  const rawCommand = typeof block.args?.command === "string" ? block.args.command : (typeof block.args?.CommandLine === "string" ? block.args.CommandLine : "");
+  const preview = isCommand ? commandRowPreview(rawCommand || block.target || "") : toolRowPreview(block.name, keyArg);
   const headerClass = isCommand ? "tool-command-header" : "tool-disclosure-header tool-inline-header";
   el.innerHTML =
     `<button type="button" class="tool-detail-header ${headerClass} tool-item-header">` +
@@ -1588,9 +1675,10 @@ function renderToolCard(el, block) {
     `<span class="tool-leading-chevron">${TOOL_DISCLOSURE_ICON}</span>` +
     "</span>" +
     nameHtml +
-    toolTargetHtml(block.name, preview) +
+    toolTargetHtml(block.name, preview, block) +
     toolReviewBadge(block) +
     badgeHtml +
+    exitPillHtml +
     metaHtml +
     '</button>' +
     toolFilePreviewButton(block);
@@ -1601,20 +1689,24 @@ function renderToolCard(el, block) {
 
 const FILE_PREVIEW_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="11" rx="1.8"/><path d="M9.5 2.5v11" /></svg>';
 
-/** 读取 / 编辑 / 写入成功后，行尾给一个「在侧栏预览」按钮（DSH 工具行的文件名链接）。 */
+/** 读取 / 编辑 / 写入 / ACP locations 命中文件时，行尾提供「在侧栏预览」按钮。 */
 function toolFilePreviewButton(block) {
-  if (!window.FilePreviewDock || block.status !== "done" || !["read", "edit", "write"].includes(block.name)) return "";
+  if (typeof window === "undefined" || !window.FilePreviewDock || block.status !== "done") return "";
+  const isFileTool = ["read", "edit", "write", "apply_patch"].includes(block.name);
+  const firstLoc = Array.isArray(block.locations) ? block.locations.find((l) => l && typeof l.path === "string" && l.path.trim()) : null;
+  if (!isFileTool && !firstLoc) return "";
   const args = block.args || {};
-  const target = [args.path, args.file_path, args.filePath].find((value) => typeof value === "string" && value.trim());
+  const target = [args.path, args.file_path, args.filePath, args.Path, firstLoc?.path].find((value) => typeof value === "string" && value.trim());
   if (!target) return "";
-  return `<button type="button" class="tool-file-preview" data-fp-open="${escapeHtml(target)}" ${block.name === "read" ? "" : "data-fp-source "}` +
-    `data-tip="在侧栏预览 ${escapeHtml(target)}" aria-label="在侧栏预览 ${escapeHtml(target)}">${FILE_PREVIEW_ICON}</button>`;
+  const lineAttr = Number.isFinite(firstLoc?.line) && firstLoc.line > 0 ? ` data-fp-line="${firstLoc.line}"` : "";
+  const tipTarget = firstLoc?.line ? `${target}:${firstLoc.line}` : target;
+  return `<button type="button" class="tool-file-preview" data-fp-open="${escapeHtml(target)}"${lineAttr} ${block.name === "read" ? "" : "data-fp-source "}` +
+    `data-tip="在侧栏预览 ${escapeHtml(tipTarget)}" aria-label="在侧栏预览 ${escapeHtml(tipTarget)}">${FILE_PREVIEW_ICON}</button>`;
 }
 
 /**
  * 构建工具正文（行内详情与右侧审阅栏共用）：完整命令与输出 / diff / 参数 / 任务快照。
- * @param {HTMLElement} body 工具正文容器。
- * @param {object} block 工具块数据。
+ * 注意：.tool-output 始终保持纯文本节点（不嵌子 HTML），确保流式期可用 Text.appendData 零重排追加。
  */
 function renderToolBody(body, block, options = {}) {
   const includeCommand = options.includeCommand !== false;
@@ -1627,11 +1719,11 @@ function renderToolBody(body, block, options = {}) {
   }
   const patch = toolPatch(block);
   const failedPatch = block.name === "apply_patch" && block.status === "error";
-  // 正文规则：命令显示完整命令与输出；编辑/新文件显示 diff（增绿删红）；
-  // write 无 patch 时预览文件内容；其余工具显示参数 JSON + 输出
   let argsHtml = block.name === "bash" && includeCommand ? commandDetailHtml(block) : "";
   let outputHtml = "";
+  let outputToolbarHtml = "";
   let exitHtml = "";
+  let extraMetaHtml = "";
   if (failedPatch) {
     const errorText = block.details && typeof block.details.error === "string"
       ? block.details.error
@@ -1640,9 +1732,9 @@ function renderToolBody(body, block, options = {}) {
   } else if (patch) {
     outputHtml = `<div class="diff">${renderDiff(patch)}</div>`;
   } else if (block.name === "write" && block.args && typeof block.args.content === "string" && block.args.content) {
+    outputToolbarHtml = '<div class="tool-inline-bar"><span class="tool-inline-bar-label">写入内容</span><button type="button" class="tool-inline-btn" data-tool-copy-output>复制内容</button></div>';
     outputHtml = `<div class="tool-output">${escapeHtml(block.args.content)}</div>`;
   } else if (isTodoTool(block.name)) {
-    // todo：正文直接渲染该次调用后的任务列表快照，不给原始 JSON
     const snapshot = normalizeTodoDetails(block.details);
     const errorText = block.details && typeof block.details.error === "string" ? block.details.error : null;
     if (errorText) {
@@ -1657,9 +1749,20 @@ function renderToolBody(body, block, options = {}) {
     }
   } else {
     if (block.name !== "bash" && block.args && Object.keys(block.args).length) {
-      argsHtml = escapeHtml(JSON.stringify(block.args, null, 2));
+      const rawJson = JSON.stringify(block.args, null, 2);
+      const argLines = rawJson.split("\n").length;
+      argsHtml = argLines > 6
+        ? `<details class="tool-args-details"><summary>调用参数（${argLines} 行）</summary><div class="tool-args">${escapeHtml(rawJson)}</div></details>`
+        : `<div class="tool-args">${escapeHtml(rawJson)}</div>`;
     }
     if (block.output) {
+      const hasManyLines = block.output.split("\n").length > 8;
+      outputToolbarHtml =
+        '<div class="tool-inline-bar">' +
+        `<span class="tool-inline-bar-label">${block.name === "bash" ? "终端输出" : "输出"}</span>` +
+        (hasManyLines ? '<button type="button" class="tool-inline-btn" data-tool-tail>滚至底部</button>' : "") +
+        '<button type="button" class="tool-inline-btn" data-tool-copy-output>复制输出</button>' +
+        "</div>";
       outputHtml = `<div class="tool-output ${block.status === "error" || block.outputLoadError ? "error" : ""}">${escapeHtml(block.output)}</div>`;
     }
     if (block.images && block.images.length) {
@@ -1668,7 +1771,34 @@ function renderToolBody(body, block, options = {}) {
     }
   }
 
-  if (block.name === "bash") {
+  // ACP locations / resources 元数据芯片
+  if (Array.isArray(block.locations) && block.locations.length > 1 && typeof window !== "undefined" && window.FilePreviewDock) {
+    const locChips = block.locations
+      .filter((loc) => loc && typeof loc.path === "string" && loc.path.trim())
+      .slice(0, 6)
+      .map((loc) => {
+        const rel = typeof inspectorRelativePath === "function" ? inspectorRelativePath(loc.path, state.cwd) : loc.path;
+        const label = loc.line ? `${rel}:${loc.line}` : rel;
+        return `<button type="button" class="tool-loc-chip" data-tool-fp-open="${escapeHtml(loc.path)}"${loc.line ? ` data-fp-line="${loc.line}"` : ""}>${escapeHtml(label)}</button>`;
+      })
+      .join("");
+    if (locChips) extraMetaHtml += `<div class="tool-extra-chips">${locChips}</div>`;
+  }
+  if (Array.isArray(block.details?.resources) && block.details.resources.length) {
+    const resChips = block.details.resources
+      .filter((res) => res && (res.uri || res.name))
+      .slice(0, 6)
+      .map((res) => {
+        const label = res.name || res.uri;
+        return /^https?:\/\//i.test(res.uri || "")
+          ? `<a class="tool-loc-chip" href="${escapeHtml(res.uri)}" target="_blank" rel="noreferrer">${escapeHtml(label)}</a>`
+          : `<span class="tool-loc-chip">${escapeHtml(label)}</span>`;
+      })
+      .join("");
+    if (resChips) extraMetaHtml += `<div class="tool-extra-chips">${resChips}</div>`;
+  }
+
+  if (block.name === "bash" || block.exitCode != null) {
     const exitParts = [];
     if (block.cancelled) exitParts.push("已取消");
     else if (block.exitCode != null) exitParts.push(`退出码 ${block.exitCode}`);
@@ -1680,8 +1810,10 @@ function renderToolBody(body, block, options = {}) {
   }
 
   body.innerHTML =
-    (argsHtml ? (block.name === "bash" ? argsHtml : `<div class="tool-args">${argsHtml}</div>`) : "") +
+    argsHtml +
+    outputToolbarHtml +
     (outputHtml || (block.status === "running" ? '<div class="tool-output">执行中…</div>' : "")) +
+    extraMetaHtml +
     exitHtml;
 }
 

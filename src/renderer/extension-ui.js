@@ -1,13 +1,18 @@
 "use strict";
 
 // ---------------------------------------------------------------------------
-// 扩展 UI 弹窗
+// 扩展 UI 弹窗 + 非阻塞停靠式 Antigravity ACP 权限确认卡
 // ---------------------------------------------------------------------------
 
 const modalQueue = [];
 let modalOpen = false;
 let activeModalId = null;
 let activeModalCancel = null;
+
+// ACP 权限确认队列：停靠在输入框上方，不遮挡聊天与代码上下文，支持 1-4 / Y / N / Esc 快捷键。
+const acpPermissionQueue = [];
+let activeAcpPermission = null; // { req, options, shownAt, respond }
+const ACP_PERM_FOCUS_GUARD_MS = 350;
 
 // 内置 context-meter 扩展经 setStatus 回传上下文构成；该键不进状态栏
 const CONTEXT_BREAKDOWN_KEY = "pi-desktop:context-breakdown";
@@ -22,10 +27,254 @@ function parseContextBreakdown(text) {
   }
 }
 
+function isAcpPermissionRequest(req) {
+  if (!req || req.method !== "select") return false;
+  if (req.acpPermission && typeof req.acpPermission === "object") return true;
+  if (typeof req.id === "string" && req.id.startsWith("acp-perm-")) return true;
+  return false;
+}
+
+function acpPermissionDockEl() {
+  return document.getElementById("acp-permission-dock");
+}
+
+function inferPermissionOptionKind(opt, index) {
+  const raw = String(opt?.kind || "").toLowerCase();
+  if (raw === "allow_once" || raw === "allow_always" || raw === "reject_once" || raw === "reject_always") return raw;
+  const label = String(opt?.label || opt || "").toLowerCase();
+  if (/(?:always|始终|永久|总是|remember)/.test(label)) {
+    return /(?:reject|deny|拒绝|禁止)/.test(label) ? "reject_always" : "allow_always";
+  }
+  if (/(?:reject|deny|cancel|refuse|拒绝|取消|禁止)/.test(label)) return "reject_once";
+  if (/(?:allow|approve|accept|yes|允许|同意|批准|继续)/.test(label)) return "allow_once";
+  return index === 0 ? "allow_once" : "";
+}
+
+function normalizeAcpPermission(req) {
+  const structured = req.acpPermission && typeof req.acpPermission === "object" ? req.acpPermission : null;
+  const rawTool = (structured && structured.toolCall && typeof structured.toolCall === "object")
+    ? structured.toolCall
+    : {};
+  const rawOpts = Array.isArray(structured?.options) && structured.options.length
+    ? structured.options
+    : (Array.isArray(req.options) ? req.options.map((label, i) => ({ optionId: "", label: String(label), kind: inferPermissionOptionKind(label, i) })) : []);
+  const options = rawOpts.map((opt, index) => {
+    const label = String(opt?.label || opt?.name || opt?.optionId || `选项 ${index + 1}`);
+    const optionId = String(opt?.optionId || "");
+    const kind = inferPermissionOptionKind({ ...opt, label }, index);
+    return { optionId, label, kind };
+  });
+
+  // 兼容旧格式：若无结构化 command/path，从 req.message 中提取「命令：...」或「路径：...」
+  let command = typeof rawTool.command === "string" ? rawTool.command : "";
+  let filePath = typeof rawTool.path === "string" ? rawTool.path : "";
+  const rawInput = rawTool.rawInput && typeof rawTool.rawInput === "object" ? rawTool.rawInput : null;
+  if (!command && rawInput) command = String(rawInput.CommandLine || rawInput.command || "");
+  if (!filePath && rawInput) filePath = String(rawInput.Path || rawInput.path || rawInput.TargetFile || rawInput.file_path || "");
+  if (!filePath && Array.isArray(rawTool.locations) && rawTool.locations[0]?.path) {
+    filePath = String(rawTool.locations[0].path);
+  }
+  const msgText = String(req.message || "");
+  if (!command) {
+    const m = msgText.match(/(?:^|\n)命令[：:]\s*([^\n]+)/);
+    if (m) command = m[1].trim();
+  }
+  if (!filePath) {
+    const m = msgText.match(/(?:^|\n)路径[：:]\s*([^\n]+)/);
+    if (m) filePath = m[1].trim();
+  }
+
+  let diffText = typeof rawTool.diff === "string" ? rawTool.diff : "";
+  if (!diffText && rawTool.diff && typeof rawTool.diff === "object") {
+    const d = rawTool.diff;
+    if (typeof d.patch === "string") diffText = d.patch;
+    else if (typeof d.oldText === "string" || typeof d.newText === "string") {
+      const target = d.path || filePath || "file";
+      const oldLines = typeof d.oldText === "string" && d.oldText ? d.oldText.split(/\r?\n/) : [];
+      const newLines = typeof d.newText === "string" && d.newText ? d.newText.split(/\r?\n/) : [];
+      diffText = [`--- ${target}`, `+++ ${target}`, "@@ diff @@", ...oldLines.map((l) => `-${l}`), ...newLines.map((l) => `+${l}`)].join("\n");
+    }
+  }
+
+  const toolName = String(rawTool.name || "");
+  const kind = String(rawTool.kind || "").toLowerCase();
+  const titleText = rawTool.title
+    ? `ACP 权限请求：${rawTool.title}`
+    : (req.title || "Antigravity 权限确认");
+
+  // 风险等级语义判定
+  const destructive = /\b(?:rm\s+-rf|del\s+\/[sf]|rmdir\s+\/s|git\s+(?:reset\s+--hard|push\s+--force|clean\s+-fd)|drop\s+(?:table|database)|truncate\s+table|format\s+)/i.test(command);
+  let risk = { level: "medium", label: "需要确认" };
+  if (destructive || kind === "delete") {
+    risk = { level: "high", label: "高风险" };
+  } else if (kind === "execute" || command || /^(?:bash|run_command|ssh_exec|shell|pwsh)$/i.test(toolName)) {
+    risk = { level: "medium", label: "中风险 · 执行命令" };
+  } else if (kind === "edit" || kind === "write" || kind === "move" || diffText || /^(?:edit|write|apply_patch|edit_file|write_file)$/i.test(toolName)) {
+    risk = { level: "edit", label: "文件修改" };
+  } else if (kind === "fetch" || /^(?:web_fetch|read_url|search_web|browser)/i.test(toolName)) {
+    risk = { level: "low", label: "网络访问" };
+  } else if (kind === "read") {
+    risk = { level: "low", label: "读取访问" };
+  }
+
+  const iconKey = toolName
+    ? (typeof toolIconName === "function" ? toolIconName(toolName) : "generic")
+    : kind === "execute" || command ? "bash"
+      : kind === "edit" || kind === "write" || diffText ? "edit"
+        : kind === "fetch" ? "web"
+          : kind === "read" ? "read" : "generic";
+
+  return {
+    title: titleText,
+    message: msgText,
+    toolName,
+    kind,
+    command,
+    filePath,
+    diffText,
+    rawInput,
+    risk,
+    iconKey,
+    options,
+  };
+}
+
+function acpPermButtonTone(kind) {
+  if (kind === "allow_once") return "primary";
+  if (kind === "allow_always") return "warn";
+  if (kind === "reject_once" || kind === "reject_always") return "danger";
+  return "neutral";
+}
+
+function renderAcpPermissionDock() {
+  const dock = acpPermissionDockEl();
+  if (!dock) return;
+  const active = activeAcpPermission;
+  if (!active) {
+    dock.classList.add("hidden");
+    dock.replaceChildren();
+    return;
+  }
+  const { info, req } = active;
+  const queueTotal = 1 + acpPermissionQueue.length;
+  const iconHtml = typeof toolIconSvg === "function" ? toolIconSvg(info.iconKey) : "";
+
+  let previewHtml = "";
+  if (info.diffText && typeof renderDiff === "function") {
+    previewHtml = `<div class="acp-perm-preview acp-perm-preview--diff"><div class="diff">${renderDiff(info.diffText)}</div></div>`;
+  } else if (info.command) {
+    previewHtml = `<div class="acp-perm-preview acp-perm-preview--cmd"><span class="acp-perm-prompt" aria-hidden="true">$</span><code>${escapeHtml(info.command)}</code></div>`;
+  } else if (info.filePath) {
+    previewHtml = `<div class="acp-perm-preview acp-perm-preview--path"><code>${escapeHtml(info.filePath)}</code></div>`;
+  } else if (info.message) {
+    previewHtml = `<div class="acp-perm-preview acp-perm-preview--text">${escapeHtml(info.message)}</div>`;
+  }
+
+  let extraRawHtml = "";
+  if (info.rawInput && Object.keys(info.rawInput).length > 1) {
+    try {
+      const serialized = JSON.stringify(info.rawInput, null, 2);
+      if (serialized.length <= 4000) {
+        extraRawHtml = `<details class="acp-perm-raw"><summary>查看完整参数</summary><pre>${escapeHtml(serialized)}</pre></details>`;
+      }
+    } catch { /* ignore */ }
+  }
+
+  const buttonsHtml = info.options.map((opt, idx) => {
+    const tone = acpPermButtonTone(opt.kind);
+    const kbd = idx < 4 ? `<kbd>${idx + 1}</kbd>` : "";
+    const warnIcon = tone === "warn"
+      ? '<svg class="acp-perm-warn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.4L14 13H2L8 2.4z" stroke-linejoin="round"/><path d="M8 6.4v2.8M8 11.2v.1" stroke-linecap="round"/></svg>'
+      : "";
+    return `<button type="button" class="acp-perm-btn acp-perm-btn--${tone}" data-acp-perm-idx="${idx}"` +
+      `${opt.kind === "allow_always" ? ' data-tip="授权后同类操作本会话不再提示"' : ""}>` +
+      `${kbd}${warnIcon}<span>${escapeHtml(opt.label)}</span></button>`;
+  }).join("");
+
+  dock.classList.remove("hidden");
+  dock.innerHTML =
+    `<div class="acp-perm-card acp-perm-card--${escapeHtml(info.risk.level)}" role="alertdialog" aria-labelledby="acp-perm-title" data-perm-id="${escapeHtml(req.id || "")}">` +
+      `<div class="acp-perm-head">` +
+        `<span class="acp-perm-icon" aria-hidden="true">${iconHtml}</span>` +
+        `<span id="acp-perm-title" class="acp-perm-title">${escapeHtml(info.title)}</span>` +
+        `<span class="acp-perm-risk acp-perm-risk--${escapeHtml(info.risk.level)}">${escapeHtml(info.risk.label)}</span>` +
+        (queueTotal > 1 ? `<span class="acp-perm-queue-badge" data-tip="还有 ${queueTotal - 1} 项待确认">1/${queueTotal}</span>` : "") +
+      `</div>` +
+      previewHtml +
+      extraRawHtml +
+      `<div class="acp-perm-actions" role="group" aria-label="权限操作">` +
+        `<div class="acp-perm-btns">${buttonsHtml}</div>` +
+        `<button type="button" class="acp-perm-cancel" data-acp-perm-cancel><kbd>Esc</kbd><span>取消</span></button>` +
+      `</div>` +
+    `</div>`;
+
+  if (!dock.dataset.permBound) {
+    dock.dataset.permBound = "1";
+    dock.addEventListener("click", (event) => {
+      if (!activeAcpPermission) return;
+      const cancelBtn = event.target.closest("[data-acp-perm-cancel]");
+      if (cancelBtn) {
+        activeAcpPermission.respond({ cancelled: true });
+        return;
+      }
+      const optBtn = event.target.closest("[data-acp-perm-idx]");
+      if (optBtn) {
+        const idx = Number(optBtn.dataset.acpPermIdx);
+        const opt = activeAcpPermission.info.options[idx];
+        if (opt) activeAcpPermission.respond({ value: opt.optionId || opt.label });
+      }
+    });
+  }
+}
+
+function pumpAcpPermission() {
+  if (activeAcpPermission || !acpPermissionQueue.length) return;
+  const req = acpPermissionQueue.shift();
+  const info = normalizeAcpPermission(req);
+  const respond = (payload) => {
+    if (!activeAcpPermission || activeAcpPermission.req !== req) return;
+    activeAcpPermission = null;
+    respondExtUi(req.id, payload);
+    renderAcpPermissionDock();
+    pumpAcpPermission();
+  };
+  activeAcpPermission = { req, info, shownAt: Date.now(), respond };
+  renderAcpPermissionDock();
+}
+
+function canAcceptAcpPermissionShortcut(event) {
+  if (!activeAcpPermission || event.defaultPrevented || isImeKey(event)) return false;
+  if (modalOpen || !els.appModalOverlay.classList.contains("hidden")) return false;
+  if (event.metaKey || event.ctrlKey || event.altKey) return false;
+  if (Date.now() - activeAcpPermission.shownAt < ACP_PERM_FOCUS_GUARD_MS) return false;
+  const target = event.target;
+  if (!target || !target.closest) return true;
+  if (target === els.input) {
+    // 输入框为空时允许 Esc 取消，避免误吞打字中的 1/2/3/Y/N。
+    return event.key === "Escape" && !String(els.input.value || "").trim();
+  }
+  return !target.closest("input, textarea, select, [contenteditable='true'], .xterm, .modal-overlay");
+}
+
 function handleExtensionUi(req, { replay = false } = {}) {
-  if (req && req.id && (req.id === activeModalId || modalQueue.some((item) => item && item.id === req.id))) return;
+  if (req && req.id && (
+    req.id === activeModalId ||
+    modalQueue.some((item) => item && item.id === req.id) ||
+    (activeAcpPermission && activeAcpPermission.req.id === req.id) ||
+    acpPermissionQueue.some((item) => item && item.id === req.id)
+  )) return;
   // 计划模式的方案审批：在聊天里的方案卡片上作答，不弹窗
   if (window.PlanMode && PlanMode.showReview(req)) return;
+  // Antigravity ACP 权限确认：停靠在输入框上方，不遮挡聊天区
+  if (isAcpPermissionRequest(req) && acpPermissionDockEl()) {
+    if (!replay) {
+      notifyDone();
+      if (!document.hasFocus()) NotificationCenter.showApproval({ sessionFile: state.activeFile, sessionTitle: sessionTitleOf(state.activeFile) });
+    }
+    acpPermissionQueue.push(req);
+    pumpAcpPermission();
+    return;
+  }
   switch (req.method) {
     case "select":
     case "confirm":
@@ -77,6 +326,14 @@ function handleExtensionUi(req, { replay = false } = {}) {
 function resolveExtensionUi(id) {
   if (!id) return;
   if (window.PlanMode) PlanMode.resolveReview(id);
+  for (let index = acpPermissionQueue.length - 1; index >= 0; index -= 1) {
+    if (acpPermissionQueue[index] && acpPermissionQueue[index].id === id) acpPermissionQueue.splice(index, 1);
+  }
+  if (activeAcpPermission && activeAcpPermission.req.id === id) {
+    activeAcpPermission = null;
+    renderAcpPermissionDock();
+    pumpAcpPermission();
+  }
   for (let index = modalQueue.length - 1; index >= 0; index -= 1) {
     if (modalQueue[index] && modalQueue[index].id === id) modalQueue.splice(index, 1);
   }
@@ -179,7 +436,39 @@ function pumpModal() {
   (m.querySelector("input, textarea") || m).focus();
 }
 
-document.addEventListener("keydown", e => {
+document.addEventListener("keydown", (e) => {
+  if (activeAcpPermission && canAcceptAcpPermissionShortcut(e)) {
+    const opts = activeAcpPermission.info.options;
+    if (/^[1-4]$/.test(e.key)) {
+      const opt = opts[Number(e.key) - 1];
+      if (opt) {
+        e.preventDefault();
+        e.stopPropagation();
+        activeAcpPermission.respond({ value: opt.optionId || opt.label });
+        return;
+      }
+    } else if (e.key === "y" || e.key === "Y") {
+      const allow = opts.find((o) => o.kind === "allow_once") || opts[0];
+      if (allow) {
+        e.preventDefault();
+        e.stopPropagation();
+        activeAcpPermission.respond({ value: allow.optionId || allow.label });
+        return;
+      }
+    } else if (e.key === "n" || e.key === "N") {
+      const reject = opts.find((o) => o.kind === "reject_once" || o.kind === "reject_always");
+      e.preventDefault();
+      e.stopPropagation();
+      if (reject) activeAcpPermission.respond({ value: reject.optionId || reject.label });
+      else activeAcpPermission.respond({ cancelled: true });
+      return;
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      activeAcpPermission.respond({ cancelled: true });
+      return;
+    }
+  }
   if (!modalOpen || e.defaultPrevented || isImeKey(e) || !els.appModalOverlay.classList.contains("hidden")) return;
   if (e.key === "Escape") {
     e.preventDefault();
@@ -194,10 +483,13 @@ document.addEventListener("keydown", e => {
   }
 }, true);
 
-// Clear renderer-only modal state when a channel exits or its session is
-// reattached. The RPC side owns the pending request and will replay it when
-// the active bundle still contains it.
+// Clear renderer-only modal & docked ACP permission state when a channel exits
+// or its session is reattached. The RPC side owns the pending request and will
+// replay it when the active bundle still contains it.
 function resetExtensionUi() {
+  acpPermissionQueue.length = 0;
+  activeAcpPermission = null;
+  renderAcpPermissionDock();
   modalQueue.length = 0;
   activeModalCancel = null;
   activeModalId = null;

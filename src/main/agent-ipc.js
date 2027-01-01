@@ -151,7 +151,7 @@ async function forkUserMessage(channelManager, fs, shell, configStore, selector,
   return { ok: true, ...result, warning, sourceDiscarded, workspaceRestored: !!restoredToken };
 }
 
-function registerForkIpc({ ipcMain, channelManager, fs, shell, configStore, workspaceCheckpoints, sendToRenderer }) {
+function registerForkIpc({ ipcMain, channelManager, fs, shell, configStore, workspaceCheckpoints, sendToRenderer, onSessionsChanged = null }) {
   const restoring = new Set();
   ipcMain.handle("pi:checkpoint", async (_event, request = {}) => {
     try {
@@ -187,7 +187,11 @@ function registerForkIpc({ ipcMain, channelManager, fs, shell, configStore, work
   });
   ipcMain.handle("pi:forkUserMessage", async (_event, selector) => {
     try {
-      return await forkUserMessage(channelManager, fs, shell, configStore, selector, workspaceCheckpoints, sendToRenderer);
+      const result = await forkUserMessage(channelManager, fs, shell, configStore, selector, workspaceCheckpoints, sendToRenderer);
+      if (result?.ok && typeof onSessionsChanged === "function") {
+        onSessionsChanged({ deletedFiles: result.sourceDiscarded && result.sourceFile ? [result.sourceFile] : [] });
+      }
+      return result;
     } catch (error) {
       return errorResult(error);
     }
@@ -496,7 +500,7 @@ function dialogParent(event, BrowserWindow) {
 }
 
 function registerSessionArchiveIpc(deps) {
-  const { ipcMain, listSessions, getSessionsRoot, shell, configStore, dialog, BrowserWindow } = deps;
+  const { ipcMain, listSessions, getSessionsRoot, shell, configStore, dialog, BrowserWindow, onSessionsChanged = null } = deps;
   ipcMain.handle("sessions:managerData", async () => ({ root: getSessionsRoot(), sessions: await listSessions() }));
   ipcMain.handle("sessions:revealRoot", () => shell.openPath(getSessionsRoot()));
   ipcMain.handle("sessions:migrate", async (event) => {
@@ -546,7 +550,9 @@ function registerSessionArchiveIpc(deps) {
         filters: [{ name: "ZIP 会话包", extensions: ["zip"] }],
       });
       if (result.canceled || !result.filePaths[0]) return { ok: true, canceled: true };
-      return { ok: true, ...(await importSessionArchive(result.filePaths[0], getSessionsRoot())) };
+      const imported = await importSessionArchive(result.filePaths[0], getSessionsRoot());
+      if (typeof onSessionsChanged === "function") onSessionsChanged();
+      return { ok: true, ...imported };
     } catch (error) {
       return { ok: false, error: errorText(error) };
     }
@@ -554,7 +560,7 @@ function registerSessionArchiveIpc(deps) {
 }
 
 function registerSessionDeletionIpc(deps) {
-  const { ipcMain, configStore, getSessionsRoot, listSessions, sendToRenderer } = deps;
+  const { ipcMain, configStore, getSessionsRoot, listSessions, sendToRenderer, onSessionsChanged = null } = deps;
   ipcMain.handle("sessions:setPinned", (_event, file, pinned) => {
     const list = configStore.setPinned(file, pinned);
     const archived = typeof configStore.getArchived === "function" ? configStore.getArchived() : undefined;
@@ -565,6 +571,7 @@ function registerSessionDeletionIpc(deps) {
         ...(Array.isArray(archived) ? { archived } : {}),
       });
     }
+    if (typeof onSessionsChanged === "function") onSessionsChanged();
     return list;
   });
   ipcMain.handle("sessions:setArchived", (_event, file, archived) => {
@@ -572,6 +579,7 @@ function registerSessionDeletionIpc(deps) {
     if (typeof sendToRenderer === "function") {
       sendToRenderer("pi:event", { type: "__pin_state__", pinned: result.pinned, archived: result.archived });
     }
+    if (typeof onSessionsChanged === "function") onSessionsChanged();
     return result;
   });
   ipcMain.handle("sessions:setAutoPin", (_event, enabled) => {
@@ -582,9 +590,9 @@ function registerSessionDeletionIpc(deps) {
   ipcMain.handle("sessions:delete", (_event, file) => deleteSession(deps, file));
   ipcMain.handle("sessions:deleteIfEmpty", (_event, file, allowActive) => deleteSession(deps, file, { onlyEmpty: true, allowActive: allowActive === true }));
   ipcMain.handle("sessions:clear", async () => {
+    const deleted = [];
     try {
       const sessions = await listSessions();
-      const deleted = [];
       for (const session of sessions) {
         // 仅处理本次扫描得到的文件，仍逐项校验目录，不为每一项重新扫描整个会话库。
         const target = validSessionFile(session.file, getSessionsRoot);
@@ -597,6 +605,10 @@ function registerSessionDeletionIpc(deps) {
       return { ok: true, deleted };
     } catch (error) {
       return { ok: false, error: errorText(error) };
+    } finally {
+      if (deleted.length && typeof onSessionsChanged === "function") {
+        onSessionsChanged({ deletedFiles: deleted });
+      }
     }
   });
 }
@@ -662,6 +674,7 @@ async function deleteSession(deps, file, { onlyEmpty = false, allowActive = fals
       return { ok: true, deleted: false };
     }
     await trashSession(deps, target, !!stat);
+    if (typeof deps.onSessionsChanged === "function") deps.onSessionsChanged({ deletedFiles: [target] });
     return onlyEmpty ? { ok: true, deleted: true } : { ok: true };
   } catch (error) {
     return { ok: false, error: errorText(error) };

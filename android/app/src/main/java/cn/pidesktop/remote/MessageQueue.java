@@ -1,8 +1,11 @@
 package cn.pidesktop.remote;
 
+import org.json.JSONObject;
+
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 
 /** Messages sent optimistically (idle turns or mid-turn steers), shown until the desktop transcript contains them. */
 final class MessageQueue {
@@ -13,14 +16,17 @@ final class MessageQueue {
     }
 
     /** Only desktop rows newer than {@code after}, on the desktop clock, can be this message. */
-    record Item(Conversation.Row row, State state, long after, String clientMsgId, boolean steer, String error) {
+    record Item(Conversation.Row row, State state, long after, String clientMsgId, boolean steer, String error, long turnEpoch) {
         Item(Conversation.Row row, State state, long after) {
-            this(row, state, after, row == null ? "" : row.clientMsgId, true, "");
+            this(row, state, after, row == null ? "" : row.clientMsgId, true, "", 0);
         }
-        Item with(State next) { return new Item(row, next, after, clientMsgId, steer, next == State.FAILED ? error : ""); }
-        Item failed(String reason) { return new Item(row, State.FAILED, after, clientMsgId, steer, reason == null ? "" : reason); }
-        Item retrying(long nextAfter, String nextClientMsgId, boolean nextSteer) {
-            return new Item(row, State.SENDING, nextAfter, nextClientMsgId == null ? "" : nextClientMsgId, nextSteer, "");
+        Item(Conversation.Row row, State state, long after, String clientMsgId, boolean steer, String error) {
+            this(row, state, after, clientMsgId, steer, error, 0);
+        }
+        Item with(State next) { return new Item(row, next, after, clientMsgId, steer, next == State.FAILED ? error : "", turnEpoch); }
+        Item failed(String reason) { return new Item(row, State.FAILED, after, clientMsgId, steer, reason == null ? "" : reason, turnEpoch); }
+        Item retrying(long nextAfter, String nextClientMsgId, boolean nextSteer, long nextTurnEpoch) {
+            return new Item(row, State.SENDING, nextAfter, nextClientMsgId == null ? "" : nextClientMsgId, nextSteer, "", nextTurnEpoch);
         }
 
         String displayLabel(boolean interruptSteer) {
@@ -35,23 +41,71 @@ final class MessageQueue {
 
     private final ArrayList<Item> items = new ArrayList<>();
     private long delivered;
+    private long turnEpoch;
 
     List<Item> items() { return List.copyOf(items); }
     boolean isEmpty() { return items.isEmpty(); }
     boolean hasActive() { return items.stream().anyMatch(i -> i.state == State.SENDING || i.state == State.WAITING); }
 
+    /** Extract disposition ("handled", "deduplicated", "queued", "") from a desktop command_result response. */
+    static String dispositionOf(JSONObject commandResult) {
+        if (commandResult == null) return "";
+        JSONObject data = commandResult.optJSONObject("data");
+        String disp = data != null ? data.optString("disposition") : "";
+        return !disp.isEmpty() ? disp : commandResult.optString("disposition");
+    }
+
+    private static boolean isImmediatelyResolved(String disposition) {
+        if (disposition == null || disposition.isEmpty()) return false;
+        String clean = disposition.trim().toLowerCase(Locale.ROOT);
+        return "handled".equals(clean) || "deduplicated".equals(clean);
+    }
+
+    private Item acceptItem(Item item, boolean running) {
+        // If agent_settled already fired while this command_result was in flight, never leave stuck in WAITING.
+        if (!running && turnEpoch > item.turnEpoch) return item.with(State.MISSED);
+        return item.with((running || !item.steer) ? State.WAITING : State.MISSED);
+    }
+
     void add(Conversation.Row row, long after) {
-        items.add(new Item(row, State.SENDING, after, row.clientMsgId, true, ""));
+        items.add(new Item(row, State.SENDING, after, row.clientMsgId, true, "", turnEpoch));
     }
 
     void add(Conversation.Row row, long after, String clientMsgId, boolean steer) {
-        items.add(new Item(row, State.SENDING, after, clientMsgId == null ? "" : clientMsgId, steer, ""));
+        items.add(new Item(row, State.SENDING, after, clientMsgId == null ? "" : clientMsgId, steer, "", turnEpoch));
     }
 
-    /** The desktop took the message. A turn that ended meanwhile can no longer deliver a steer. */
+    /** The desktop took the message. A turn that ended meanwhile can no longer deliver it. */
     void accept(Conversation.Row row, boolean running) {
-        items.replaceAll(item -> item.row == row
-                ? item.with((running || !item.steer) ? State.WAITING : State.MISSED) : item);
+        items.replaceAll(item -> item.row == row ? acceptItem(item, running) : item);
+    }
+
+    /**
+     * Reconcile a desktop command_result disposition for the optimistic item matching {@code clientMsgId}.
+     * "handled" / "deduplicated" immediately removes the optimistic item; otherwise transitions with settlement awareness.
+     */
+    boolean acceptDisposition(String clientMsgId, String disposition, boolean running) {
+        if (clientMsgId == null || clientMsgId.isEmpty()) return false;
+        if (isImmediatelyResolved(disposition)) {
+            return items.removeIf(item -> clientMsgId.equals(item.clientMsgId));
+        }
+        boolean matched = false;
+        for (int i = 0; i < items.size(); i++) {
+            Item item = items.get(i);
+            if (!clientMsgId.equals(item.clientMsgId)) continue;
+            items.set(i, acceptItem(item, running));
+            matched = true;
+        }
+        return matched;
+    }
+
+    /** Reconcile a desktop command_result disposition by Row reference (handles empty clientMsgId too). */
+    void acceptDisposition(Conversation.Row row, String disposition, boolean running) {
+        if (isImmediatelyResolved(disposition)) {
+            remove(row);
+            return;
+        }
+        accept(row, running);
     }
 
     void fail(Conversation.Row row, String reason) {
@@ -59,17 +113,18 @@ final class MessageQueue {
     }
 
     void retry(Conversation.Row row, long after) {
-        items.replaceAll(item -> item.row == row ? item.retrying(after, item.clientMsgId, item.steer) : item);
+        items.replaceAll(item -> item.row == row ? item.retrying(after, item.clientMsgId, item.steer, turnEpoch) : item);
     }
 
     void retry(Conversation.Row row, long after, String nextClientMsgId, boolean nextSteer) {
-        items.replaceAll(item -> item.row == row ? item.retrying(after, nextClientMsgId, nextSteer) : item);
+        items.replaceAll(item -> item.row == row ? item.retrying(after, nextClientMsgId, nextSteer, turnEpoch) : item);
     }
 
     /** Returns false if the transcript already contains the message. */
     boolean remove(Conversation.Row row) { return items.removeIf(item -> item.row == row); }
 
     void turnEnded() {
+        turnEpoch++;
         items.replaceAll(item -> item.state == State.WAITING ? item.with(State.MISSED) : item);
     }
 

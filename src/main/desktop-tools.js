@@ -106,6 +106,7 @@ class DesktopTools extends ExternalMcpServer {
     this.controller = new AbortController();
     this.prompts = new SessionPrompts(event => this.emitUi(event));
     this.approvalEpoch = 0;
+    this._memoryDisabledCache = null; // { revision, checkedAt }
   }
 
   async commands(native = [], refresh = false) {
@@ -176,11 +177,27 @@ class DesktopTools extends ExternalMcpServer {
       "\n" + genuiGuidanceFor(this.artifacts.genuiMode());
   }
 
+  _isMemoryFastDisabled() {
+    const mem = this.services?.memory;
+    const store = mem && mem.store;
+    if (!store || typeof store.revision !== "number") return false;
+    const cached = this._memoryDisabledCache;
+    if (cached && cached.revision === store.revision && (Date.now() - cached.checkedAt) < 3000) {
+      return true;
+    }
+    if (store._readCache && store._readCache.data && store._readCache.data.enabled === false) {
+      this._memoryDisabledCache = { revision: store.revision, checkedAt: Date.now() };
+      return true;
+    }
+    return false;
+  }
+
   async context(message, native) {
     this.userGoal = String(message || "").slice(0, 600);
     const { cwd, sessionFile } = this.session();
     this.planTurn = this.isPlan();
-    const memoryTask = this.services.memory
+    const fastDisabled = this._isMemoryFastDisabled();
+    const memoryTask = this.services.memory && !fastDisabled
       ? new Promise((resolve) => {
         let settled = false;
         const timer = setTimeout(() => {
@@ -195,6 +212,14 @@ class DesktopTools extends ExternalMcpServer {
             if (settled) return;
             settled = true;
             clearTimeout(timer);
+            const store = this.services.memory?.store;
+            if (store && typeof store.revision === "number") {
+              if (result && result.enabled === false) {
+                this._memoryDisabledCache = { revision: store.revision, checkedAt: Date.now() };
+              } else {
+                this._memoryDisabledCache = null;
+              }
+            }
             resolve(result);
           })
           .catch((error) => {
@@ -206,10 +231,11 @@ class DesktopTools extends ExternalMcpServer {
           });
       })
       : Promise.resolve(null);
+    const hasSlash = typeof message === "string" && message.trimStart().startsWith("/");
     const [memory, ui, cmdCtx] = await Promise.all([
       memoryTask,
       Promise.resolve(this.artifacts.handle({ action: "genui-state", sessionFile })),
-      commandContext(message, native),
+      hasSlash ? commandContext(message, native) : Promise.resolve(""),
     ]);
     const edits = this.artifacts.handle({ action: "user-edits", sessionFile });
     return [

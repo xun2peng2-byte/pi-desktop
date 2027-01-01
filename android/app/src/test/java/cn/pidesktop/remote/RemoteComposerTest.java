@@ -110,4 +110,50 @@ public class RemoteComposerTest {
         assertFalse(c.planSupported);
         assertFalse(c.composerTools);
     }
+
+    @Test public void primaryActionAndSteerStateTransitions() {
+        Conversation c = new Conversation(Wire.obj("file", "sample", "backend", "antigravity-acp"));
+        c.ready = true;
+        c.steerAttachments = false;
+        assertEquals(ComposerActions.PrimaryAction.SEND_DISABLED,
+                ComposerActions.primaryAction(c, true, false, false, false, false, false, false));
+        assertEquals(ComposerActions.PrimaryAction.SEND_READY,
+                ComposerActions.primaryAction(c, true, false, false, false, true, false, false));
+        assertFalse(ComposerActions.canSteer(c, true, false, true, false, false));
+
+        c.running = true;
+        assertEquals(ComposerActions.PrimaryAction.STOP,
+                ComposerActions.primaryAction(c, true, false, false, false, false, false, false));
+        assertEquals(ComposerActions.PrimaryAction.STOPPING,
+                ComposerActions.primaryAction(c, true, false, false, true, false, false, false));
+        assertTrue(ComposerActions.canSteer(c, true, false, true, false, false));
+        assertFalse(ComposerActions.canSteer(c, true, false, false, true, false));
+    }
+
+    @Test public void modePillLabelAndDispositionExtraction() {
+        Conversation c = new Conversation(Wire.obj("file", "sample", "backend", "antigravity-acp"));
+        c.levels = new JSONArray().put("low").put("medium").put("high");
+        c.effort = "high";
+        assertEquals("思考 · 高", ComposerActions.primaryModeLabel(c, true, false));
+        assertFalse(ComposerActions.isPrimaryModeActive(c, true, false));
+
+        c.swarmModeSupported = true;
+        c.swarmMode = true;
+        assertEquals("蜂群 · 高", ComposerActions.primaryModeLabel(c, true, false));
+        assertTrue(ComposerActions.isPrimaryModeActive(c, true, false));
+        assertEquals("swarm", ComposerActions.primaryModeIcon(c, true, false));
+
+        c.swarmMode = false;
+        c.planMode = true;
+        assertEquals("计划 · 高", ComposerActions.primaryModeLabel(c, true, false));
+        assertTrue(ComposerActions.isPrimaryModeActive(c, true, false));
+        assertEquals("plan", ComposerActions.primaryModeIcon(c, true, false));
+
+        assertEquals("handled", ComposerActions.dispositionOf(
+                Wire.obj("success", true, "data", Wire.obj("disposition", "handled"))));
+        assertTrue(ComposerActions.isImmediateDisposition("handled"));
+        assertTrue(ComposerActions.isImmediateDisposition("deduplicated"));
+        assertFalse(ComposerActions.isImmediateDisposition("queued"));
+        assertFalse(ComposerActions.slashCommands().isEmpty());
+    }
 }

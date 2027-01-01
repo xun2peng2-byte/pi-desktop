@@ -111,4 +111,42 @@ public class MessageQueueTest {
         deliver(chat, "乙", 20);
         assertFalse(chat.queue.remove(seen));
     }
+
+    @Test public void acceptDispositionClearsHandledAndDeduplicatedImmediately() {
+        Conversation chat = new Conversation(obj("file", "chat.jsonl"));
+        chat.snapshot(snapshot("pi", false));
+
+        Conversation.Row r1 = chat.enqueueMessage("/compact", Collections.emptyList(), Collections.emptyList(), "cid-h1", false);
+        assertTrue(chat.queue.acceptDisposition("cid-h1", "handled", false));
+        assertTrue(chat.queue.isEmpty());
+        assertFalse(chat.queue.remove(r1));
+
+        Conversation.Row r2 = chat.enqueueMessage("重复发送", Collections.emptyList(), Collections.emptyList(), "cid-d1", true);
+        chat.queue.acceptDisposition(r2, "deduplicated", true);
+        assertTrue(chat.queue.isEmpty());
+
+        assertEquals("handled", MessageQueue.dispositionOf(obj("success", true, "data", obj("disposition", "handled"))));
+        assertEquals("queued", MessageQueue.dispositionOf(obj("disposition", "queued")));
+        assertEquals("", MessageQueue.dispositionOf(null));
+    }
+
+    @Test public void lateCommandResultAfterAgentSettledNeverSticksInWaiting() {
+        Conversation chat = new Conversation(obj("file", "chat.jsonl"));
+        chat.snapshot(snapshot("antigravity-acp", false));
+
+        Conversation.Row r = chat.enqueueMessage("快速指令", Collections.emptyList(), Collections.emptyList(), "cid-fast", false);
+        // Fast turn settles BEFORE command_result arrives.
+        chat.event(obj("type", "agent_start"));
+        chat.event(obj("type", "agent_settled"));
+        // Late command_result arrives with running=false -> must NOT stick in WAITING ("已发送")!
+        chat.queue.acceptDisposition("cid-fast", "queued", false);
+        assertEquals(1, chat.queue.items().size());
+        assertEquals(MessageQueue.State.MISSED, chat.queue.items().get(0).state());
+        assertEquals(r, chat.queue.items().get(0).row());
+
+        // Retrying resets turnEpoch so a normal idle accept works again.
+        chat.queue.retry(r, 100, "cid-fast-2", false);
+        chat.queue.acceptDisposition("cid-fast-2", "", false);
+        assertEquals(MessageQueue.State.WAITING, chat.queue.items().get(0).state());
+    }
 }

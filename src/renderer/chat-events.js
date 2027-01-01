@@ -27,6 +27,144 @@ function fmtMoneyShort(n) {
 // compaction_cache_stats 事件消费，避免统计迟到时无处挂载提示。
 let compactionCachePending = false;
 const liveToolCalls = new Set();
+const pendingToolOutputBlocks = new Set();
+let toolOutputFlushRaf = 0;
+
+function flushPendingToolOutputs() {
+  toolOutputFlushRaf = 0;
+  if (!pendingToolOutputBlocks.size) return;
+  const batch = [...pendingToolOutputBlocks];
+  pendingToolOutputBlocks.clear();
+  const inspectorActive = !!(state.inspectorOpen && state.inspectorTab === "tool" && els.sessionInspectorBody);
+  const ops = [];
+  // 先批量读（检查是否贴底），再批量写（优先 Text.appendData 零重排追加），彻底消除读-写-读强制同步布局。
+  for (const block of batch) {
+    const text = block.output || "执行中…";
+    if (inspectorActive && state.inspectorToolId === block.toolCallId) {
+      const outEl = els.sessionInspectorBody.querySelector(".tool-output");
+      if (outEl && outEl.textContent !== text) ops.push({ el: outEl, text, scroll: false });
+    }
+    const inlineOutEl = block.el ? block.el.querySelector(".tool-output") : null;
+    if (inlineOutEl && inlineOutEl.textContent !== text) {
+      const atBottom = inlineOutEl.scrollHeight - inlineOutEl.scrollTop - inlineOutEl.clientHeight < 24;
+      ops.push({ el: inlineOutEl, text, scroll: atBottom });
+    }
+  }
+  for (const op of ops) {
+    const node = op.el.childNodes.length === 1 && op.el.firstChild.nodeType === 3 ? op.el.firstChild : null;
+    if (node && op.text.startsWith(node.data)) {
+      const delta = op.text.slice(node.data.length);
+      if (delta) node.appendData(delta);
+    } else {
+      op.el.textContent = op.text;
+    }
+  }
+  for (const op of ops) {
+    if (op.scroll) op.el.scrollTop = op.el.scrollHeight;
+  }
+}
+
+function scheduleToolOutputFlush(block) {
+  if (!block) return;
+  pendingToolOutputBlocks.add(block);
+  if (!toolOutputFlushRaf) {
+    if (typeof requestAnimationFrame === "function") {
+      toolOutputFlushRaf = requestAnimationFrame(flushPendingToolOutputs);
+    } else {
+      flushPendingToolOutputs();
+    }
+  }
+}
+
+function clearPendingToolOutputs() {
+  pendingToolOutputBlocks.clear();
+  if (toolOutputFlushRaf && typeof cancelAnimationFrame === "function") {
+    cancelAnimationFrame(toolOutputFlushRaf);
+  }
+  toolOutputFlushRaf = 0;
+}
+
+function mergeToolEventMeta(block, event) {
+  if (!block || !event) return false;
+  let changed = false;
+  if (event.args && typeof event.args === "object" && Object.keys(event.args).length > 0) {
+    block.args = block.args && typeof block.args === "object"
+      ? { ...block.args, ...event.args }
+      : { ...event.args };
+    changed = true;
+  }
+  if (typeof event.title === "string" && event.title && block.title !== event.title) {
+    block.title = event.title;
+    changed = true;
+  }
+  if (typeof event.kind === "string" && event.kind && block.toolKind !== event.kind) {
+    block.toolKind = event.kind;
+    changed = true;
+  }
+  if (typeof event.rawKind === "string" && event.rawKind && block.rawKind !== event.rawKind) {
+    block.rawKind = event.rawKind;
+    changed = true;
+  }
+  if (typeof event.target === "string" && event.target && block.target !== event.target) {
+    block.target = event.target;
+    changed = true;
+  }
+  if (typeof event.status === "string" && event.status && block.acpStatus !== event.status) {
+    block.acpStatus = event.status;
+    changed = true;
+  }
+  if (Array.isArray(event.locations) && event.locations.length) {
+    block.locations = event.locations;
+    changed = true;
+  }
+  if (event.exitCode != null && block.exitCode !== event.exitCode) {
+    block.exitCode = event.exitCode;
+    changed = true;
+  }
+  return changed;
+}
+
+function modelsCatalogSignature() {
+  const models = Array.isArray(state.models) ? state.models : [];
+  const parts = [String(models.length), state.kernels?.mode || ""];
+  for (let i = 0; i < models.length; i++) {
+    const m = models[i];
+    if (!m) continue;
+    parts.push(`${m.provider || ""}/${m.id || ""}:${m.name || ""}:${m.reasoning ? 1 : 0}:${m.contextWindow || 0}`);
+  }
+  const names = state.providerNames || {};
+  for (const k of Object.keys(names).sort()) parts.push(`n:${k}=${names[k]}`);
+  const meta = state.providerMeta || {};
+  for (const k of Object.keys(meta).sort()) parts.push(`m:${k}=${meta[k]?.family || ""}:${meta[k]?.keyLabel || ""}`);
+  return parts.join("|");
+}
+
+function applyInlineAcpUsage(event) {
+  if (!event || typeof event !== "object") return false;
+  const hasContext = !!(event.contextUsage && typeof event.contextUsage === "object");
+  const incomingTokens = event.totals || event.sessionTokens || null;
+  const hasTokens = !!(incomingTokens && typeof incomingTokens === "object");
+  const hasStepUsage = !!(event.usage && typeof event.usage === "object");
+  if (!hasContext && !hasTokens && !hasStepUsage) return false;
+
+  const prev = state.stats && typeof state.stats === "object" ? state.stats : {};
+  const next = { ...prev };
+  if (hasContext) next.contextUsage = { ...event.contextUsage };
+  if (hasTokens) {
+    next.tokens = { ...incomingTokens };
+  } else if (hasStepUsage && (!next.tokens || !next.tokens.total)) {
+    next.tokens = { ...event.usage };
+  }
+  if (event.cost && typeof event.cost === "object") {
+    next.cost = { ...event.cost };
+  }
+  state.stats = next;
+  if (typeof refreshRunMetrics === "function") refreshRunMetrics();
+  if (hasContext && typeof maybeWarnContextUsage === "function" && typeof contextPercentOf === "function") {
+    maybeWarnContextUsage(contextPercentOf(state.stats));
+  }
+  return true;
+}
 
 const SESSION_TITLE_FALLBACK = new Set(["", "会话", "未命名会话", "(empty session)"]);
 
@@ -74,7 +212,16 @@ function resolveEventPhase(event) {
     case "auto_retry_end":
       return "thinking";
     case "message_start":
-      return event.message && event.message.role === "assistant" ? "responding" : null;
+      if (event.message && event.message.role === "assistant") {
+        const content = event.message.content;
+        const hasText = Array.isArray(content)
+          ? content.some((part) => part && part.type === "text" && part.text)
+          : typeof content === "string" && !!content;
+        return hasText ? "responding" : "thinking";
+      }
+      return null;
+    case "acp_phase":
+      return event.phase === "connecting" || event.phase === "loading_session" ? event.phase : null;
     case "tool_execution_start":
       return "tool";
     case "compaction_start":
@@ -194,6 +341,7 @@ function handleRpcExitEvent(event) {
   applyBackgroundTasks([]);
   if (!state.connected) return;
   const wasStreaming = state.isStreaming || state.request?.status === "sending";
+  if (typeof removePendingAssistantBlock === "function") removePendingAssistantBlock();
   // 区分「连接意外中断」与「用户主动停止」：保留已显示的半截回答并给出可重试/继续提示。
   if (state.currentAssistant) {
     const partial = state.currentAssistant;
@@ -240,6 +388,7 @@ function handleAgentEndEvent(eventFile, event) {
   }
   state.retryArtifact = null;
   if (event.error) {
+    if (typeof removePendingAssistantBlock === "function") removePendingAssistantBlock();
     const lastAgentError = agentErrors.get(eventFile);
     const last = state.blocks.findLast((block) => block.kind === "assistant" || block.kind === "user");
     if (last && last.kind === "assistant" && last.stopReason === "error") {
@@ -253,6 +402,7 @@ function handleAgentEndEvent(eventFile, event) {
 }
 
 function handleAgentSettledEvent(__sf, eventFile, event, runStartedAt) {
+  if (typeof removePendingAssistantBlock === "function") removePendingAssistantBlock();
   if (window.Worktrees) Worktrees.refresh(400);
   if (window.PlanMode) PlanMode.settle();
   if (window.ArtifactDock) ArtifactDock.onRunEnd();
@@ -399,11 +549,20 @@ function handleMessageStartEvent(event, meta = {}) {
     // 首条助手消息产生时 pi 才把会话文件落盘 → 尽快刷新列表换成真实数据
     if (typeof hasPendingStub === "function" ? hasPendingStub(state.activeFile) : pendingStubs.has(state.activeFile)) refreshSessionsDebounced();
     noteRunStepStart(); // 一步一个助手消息：tok/s 的计时起点
-    const block = newAssistantBlock(message, true);
-    block.runId = meta.runId || state.request?.runId || null;
-    block.status = "streaming";
-    state.currentAssistant = block;
-    appendBlock(block);
+    const upgraded = typeof upgradePendingAssistantBlock === "function"
+      ? upgradePendingAssistantBlock(message, meta)
+      : null;
+    if (upgraded) {
+      if (Array.isArray(message.content) ? message.content.length > 0 : !!message.content) {
+        rerenderBlock(upgraded, { scroll: false });
+      }
+    } else {
+      const block = newAssistantBlock(message, true);
+      block.runId = meta.runId || state.request?.runId || null;
+      block.status = "streaming";
+      state.currentAssistant = block;
+      appendBlock(block);
+    }
     refreshRunMetrics(); // 步数 +1
   }
 }
@@ -442,11 +601,18 @@ function handleMessageUpdateEvent(event, meta = {}) {
   noteRunStepDelta(deltaChars); // 首个增量决定 tok/s 的计时窗口，并驱动流式实时估算速率
   if (!message || message.role !== "assistant") return;
   if (!block) {
-    block = newAssistantBlock(message, true);
-    block.runId = meta.runId || state.request?.runId || null;
-    block.status = "streaming";
-    state.currentAssistant = block;
-    appendBlock(block);
+    const upgraded = typeof upgradePendingAssistantBlock === "function"
+      ? upgradePendingAssistantBlock(message, meta)
+      : null;
+    if (upgraded) {
+      block = upgraded;
+    } else {
+      block = newAssistantBlock(message, true);
+      block.runId = meta.runId || state.request?.runId || null;
+      block.status = "streaming";
+      state.currentAssistant = block;
+      appendBlock(block);
+    }
   } else {
     block.message = message;
   }
@@ -456,11 +622,17 @@ function handleMessageUpdateEvent(event, meta = {}) {
     forwardArtifactToolCall(message, assistantEv);
     return;
   }
+  if ((evType === "thinking_start" || evType === "thinking_delta") && typeof setRunPhase === "function" && state.runPhase !== "thinking") {
+    setRunPhase("thinking");
+  }
   // 一旦确认已有可见正文，缓存到 block 上，避免后续高频流式分片反复正则扫描整段正文（O(N²) → O(1)）。
   let hasVisibleProse = !!block.hasVisibleProse;
   if (!hasVisibleProse && evType !== "thinking_start" && evType !== "thinking_delta" && evType !== "thinking_end") {
     hasVisibleProse = !!PiThinkingFilter.visibleMessageText(message).trim();
     if (hasVisibleProse) block.hasVisibleProse = true;
+  }
+  if (hasVisibleProse && (evType === "text_start" || evType === "text_delta") && typeof setRunPhase === "function" && state.runPhase !== "responding") {
+    setRunPhase("responding");
   }
   if (hasVisibleProse && !block.firstChunkMarked && window.__piChatPerf) {
     block.firstChunkMarked = true;
@@ -471,9 +643,11 @@ function handleMessageUpdateEvent(event, meta = {}) {
     block.activityBoundaryApplied = true;
   }
   forwardArtifactToolCall(message, assistantEv);
-  // 首段可读文字到达立即触发渲染（零人为延迟），后续高频分片合并到下一帧渲染。
-  const immediate = hasVisibleProse && !block.firstVisibleRendered;
-  scheduleRender(block, { immediate });
+  // 首段可读文字或首段原生思考到达立即同步刷出（零额外 rAF 帧延迟），后续高频分片合并到下一帧渲染。
+  const firstProse = hasVisibleProse && !block.firstVisibleRendered;
+  const firstThinking = evType === "thinking_delta" && !block.firstThinkingRendered;
+  if (firstThinking) block.firstThinkingRendered = true;
+  scheduleRender(block, { immediate: firstProse, sync: firstProse || firstThinking });
 }
 
 function handleMessageEndEvent(event) {
@@ -493,11 +667,40 @@ function handleMessageEndEvent(event) {
       appendBlock(block);
     }
     if (block) {
+      const stepStartedAt = typeof runMetricsState !== "undefined" ? runMetricsState.stepStartedAt : null;
+      const firstDeltaAt = typeof runMetricsState !== "undefined" ? runMetricsState.firstDeltaAt : null;
+      const nowMs = Date.now();
+      const firstTokenMs = Number.isFinite(event.firstTokenMs)
+        ? event.firstTokenMs
+        : Number.isFinite(message.acpTiming?.firstTokenMs)
+          ? message.acpTiming.firstTokenMs
+          : (stepStartedAt && firstDeltaAt && firstDeltaAt >= stepStartedAt ? firstDeltaAt - stepStartedAt : null);
+      const durationMs = Number.isFinite(event.totalDurationMs)
+        ? event.totalDurationMs
+        : Number.isFinite(message.acpTiming?.totalDurationMs)
+          ? message.acpTiming.totalDurationMs
+          : (stepStartedAt && nowMs >= stepStartedAt ? nowMs - stepStartedAt : null);
       block.message = message;
       block.streaming = false;
       block.stopReason = message.stopReason;
       block.status = message.stopReason === "error" ? "error" : message.stopReason === "aborted" ? "aborted" : "completed";
       block.usage = message.usage;
+      if (firstTokenMs != null) block.firstTokenMs = firstTokenMs;
+      if (durationMs != null) block.durationMs = durationMs;
+      if (window.PiRunMetrics && typeof PiRunMetrics.getTurnTelemetry === "function") {
+        block.runStats = PiRunMetrics.getTurnTelemetry(block);
+      } else {
+        block.runStats = { firstTokenMs, durationMs, tokPerSec: null, totalTokens: null };
+      }
+      if (runSummary && runSummary.statsBlock) {
+        const sb = runSummary.statsBlock;
+        if (firstTokenMs != null && sb.firstTokenMs == null) sb.firstTokenMs = firstTokenMs;
+        if (durationMs != null) sb.durationMs = (sb.durationMs || 0) + durationMs;
+        if (block.runStats?.tokPerSec != null) sb.tokPerSec = block.runStats.tokPerSec;
+        if (block.runStats?.inputTokens != null) sb.inputTokens = (sb.inputTokens || 0) + block.runStats.inputTokens;
+        if (block.runStats?.outputTokens != null) sb.outputTokens = (sb.outputTokens || 0) + block.runStats.outputTokens;
+        if (block.runStats?.totalTokens != null) sb.totalTokens = (sb.totalTokens || 0) + block.runStats.totalTokens;
+      }
       if (state.turnSources && state.turnSources.length && hasVisibleProse) {
         block.sources = window.PiChatSources
           ? PiChatSources.mergeSourceList([...(block.sources || []), ...state.turnSources])
@@ -561,7 +764,8 @@ function handleToolExecutionStartEvent(event) {
     state.toolBlocks.set(event.toolCallId, block);
   }
   block.name = event.toolName;
-  block.args = event.args || {};
+  block.args = event.args && typeof event.args === "object" ? { ...event.args } : {};
+  mergeToolEventMeta(block, event);
   block.status = "running";
   block.startedAt = Date.now(); // 计时
   block.lastActivityAt = block.startedAt;
@@ -578,58 +782,47 @@ function handleToolExecutionStartEvent(event) {
     }
     block.parentTool = parent;
     (parent.nestedTools ||= []).push(block);
-    rerenderBlock(parent);
+    rerenderBlock(parent, { scroll: false });
   } else if (isPlanCardBlock(block)) {
     // 方案卡片不并入「已执行 N 项操作」：单独一块，后续操作另起一批
     if (!block.el) {
       closeCurrentActivityGroup();
       appendBlock(block);
-    } else rerenderBlock(block);
+    } else rerenderBlock(block, { scroll: false });
   } else if (!block.group) appendToolBlock(block, { startedAt: block.startedAt });
-  else rerenderBlock(block);
+  else rerenderBlock(block, { scroll: false });
   if (isArtifactTool(block.name) && window.ArtifactDock) ArtifactDock.onToolStart(block);
   updateRunIndicator();
-  scrollToBottom();
+  scrollToBottom(false, { fromStream: true });
 }
 
 function handleToolExecutionUpdateEvent(event) {
   const block = state.toolBlocks.get(event.toolCallId);
   if (!block) return;
   block.lastActivityAt = Date.now();
-  block.output = resultText(event.partialResult);
-  block.details = (event.partialResult && event.partialResult.details) || block.details;
-  // 输出只在审阅栏「操作」页显示：正在看这个工具时直接改文本（textContent 天然防注入且零解析开销）
-  const showing = state.inspectorOpen && state.inspectorTab === "tool" && state.inspectorToolId === block.toolCallId;
-  const outEl = showing ? els.sessionInspectorBody.querySelector(".tool-output") : null;
-  if (outEl) {
-    const text = block.output || "执行中…";
-    if (outEl.textContent !== text) outEl.textContent = text;
+  const metaChanged = mergeToolEventMeta(block, event);
+  if (event.partialResult != null) {
+    block.output = resultText(event.partialResult);
+    block.details = (event.partialResult && event.partialResult.details) || block.details;
   }
-  // 命令行内如果用户已经原位展开，直接轻量增量更新其输出节点（不触发全块重建）
-  const inlineOutEl = block.el ? block.el.querySelector(".tool-output") : null;
-  if (inlineOutEl) {
-    const text = block.output || "执行中…";
-    if (inlineOutEl.textContent !== text) {
-      const atBottom = inlineOutEl.scrollHeight - inlineOutEl.scrollTop - inlineOutEl.clientHeight < 24;
-      inlineOutEl.textContent = text;
-      if (atBottom) inlineOutEl.scrollTop = inlineOutEl.scrollHeight;
-    }
-  }
-  // 命令行内只有命令预览，逐段输出（约每 100ms 一次）不必重建行和整个审阅栏（会连带刷新 git 工作区）；
-  // 子任务 / 待办等工具的行内进度来自 details，仍按节流重渲染。
-  if (block.name !== "bash") scheduleRender(block);
+  // 将 .tool-output DOM 写入合并到 rAF，并用 Text.appendData 零重排追加。
+  scheduleToolOutputFlush(block);
+  // 命令行内只有命令预览，逐段输出不必重建整行；但若 ACP 补发了迟到 args/title/locations 或非 bash 工具，则按帧合并渲染。
+  if (block.name !== "bash" || metaChanged) scheduleRender(block);
   updateRunIndicator();
 }
 
 function handleToolExecutionEndEvent(event, meta = {}) {
   const block = state.toolBlocks.get(event.toolCallId);
   if (!block) return;
+  pendingToolOutputBlocks.delete(block);
   const endedAt = Date.now();
   if (block.startedAt) block.duration = (endedAt - block.startedAt) / 1000;
+  mergeToolEventMeta(block, event);
   block.output = resultText(event.result);
   block.images = resultImages(event.result);
-  block.details = (event.result && event.result.details) || null;
-  block.exitCode = event.result && (event.result.exitCode ?? event.result.exit_code ?? block.exitCode);
+  block.details = (event.result && event.result.details) || block.details || null;
+  block.exitCode = event.exitCode ?? (event.result && (event.result.exitCode ?? event.result.exit_code)) ?? block.exitCode;
   block.cancelled = !!(event.result && event.result.cancelled);
   const logicalError = !!event.isError || !!(block.details && block.details.error);
   block.status = logicalError ? "error" : "done";
@@ -653,7 +846,7 @@ function handleToolExecutionEndEvent(event, meta = {}) {
   pendingRenders.delete(block);
   rerenderBlock(block, { scroll: false });
   updateRunIndicator();
-  scrollToBottom();
+  scrollToBottom(false, { fromStream: true });
 }
 
 function handleCompactionCacheStatsEvent(event) {
@@ -701,6 +894,10 @@ async function refreshSyncedLibrary() {
 
 function handleEvent(raw) {
   if (!raw || typeof raw !== "object") return;
+  if (raw.type === "__event_batch__" && Array.isArray(raw.events)) {
+    for (let i = 0; i < raw.events.length; i++) handleEvent(raw.events[i]);
+    return;
+  }
   const {
     __sf,
     __runId,
@@ -711,6 +908,12 @@ function handleEvent(raw) {
   } = raw;
   const eventFile = __sf || state.activeFile;
 
+  // 后台/前台会话产生新内容时失效热切换缓存，避免回到该会话看到旧快照。
+  if (eventFile && typeof invalidateHotSessionCache === "function" &&
+      ["agent_start", "message_start", "message_end", "agent_settled"].includes(event.type)) {
+    invalidateHotSessionCache(eventFile);
+  }
+
   // 事件序号去重：重连或重复回放时丢弃已消费过的旧事件。
   if (Number.isInteger(__eventSeq) && eventFile && state.lastEventSeqByFile) {
     const prevSeq = state.lastEventSeqByFile.get(eventFile) || 0;
@@ -718,16 +921,24 @@ function handleEvent(raw) {
     state.lastEventSeqByFile.set(eventFile, __eventSeq);
   }
 
-  // 用户主动停止后的迟到事件防线：既按 __runId 拦截，也拦截停止后未开启新 agent_start 的旧流式事件。
-  if (event.type !== "agent_start" && event.type !== "session_meta_update" && !String(event.type || "").startsWith("__")) {
+  // 用户主动停止后的迟到事件防线：按 __runId 拦截被停止的旧轮次；
+  // 若新用户消息或新的未拦截 __runId 到达（含 ACP steer 续跑），主动解除 aborted 拦截。
+  const isNewUserStart = event.type === "message_start" && event.message?.role === "user";
+  const isFreshRunId = !!(__runId && (!state.suppressedRunIds || !state.suppressedRunIds.has(__runId)));
+  if (event.type !== "agent_start" && !isNewUserStart && event.type !== "session_meta_update" && !String(event.type || "").startsWith("__")) {
     if (__runId && state.suppressedRunIds && state.suppressedRunIds.has(__runId)) return;
     if (
       (!__sf || __sf === state.activeFile) &&
       state.request?.status === "aborted" &&
+      !isFreshRunId &&
       ["message_start", "message_update", "message_end", "tool_execution_start", "tool_execution_update", "tool_execution_end", "agent_end", "agent_settled"].includes(event.type)
     ) {
       return;
     }
+  }
+  if ((!__sf || __sf === state.activeFile) && state.request?.status === "aborted" && (isNewUserStart || isFreshRunId)) {
+    setRequestStatus("streaming", { runId: __runId || state.request?.runId || null, error: null });
+    if (!state.isStreaming) setStreaming(true);
   }
 
   // 在计时、队列、通知及工具状态清理前统一排除重试和上一轮迟到的结束事件。
@@ -805,7 +1016,7 @@ function handleEvent(raw) {
     return;
   }
 
-  // 会话元数据更新（如 Antigravity ACP 自动生成标题、蜂群模式切换）：前台与后台会话均实时更新。
+  // 会话元数据更新（如 Antigravity ACP 自动生成标题、模型/模式/思考级别/配置选项/蜂群模式切换）：前台与后台会话均实时更新。
   if (event.type === "session_meta_update") {
     const targetFile = __sf || event.file || state.activeFile;
     const isActive = sameSessionPath(targetFile, state.activeFile);
@@ -837,9 +1048,57 @@ function handleEvent(raw) {
         if (typeof window !== "undefined" && window.WorkspaceTabs) window.WorkspaceTabs.render();
       }
     }
-    if (isActive && typeof event.swarmMode === "boolean") {
-      state.session = { ...(state.session || {}), swarmMode: event.swarmMode };
-      if (typeof updateAcpSwarmToggle === "function") updateAcpSwarmToggle();
+    if (isActive) {
+      const patch = {};
+      let pickerDirty = false;
+      let modeDirty = false;
+      if (typeof event.swarmMode === "boolean") patch.swarmMode = event.swarmMode;
+      if (typeof event.backend === "string" && event.backend) patch.backend = event.backend;
+      if (typeof event.acpMode === "string" && event.acpMode) {
+        patch.acpMode = event.acpMode;
+        modeDirty = true;
+      }
+      if (Array.isArray(event.acpModes)) {
+        patch.acpModes = event.acpModes;
+        modeDirty = true;
+      }
+      if (event.model && typeof event.model === "object") {
+        patch.model = event.model;
+        pickerDirty = true;
+      }
+      if (typeof event.thinkingLevel === "string" && event.thinkingLevel) {
+        patch.thinkingLevel = event.thinkingLevel;
+        pickerDirty = true;
+      }
+      if (Array.isArray(event.configOptions)) {
+        patch.configOptions = event.configOptions;
+        modeDirty = true;
+        pickerDirty = true;
+      }
+      if (Object.keys(patch).length) {
+        state.session = { ...(state.session || {}), ...patch };
+      }
+      if (Array.isArray(event.thinkingLevels) && event.thinkingLevels.length) {
+        state.thinkingLevels = event.thinkingLevels;
+        pickerDirty = true;
+      }
+      if (Array.isArray(event.commands)) {
+        if (typeof window !== "undefined" && typeof window.updateAcpCommands === "function") {
+          window.updateAcpCommands(event.commands);
+        } else {
+          state.commands = event.commands;
+        }
+      }
+      if (typeof event.swarmMode === "boolean" && typeof updateAcpSwarmToggle === "function") {
+        updateAcpSwarmToggle();
+      }
+      if (pickerDirty) {
+        if (typeof rebuildModelPicker === "function") rebuildModelPicker();
+        else if (typeof updatePickerLabels === "function") updatePickerLabels();
+      }
+      if ((modeDirty || pickerDirty) && typeof window !== "undefined" && typeof window.updateAcpModePicker === "function") {
+        window.updateAcpModePicker();
+      }
     }
     return;
   }
@@ -860,7 +1119,7 @@ function handleEvent(raw) {
   if (event.type === "__models_updated__") {
     const incoming = Array.isArray(event.models) ? event.models : [];
     const providerId = typeof event.providerId === "string" ? event.providerId : "";
-    const beforeSig = JSON.stringify([state.models, state.providerNames, state.providerMeta, state.kernels]);
+    const beforeSig = modelsCatalogSignature();
     if (event.kernels) state.kernels = event.kernels;
     if (event.providerNames && typeof event.providerNames === "object") {
       state.providerNames = { ...state.providerNames, ...event.providerNames };
@@ -880,7 +1139,7 @@ function handleEvent(raw) {
       retained.push(model);
     }
     state.models = retained;
-    const afterSig = JSON.stringify([state.models, state.providerNames, state.providerMeta, state.kernels]);
+    const afterSig = modelsCatalogSignature();
     if (afterSig !== beforeSig && typeof rebuildModelPicker === "function") rebuildModelPicker();
     return;
   }
@@ -1006,11 +1265,43 @@ function handleEvent(raw) {
     case "summarization_retry_finished":
       setStatusEntry("retry", null);
       return;
+    case "acp_phase":
+      if (event.phase === "connecting" || event.phase === "loading_session") {
+        setRunPhase(event.phase);
+      } else if (event.phase === "ready" && (state.runPhase === "connecting" || state.runPhase === "loading_session")) {
+        setRunPhase(state.isStreaming ? "thinking" : null);
+      }
+      return;
+    case "acp_plan_update": {
+      const entries = Array.isArray(event.entries) ? event.entries : [];
+      state.acpPlan = entries;
+      if (typeof window !== "undefined" && typeof window.applyAcpPlanUpdate === "function") {
+        window.applyAcpPlanUpdate(entries);
+      }
+      return;
+    }
+    case "acp_commands_update": {
+      const commands = Array.isArray(event.commands) ? event.commands : [];
+      if (typeof window !== "undefined" && typeof window.updateAcpCommands === "function") {
+        window.updateAcpCommands(commands);
+      } else {
+        state.commands = commands;
+        if (typeof slashVisible === "function" && slashVisible() && typeof updateSlashPopup === "function") {
+          updateSlashPopup();
+        }
+      }
+      return;
+    }
+    case "acp_context_usage":
+      applyInlineAcpUsage(event);
+      return;
     case "entry_appended":
-      if (event.entry?.type === "usage") refreshStats();
+      if (event.entry?.type === "usage") {
+        if (!applyInlineAcpUsage(event.entry)) refreshStats();
+      }
       return;
     case "acp_usage_progress":
-      refreshStats();
+      if (!applyInlineAcpUsage(event)) refreshStats();
       return;
     case "acp_usage_clear":
       return;

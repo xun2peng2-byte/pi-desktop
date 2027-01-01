@@ -12,6 +12,18 @@ import static cn.pidesktop.remote.Wire.obj;
 
 /** One editable page. Project selection and local drafts outlive speculative desktop requests. */
 final class StartPage {
+    /** One quick-action prompt starter shown on the empty start screen. */
+    record Starter(String icon, String label, String prompt) {}
+
+    private static final List<Starter> DEFAULT_STARTERS = List.of(
+            new Starter("search", "排查代码", "帮我排查当前项目的代码问题，先梳理最近变更与潜在风险。"),
+            new Starter("command", "运行测试", "运行当前项目的测试套件，并汇总通过与失败项。"),
+            new Starter("plan", "总结变更", "总结当前工作区未提交的 Git 变更与核心改动点。"),
+            new Starter("computer", "检查服务器", "检查当前工作区环境、服务状态与关键日志。")
+    );
+
+    static List<Starter> starters() { return DEFAULT_STARTERS; }
+
     final String draftKey;
     private boolean chosen;
     private Object flight;

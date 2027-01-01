@@ -1,5 +1,6 @@
 package cn.pidesktop.remote;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -8,10 +9,14 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.zip.DataFormatException;
 import java.util.zip.Deflater;
@@ -40,6 +45,8 @@ final class Wire {
 
     static final class Host {
         final String sessionId, relay, secret, device;
+        /** Ordered candidate relay URLs (e.g. private LAN ws:// first, then public wss://). */
+        final List<String> relays;
         String name, note, original;
         /** Last verified first-page labels for this pairing. */
         JSONObject composer;
@@ -53,15 +60,67 @@ final class Wire {
             return text.substring(0, Character.isHighSurrogate(text.charAt(limit - 1)) ? limit - 1 : limit);
         }
 
+        private static String normalizeRelay(String address) {
+            if (address == null) return "";
+            String trimmed = address.trim();
+            return trimmed.matches("wss://140\\.233\\.175\\.39/pi-desktop/remote-ws")
+                    ? "wss://sub.superlower.bond/pi-desktop/remote-ws" : trimmed;
+        }
+
+        /** True only for loopback, RFC1918 private IPv4, IPv4 link-local, or IPv6 local/ULA literals. */
+        static boolean isPrivateLanHost(String host) {
+            if (host == null || host.isEmpty()) return false;
+            String h = host.toLowerCase(Locale.ROOT);
+            if ("localhost".equals(h)) return true;
+            if (h.startsWith("[") && h.endsWith("]")) {
+                String inner = h.substring(1, h.length() - 1);
+                return "::1".equals(inner) || inner.startsWith("fe80:")
+                        || inner.startsWith("fc") || inner.startsWith("fd");
+            }
+            String[] parts = h.split("\\.", -1);
+            if (parts.length != 4) return false;
+            int[] octets = new int[4];
+            for (int i = 0; i < 4; i++) {
+                if (parts[i].isEmpty() || parts[i].length() > 3) return false;
+                for (int j = 0; j < parts[i].length(); j++) {
+                    char c = parts[i].charAt(j);
+                    if (c < '0' || c > '9') return false;
+                }
+                int val = Integer.parseInt(parts[i]);
+                if (val < 0 || val > 255) return false;
+                octets[i] = val;
+            }
+            int a = octets[0], b = octets[1];
+            return a == 10
+                    || a == 127
+                    || (a == 172 && b >= 16 && b <= 31)
+                    || (a == 192 && b == 168)
+                    || (a == 169 && b == 254);
+        }
+
+        /** Enforce wss:// for all public relays; allow ws:// ONLY for private LAN / loopback hosts. */
+        static boolean isValidRelayUrl(String candidate) {
+            if (candidate == null || candidate.isEmpty()) return false;
+            try {
+                URI url = URI.create(candidate);
+                String scheme = url.getScheme();
+                String host = url.getHost();
+                if (scheme == null || host == null || host.isEmpty()
+                        || url.getUserInfo() != null || url.getRawFragment() != null) return false;
+                if ("wss".equalsIgnoreCase(scheme)) return true;
+                return "ws".equalsIgnoreCase(scheme) && isPrivateLanHost(host);
+            } catch (IllegalArgumentException invalid) {
+                return false;
+            }
+        }
+
         boolean samePairing(Host other) {
             return sessionId.equals(other.sessionId) && secret.equals(other.secret) && relay.equals(other.relay);
         }
 
         Host(JSONObject p, boolean stored) throws JSONException {
             sessionId = p.getString("sessionId");
-            String address = p.getString("relayUrl");
-            relay = address.matches("wss://140\\.233\\.175\\.39/pi-desktop/remote-ws")
-                    ? "wss://sub.superlower.bond/pi-desktop/remote-ws" : address;
+            relay = normalizeRelay(p.getString("relayUrl"));
             secret = p.getString("secret");
             device = stored ? p.getString("device") : UUID.randomUUID().toString();
             name = clean(p.optString("hostName"), 48);
@@ -73,13 +132,21 @@ final class Wire {
             preferredThinking = stored ? clean(p.optString("preferredThinking"), 64) : "";
             lastConnected = stored ? p.optLong("lastConnected") : 0;
             if (name.isEmpty()) name = "PI Desktop";
-            URI url = URI.create(relay);
-            if (!"wss".equalsIgnoreCase(url.getScheme()) || url.getHost() == null
-                    || url.getUserInfo() != null || url.getRawFragment() != null
+            if (!isValidRelayUrl(relay)
                     || !sessionId.matches("[A-Za-z0-9_-]{20,64}")
                     || !secret.matches("[A-Za-z0-9_-]{43}") || decode(secret).length != 32
                     || !device.matches("[A-Za-z0-9_-]{8,64}"))
                 throw new IllegalArgumentException("无效的 PI Desktop 安全配对信息");
+            LinkedHashSet<String> candidates = new LinkedHashSet<>();
+            JSONArray rawUrls = p.optJSONArray("relayUrls");
+            if (rawUrls != null) {
+                for (int i = 0; i < rawUrls.length(); i++) {
+                    String candidate = normalizeRelay(rawUrls.optString(i));
+                    if (isValidRelayUrl(candidate)) candidates.add(candidate);
+                }
+            }
+            candidates.add(relay);
+            relays = Collections.unmodifiableList(new ArrayList<>(candidates));
         }
 
         static Host fromLink(String link) throws JSONException {
@@ -99,10 +166,16 @@ final class Wire {
         }
 
         JSONObject saved() {
-            return obj("sessionId", sessionId, "secret", secret, "relayUrl", relay,
+            JSONObject out = obj("sessionId", sessionId, "secret", secret, "relayUrl", relay,
                     "device", device, "hostName", name, "original", original, "note", note, "composer", composer,
                     "preferredProvider", preferredProvider, "preferredModelId", preferredModelId,
                     "preferredThinking", preferredThinking, "lastConnected", lastConnected);
+            if (relays.size() > 1) {
+                JSONArray list = new JSONArray();
+                for (String u : relays) list.put(u);
+                try { out.put("relayUrls", list); } catch (JSONException ignored) {}
+            }
+            return out;
         }
     }
 

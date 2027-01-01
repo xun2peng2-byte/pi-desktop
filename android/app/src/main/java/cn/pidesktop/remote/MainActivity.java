@@ -92,6 +92,8 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     private ConnectivityManager connectivityManager;
     private ConnectivityManager.NetworkCallback networkCallback;
     private boolean networkRegistered;
+    private boolean currentSessionSeenInIndex;
+    private String previewDemoMode = "";
 
     final RemoteTools tools = new RemoteTools(this);
     final AppUpdates updates = new AppUpdates(this);
@@ -164,6 +166,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
             }
         });
         // Load AndroidKeyStore + encrypted roster off the main thread for instant first frame.
+        if (maybeLaunchPreviewDemo(getIntent())) return;
         HostStore.loadAsync(this, main, loaded -> {
             if (isDestroyed()) return;
             store = loaded;
@@ -249,6 +252,8 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        setIntent(intent);
+        if (maybeLaunchPreviewDemo(intent)) return;
         if (!"cn.pidesktop.remote.SHOW_REQUEST".equals(intent.getAction())) return;
         String file = intent.getStringExtra(MessageService.EXTRA_FILE);
         String taken = MessageService.takeFile();
@@ -295,6 +300,10 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         super.onConfigurationChanged(config);
         boolean before = ui.dark;
         theme();
+        if (before != ui.dark && !previewDemoMode.isEmpty()) {
+            maybeLaunchPreviewDemo(new Intent().putExtra("preview_demo", previewDemoMode));
+            return;
+        }
         if (before != ui.dark && storeLoaded && (chat == null || !chat.busy())) {
             if (chat != null) {
                 Conversation data = chat.data;
@@ -316,8 +325,66 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     private void theme() {
         ui = new Ui(this);
         root.setBackgroundColor(ui.bg);
+        if (nav != null) nav.refreshTheme();
         WindowCompat.getInsetsController(getWindow(), root).setAppearanceLightStatusBars(!ui.dark);
         WindowCompat.getInsetsController(getWindow(), root).setAppearanceLightNavigationBars(!ui.dark);
+    }
+
+    void onUpdateStateChanged() {
+        if (inbox != null) inbox.refreshUpdateBadge();
+        if (chat != null) chat.badge();
+    }
+
+    private boolean maybeLaunchPreviewDemo(Intent intent) {
+        if (!BuildConfig.APPLICATION_ID.endsWith(".preview") || intent == null) return false;
+        String mode = intent.getStringExtra("preview_demo");
+        if (mode == null || mode.isEmpty()) return false;
+        try {
+            Class<?> demo = Class.forName("cn.pidesktop.remote.PreviewDemo");
+            demo.getMethod("launch", MainActivity.class, String.class).invoke(null, this, mode);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    void enterPreviewWelcome(String mode) {
+        previewDemoMode = mode;
+        storeLoaded = true;
+        selected = null;
+        index = null;
+        leaveChat(false);
+        welcome();
+    }
+
+    void enterPreviewDemo(String mode, Wire.Host demoHost, JSONObject demoIndex, Conversation demoConv,
+                          LinkedHashMap<String, JSONObject> demoCommandDetails,
+                          boolean openDrawer, ComposerMenu.Kind openSheet) {
+        previewDemoMode = mode;
+        storeLoaded = true;
+        selected = demoHost;
+        index = demoIndex;
+        connection = "在线";
+        leaveChat(false);
+        currentSessionSeenInIndex = !demoConv.isPending();
+        sidebar();
+        LinkedHashMap<String, JSONObject> cmdCache = demoCommandDetails != null ? demoCommandDetails : new LinkedHashMap<>();
+        chat = new Chat(this, demoConv, drafts.forSession(selected, demoConv.draftKey()), cmdCache);
+        replace(chat.layout);
+        chat.render(true);
+        if (inbox != null) inbox.render();
+        if (openDrawer) nav.openImmediate();
+        else nav.close();
+        if (openSheet != null) {
+            Chat target = chat;
+            main.postDelayed(() -> {
+                if (chat == target && !isFinishing() && !isDestroyed()) {
+                    if (openSheet == ComposerMenu.Kind.MODEL) target.openModelSheet();
+                    else if (openSheet == ComposerMenu.Kind.ADD) target.openPlusSheet();
+                    else target.toggleMenu(openSheet);
+                }
+            }, 140);
+        }
     }
 
     void dismissKeyboard() {
@@ -358,27 +425,38 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         scroll.setFillViewport(true);
         LinearLayout page = ui.col();
         page.setGravity(Gravity.CENTER_HORIZONTAL);
-        ui.pad(page, 26, 18, 26, 22);
+        ui.pad(page, 24, 20, 24, 24);
         scroll.addView(page, new ScrollView.LayoutParams(M, W));
-        LinearLayout brand = ui.add(page, ui.row(), M, W);
+
+        LinearLayout brand = ui.add(page, ui.row(), W, W);
         brand.setGravity(Gravity.CENTER);
-        var logo = ui.add(brand, ui.icon("pi", ui.bg, 24), 34, 34);
-        logo.setBackground(ui.shape(ui.ink, 10, 0));
+        android.widget.FrameLayout emblem = new android.widget.FrameLayout(this);
+        emblem.setBackground(ui.circle(ui.surface, ui.hairline));
+        emblem.addView(ui.icon("pi_brand", ui.ink, 22),
+                new android.widget.FrameLayout.LayoutParams(ui.dp(24), ui.dp(24), Gravity.CENTER));
+        View dot = new View(this);
+        dot.setBackground(ui.circle(ui.ok, 0));
+        android.widget.FrameLayout.LayoutParams dlp = new android.widget.FrameLayout.LayoutParams(
+                ui.dp(6), ui.dp(6), Gravity.BOTTOM | Gravity.END);
+        dlp.setMargins(0, 0, ui.dp(7), ui.dp(7));
+        emblem.addView(dot, dlp);
+        brand.addView(emblem, new LinearLayout.LayoutParams(ui.dp(38), ui.dp(38)));
         ui.gap(brand, 10);
-        ui.add(brand, ui.label("PI Remote", 20, ui.ink, true), W, 38);
+        ui.add(brand, ui.label("PI Remote", 19, ui.ink, true), W, 38);
+
         ui.stretch(page);
         ui.gap(page, 14);
-        ui.add(page, ui.illustration(), M, 210);
-        ui.gap(page, 16);
-        TextView title = ui.add(page, ui.text("连接你的电脑", 29, ui.ink, true), M, W);
+        ui.add(page, ui.illustration(), M, 204);
+        ui.gap(page, 18);
+        TextView title = ui.add(page, ui.text("连接你的电脑", 26, ui.ink, true), M, W);
         title.setGravity(Gravity.CENTER);
-        title.setLetterSpacing(-.025f);
-        ui.gap(page, 12);
-        TextView subtitle = ui.add(page, ui.text("在手机上接着对话、查看进度和处理审批。\n任务会在你的电脑上运行。", 15, ui.muted, false), M, W);
+        title.setLetterSpacing(-.02f);
+        ui.gap(page, 10);
+        TextView subtitle = ui.add(page, ui.text("在手机上接着对话、查看进度和处理审批。\n任务会在你的电脑上运行。", 15, ui.textSecondary, false), M, W);
         subtitle.setGravity(Gravity.CENTER);
-        subtitle.setLineSpacing(ui.dp(5), 1);
+        subtitle.setLineSpacing(ui.dp(5), 1.05f);
         ui.stretch(page);
-        ui.gap(page, 28);
+        ui.gap(page, 24);
         if (store != null && store.needsReset()) {
             TextView error = ui.add(page, ui.text("无法解锁本机保存的配对信息。清除本机记录后可以重新扫码。", 14, ui.danger, false), M, W);
             ui.pad(error, 2, 12);
@@ -393,12 +471,15 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
             ui.add(page, ui.button("扫描二维码", true, this::scan), M, W);
             ui.gap(page, 10);
             ui.add(page, ui.button("粘贴配对链接", false, this::paste), M, W);
-            LinearLayout links = ui.add(page, ui.row(), W, 50);
-            TextView help = ui.add(links, ui.label("在哪里找到二维码？", 14, ui.muted, false), W, M);
+            ui.gap(page, 6);
+            LinearLayout links = ui.add(page, ui.row(), W, 46);
+            TextView help = ui.add(links, ui.label("在哪里找到二维码？", 13.5f, ui.textSecondary, false), W, M);
             help.setGravity(Gravity.CENTER);
             help.setOnClickListener(v -> help());
-            ui.add(links, ui.label("   ·   ", 14, ui.muted, false), W, M);
-            ui.add(links, ui.label("应用更新", 14, ui.muted, false), W, M).setOnClickListener(v -> updates.show());
+            ui.add(links, ui.label("   ·   ", 13.5f, ui.muted, false), W, M);
+            TextView upd = ui.add(links, ui.label("应用更新", 13.5f, ui.textSecondary, false), W, M);
+            upd.setGravity(Gravity.CENTER);
+            upd.setOnClickListener(v -> updates.show());
         }
         replace(scroll);
     }
@@ -561,51 +642,69 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     }
 
     void devices() {
-        if (store == null) return;
+        if (store == null) {
+            if (!previewDemoMode.isEmpty() && selected != null) {
+                Ui.Sheet sheet = ui.new Sheet("我的电脑");
+                sheet.item("laptop", selected.name, "在线 · 预览模式", true, () -> {});
+                sheet.item("usage", "用量统计", "查看电脑端 Token 用量", false, tools::usage);
+                sheet.item("update", "应用更新", "当前版本 " + BuildConfig.VERSION_NAME, false, updates::show);
+                sheet.show();
+            }
+            return;
+        }
         Ui.Sheet sheet = ui.new Sheet("我的电脑");
         for (Wire.Host host : store.hosts) {
             boolean current = host == selected;
             LinearLayout row = ui.add(sheet.body, ui.row(), M, W);
-            if (current) row.setBackground(ui.shape(ui.tint, 18, 0));
+            uMargin(row, 0, 2, 0, 2);
+            if (current) row.setBackground(ui.card(ui.rowSelected, 14, 0));
             LinearLayout button = ui.add(row, ui.row(), 0, W, 1);
-            button.setBackground(ui.ripple(0, 18, 0));
-            ui.pad(button, 12, 12, 4, 12);
-            ui.add(button, ui.icon("computer", current ? ui.accent : ui.muted, 22), 30, 38);
-            ui.gap(button, 10);
+            button.setBackground(ui.ripple(0, 14, 0));
+            ui.pad(button, 12, 11, 4, 11);
+            ui.add(button, ui.icon("laptop", current ? ui.accent : ui.textSecondary, 20), 26, 36);
+            ui.gap(button, 12);
             LinearLayout labels = ui.add(button, ui.col(), 0, W, 1);
-            ui.add(labels, ui.label(host.name, 16, ui.ink, true), M, W);
+            ui.add(labels, ui.label(host.name, 15, ui.ink, true), M, W);
             boolean duplicate = store.hosts.stream().anyMatch(other -> host != other && host.name.equals(other.name));
             String detail = duplicate && !host.original.isEmpty() ? host.original : host.note;
             String status = current ? connectionLabel() : host.lastConnected <= 0 ? "已配对" :
                     "上次连接 " + android.text.format.DateUtils.getRelativeTimeSpanString(host.lastConnected);
-            TextView state = ui.add(labels, ui.label(status, 13, ui.muted, false), M, W);
-            if (!detail.isEmpty()) ui.add(labels, ui.label(detail, 13, ui.muted, false), M, W);
+            TextView state = ui.add(labels, ui.label(status, 12.5f, ui.textSecondary, false), M, W);
+            if (!detail.isEmpty()) ui.add(labels, ui.label(detail, 12.5f, ui.muted, false), M, W);
             if (current) {
                 deviceStatus = state;
-                ui.add(button, ui.icon("check", ui.accent, 17), 22, 42);
+                android.widget.ImageView check = ui.add(button, ui.icon("check", android.graphics.Color.WHITE, 12), 20, 20);
+                check.setBackground(ui.circle(ui.ok, 0));
+                ui.margin(check, 6, 0, 2, 0);
             }
             button.setOnClickListener(v -> {
+                ui.hapticTap(v);
                 sheet.dialog.dismiss();
                 if (!current) select(host);
             });
             ui.add(row, ui.action("more", "管理 " + host.name, () -> {
                 sheet.dialog.dismiss();
                 deviceDetails(host);
-            }), 48, 48);
+            }), 44, 44);
         }
         sheet.dialog.setOnDismissListener(d -> deviceStatus = null);
-        ui.gap(sheet.body, 6);
-        sheet.item("添加电脑", false, this::addComputer);
+        View sep = ui.add(sheet.body, ui.dividerView(), M, 1);
+        ui.margin(sep, 4, 10, 4, 6);
+        sheet.item("add", "添加电脑", "扫码或粘贴配对链接", false, this::addComputer);
         if (selected != null) {
-            sheet.item("用量统计", false, tools::usage);
-            sheet.item(tools.powerLabel(), false, tools::power);
-            sheet.item(MessageService.active() ? "停止后台同步" : "开启后台同步和提醒", false, this::toggleBackground);
-            sheet.item("重新连接", false, this::connect);
+            sheet.item("usage", "用量统计", "查看电脑端 Token 与费用", false, tools::usage);
+            sheet.item("laptop", tools.powerLabel(), "熄屏在线与防休眠控制", false, tools::power);
+            sheet.item("settings", MessageService.active() ? "停止后台同步" : "后台同步与提醒",
+                    MessageService.active() ? "正在后台保持连接" : "切出应用后继续接收审批与完成通知",
+                    MessageService.active(), this::toggleBackground);
+            sheet.item("refresh", "重新连接", "重置当前电脑中继通道", false, this::connect);
         }
-        sheet.item("连接帮助", false, this::help);
-        sheet.item("应用更新   ·   " + BuildConfig.VERSION_NAME, false, updates::show);
+        sheet.item("more", "连接帮助", "查看配对步骤与说明", false, this::help);
+        sheet.item("update", "应用更新", "当前版本 " + BuildConfig.VERSION_NAME, false, updates::show);
         sheet.show();
     }
+
+    private void uMargin(View v, int l, int t, int r, int b) { ui.margin(v, l, t, r, b); }
 
     private void toggleBackground() {
         if (MessageService.active()) {
@@ -727,9 +826,9 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         relay.restart();
     }
 
-    boolean usable() { return link.usable(); }
-    boolean connecting() { return relay == null || relay.connecting(); }
-    String connectionLabel() { return link.recovering() ? "已连接" : connection; }
+    boolean usable() { return !previewDemoMode.isEmpty() || link.usable(); }
+    boolean connecting() { return previewDemoMode.isEmpty() && (relay == null || relay.connecting()); }
+    String connectionLabel() { return !previewDemoMode.isEmpty() ? "在线" : link.recovering() ? "已连接" : connection; }
 
     @Override public void interrupted(String label) {
         boolean wasOnline = link.online();
@@ -861,10 +960,13 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         }
         if (chat != null) {
             chat.badge();
-            if (chat.data.start != null) return;
+            if (chat.data.start != null || chat.data.isPending()) return;
+            boolean found = false;
             for (int i = 0; i < sessions.length(); i++) {
                 JSONObject v = sessions.optJSONObject(i);
                 if (v == null || !v.optString("file").equals(chat.data.file)) continue;
+                found = true;
+                currentSessionSeenInIndex = true;
                 String title = v.optString("title");
                 boolean running = v.optBoolean("running", chat.data.running);
                 if (running != chat.data.running || (!title.isEmpty() && !title.equals(chat.data.title))) {
@@ -873,6 +975,21 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
                     chat.render(false);
                 }
                 break;
+            }
+            if (!found && currentSessionSeenInIndex) {
+                String deletedFile = chat.data.file;
+                sessionLru.remove(deletedFile);
+                unreadCompleted.remove(deletedFile);
+                knownRunning.remove(deletedFile);
+                currentSessionSeenInIndex = false;
+                if (!chat.busy() && pickerSession == null) {
+                    ui.toast("当前会话已在电脑端删除，已切换到新会话");
+                    newChat();
+                } else {
+                    chat.data.issue = "当前会话已在电脑端删除";
+                    chat.render(false);
+                    ui.toast("当前会话已在电脑端删除");
+                }
             }
         }
     }
@@ -1105,6 +1222,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         if (unsubscribe && !chat.data.isPending()) subscription(file, false);
         chat.dispose();
         chat = null;
+        currentSessionSeenInIndex = false;
         return file;
     }
 
@@ -1218,6 +1336,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         unreadCompleted.remove(targetFile);
         boolean atomic = serverCaps.optBoolean("switchWatch");
         String prevFile = leaveChat(!atomic);
+        currentSessionSeenInIndex = true;
         CachedSession cached = sessionLru.get(targetFile);
         Conversation data;
         LinkedHashMap<String, JSONObject> cmdCache = null;

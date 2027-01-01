@@ -128,19 +128,32 @@ final class SessionCache {
             if (row.commands != null) {
                 JSONArray cmds = new JSONArray();
                 for (Conversation.Step step : row.commands.steps()) {
-                    cmds.put(obj("ref", step.ref(), "label", step.label(), "revision", step.revision(),
+                    JSONObject cmd = obj("ref", step.ref(), "label", step.label(), "revision", step.revision(),
                             "running", false, "failed", step.failed(), "stopped", step.stopped(),
-                            "summary", step.summary()));
+                            "summary", step.summary());
+                    try {
+                        if (!step.target().isEmpty()) cmd.put("target", step.target());
+                        if (step.elapsedMs() >= 0) cmd.put("elapsed", step.elapsedMs());
+                    } catch (JSONException ignored) {}
+                    cmds.put(cmd);
                 }
                 messages.put(obj("role", "assistant", "content", "", "commands", cmds));
                 continue;
             }
             String text = row.text.length() > MAX_CACHED_TEXT_CHARS
                     ? row.text.substring(0, MAX_CACHED_TEXT_CHARS) + "\n…" : row.text;
-            JSONObject m = obj("role", row.user ? "user" : "assistant", "content", text, "timestamp", row.time);
-            if (row.error) {
-                try { m.put("errorMessage", ""); } catch (JSONException ignored) {}
-            }
+            JSONObject m = obj("role", row.user ? "user" : "assistant",
+                    "content", row.error ? "" : text, "timestamp", row.time);
+            try {
+                if (row.error) m.put("errorMessage", text.isEmpty() ? "错误" : text);
+                if (!row.clientMsgId.isEmpty()) m.put("clientMsgId", row.clientMsgId);
+                if (!row.entryId.isEmpty()) m.put("__historyEntryId", row.entryId);
+                if (row.user && !row.attachments.isEmpty()) {
+                    JSONArray att = new JSONArray();
+                    for (String name : row.attachments) att.put(name);
+                    m.put("attachments", att);
+                }
+            } catch (JSONException ignored) {}
             messages.put(m);
         }
         JSONObject state = obj(
@@ -153,6 +166,7 @@ final class SessionCache {
                 "fastMode", data.fastMode,
                 "swarmMode", data.swarmMode,
                 "swarmModeSupported", data.swarmModeSupported,
+                "fullAccess", data.fullAccess,
                 "isStreaming", false
         );
         JSONObject bundle = obj(
@@ -167,6 +181,7 @@ final class SessionCache {
                 "fileUploads", data.fileUploads, "steerAttachments", data.steerAttachments,
                 "planModeSupported", data.planSupported, "swarmModeSupported", data.swarmModeSupported,
                 "fullAccessSupported", data.fullAccessSupported,
+                "forkSupported", data.forkSupported,
                 "composerTools", data.composerTools);
     }
 
@@ -205,6 +220,13 @@ final class SessionCache {
             next.put("sessions", nextSessions);
             if (delta.has("revision")) next.put("revision", delta.optInt("revision"));
             else if (base.has("revision")) next.put("revision", base.optInt("revision"));
+            if (delta.has("activeFile")) {
+                String activeFile = delta.optString("activeFile");
+                if (!activeFile.isEmpty()) next.put("activeFile", activeFile);
+            } else if (base.has("activeFile")) {
+                String activeFile = base.optString("activeFile");
+                if (!activeFile.isEmpty() && !drop.contains(activeFile)) next.put("activeFile", activeFile);
+            }
         } catch (JSONException ignored) {}
         return next;
     }

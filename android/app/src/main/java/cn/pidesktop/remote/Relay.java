@@ -58,30 +58,265 @@ final class Relay {
     private final Listener listener;
     private final Wire.Host host;
     private final Wire wire;
-    private final LinkedHashSet<Long> sequences = new LinkedHashSet<>();
-    private final List<JSONObject> pendingCatchup = new ArrayList<>();
+    private final SyncTracker syncState;
     private final Runnable retry = this::connect;
     private final Runnable sync = this::syncGap;
     private final Runnable probeTimeout = () -> reconnect("网络连接失败");
     private final Runnable authTimeout = () -> reconnect("电脑没有响应");
     private volatile WebSocket socket;
-    private String epoch = "";
-    private long lastSeq;
     private long gapSinceSeq;
     private volatile long relaySeq;
     private int attempts;
+    private int relayIndex;
     private boolean online, closed, greeting, opening, networkOffline, desktopResync;
     private String helloSubscribedFile = "";
+
+    /** Pure, JVM-testable state machine for epoch/sequence tracking, catchup buffering, and resync_required races. */
+    static final class SyncTracker {
+        interface Sink {
+            void onOnline(JSONObject readyPayload, JSONObject caps, boolean pipelined, boolean sameEpoch);
+            void onRejected();
+            void onDeliver(JSONObject payload);
+            void onScheduleGap(long sinceSeq, boolean desktopResync);
+            void onRefreshNow();
+            void onSetCompressDeflate(boolean enabled);
+        }
+
+        private final String deviceId;
+        private final Sink sink;
+        private final LinkedHashSet<Long> sequences = new LinkedHashSet<>();
+        private final List<JSONObject> pendingCatchup = new ArrayList<>();
+        private String epoch = "";
+        private long lastSeq;
+        private boolean online;
+        private boolean desktopResync;
+        private boolean pendingResyncRequired;
+
+        SyncTracker(String deviceId, Sink sink) {
+            this.deviceId = deviceId;
+            this.sink = sink;
+        }
+
+        String epoch() { return epoch; }
+        long lastSeq() { return lastSeq; }
+        boolean isOnline() { return online; }
+        boolean isDesktopResync() { return desktopResync; }
+        boolean hasPendingResyncRequired() { return pendingResyncRequired; }
+
+        void resetConnection() {
+            online = false;
+            desktopResync = false;
+            pendingResyncRequired = false;
+            pendingCatchup.clear();
+        }
+
+        void onResyncRequired() {
+            if (online) {
+                pendingResyncRequired = false;
+                sink.onRefreshNow();
+            } else {
+                pendingResyncRequired = true;
+            }
+        }
+
+        void onCatchupMessage(JSONObject message) {
+            if (message == null) return;
+            String type = message.optString("type");
+            if ("command_result".equals(type)) {
+                if (recordCatchupSeq(message)) sink.onDeliver(message);
+                return;
+            }
+            if (isReplayableCatchup(type)) {
+                if (online) {
+                    onPayload(message);
+                } else if (pendingCatchup.size() < MAX_PENDING_CATCHUP) {
+                    pendingCatchup.add(message);
+                } else {
+                    pendingResyncRequired = true;
+                }
+                return;
+            }
+            // Non-replayable frames (session_snapshot, session_index, screen_state, etc.) were already
+            // decrypted (recorded in wire.seen) and dropped during catchup -> force full resync.
+            if (!"device_ready".equals(type) && !"device_rejected".equals(type) && !"revoked".equals(type)) {
+                if (online) sink.onRefreshNow();
+                else pendingResyncRequired = true;
+            }
+        }
+
+        /** Records seq for catchup command_result; returns false if already processed. */
+        private boolean recordCatchupSeq(JSONObject message) {
+            if (!message.has("seq")) return true;
+            String current = message.optString("epoch");
+            if (!epoch.isEmpty() && !current.isEmpty() && !current.equals(epoch)) return true;
+            if (epoch.isEmpty() && !current.isEmpty()) epoch = current;
+            long n = message.optLong("seq");
+            if (!sequences.add(n)) return false;
+            trimSequences();
+            if (lastSeq > 0 && n > lastSeq + 1) {
+                if (online) sink.onScheduleGap(lastSeq, desktopResync);
+                else pendingResyncRequired = true;
+            }
+            lastSeq = Math.max(lastSeq, n);
+            return true;
+        }
+
+        private void trimSequences() {
+            while (sequences.size() > 1024) sequences.remove(sequences.iterator().next());
+        }
+
+        void onPayload(JSONObject value) {
+            if (value == null) return;
+            String type = value.optString("type");
+            if ("device_ready".equals(type) || "device_rejected".equals(type) || "revoked".equals(type)) {
+                if (!deviceId.equals(value.optString("deviceId", deviceId))) return;
+                if (!"device_ready".equals(type)) {
+                    sink.onRejected();
+                    return;
+                }
+                String readyEpoch = value.optString("epoch");
+                boolean sameEpoch = !readyEpoch.isEmpty() && readyEpoch.equals(epoch);
+                if (online && (sameEpoch || readyEpoch.isEmpty())) {
+                    if (value.has("seq")) {
+                        long n = value.optLong("seq");
+                        boolean added = sequences.add(n);
+                        trimSequences();
+                        if (added && lastSeq > 0 && n > lastSeq + 1) sink.onScheduleGap(lastSeq, desktopResync);
+                        lastSeq = Math.max(lastSeq, n);
+                    }
+                    return;
+                }
+                JSONObject caps = value.optJSONObject("capabilities");
+                boolean compress = caps != null && "deflate".equals(caps.optString("compress"));
+                sink.onSetCompressDeflate(compress);
+                desktopResync = caps != null && caps.optBoolean("resync");
+                boolean pipelined = value.optInt("protocol") >= 3;
+                if (!readyEpoch.isEmpty() && !readyEpoch.equals(epoch)) {
+                    sequences.clear();
+                    epoch = readyEpoch;
+                    lastSeq = 0;
+                }
+                online = true;
+                sink.onOnline(value, caps, pipelined, sameEpoch);
+                if (!pendingCatchup.isEmpty()) {
+                    List<JSONObject> buffered = new ArrayList<>(pendingCatchup);
+                    pendingCatchup.clear();
+                    for (JSONObject item : buffered) {
+                        String itemEpoch = item.optString("epoch");
+                        if (!itemEpoch.isEmpty() && !epoch.isEmpty() && !itemEpoch.equals(epoch)) continue;
+                        onPayload(item);
+                    }
+                }
+                if (value.has("seq")) {
+                    long n = value.optLong("seq");
+                    sequences.add(n);
+                    trimSequences();
+                    if (sameEpoch && lastSeq > 0 && n > lastSeq + 1 && !pendingResyncRequired) {
+                        sink.onScheduleGap(lastSeq, desktopResync);
+                    }
+                    lastSeq = Math.max(lastSeq, n);
+                }
+                if (pendingResyncRequired) {
+                    pendingResyncRequired = false;
+                    sink.onRefreshNow();
+                }
+                return;
+            }
+            if (!online) return;
+            if (value.optBoolean("ephemeral") && deviceId.equals(value.optString("deviceId", deviceId))) {
+                sink.onDeliver(value);
+                return;
+            }
+            if (!value.has("seq")) {
+                if (isDirectType(type)) sink.onDeliver(value);
+                return;
+            }
+            String current = value.optString("epoch");
+            if (!current.equals(epoch)) {
+                sequences.clear();
+                epoch = current;
+                lastSeq = 0;
+            }
+            long n = value.optLong("seq");
+            if (!sequences.add(n)) return;
+            trimSequences();
+            if (lastSeq > 0 && n > lastSeq + 1) {
+                sink.onScheduleGap(lastSeq, desktopResync);
+            }
+            lastSeq = Math.max(lastSeq, n);
+            sink.onDeliver(value);
+        }
+    }
 
     Relay(Wire.Host computer, Listener listener) {
         this.host = computer;
         this.listener = listener;
         this.wire = new Wire(computer);
+        this.syncState = new SyncTracker(computer.device, new SyncTracker.Sink() {
+            @Override public void onOnline(JSONObject readyPayload, JSONObject caps, boolean pipelined, boolean sameEpoch) {
+                main.removeCallbacks(authTimeout);
+                desktopResync = syncState.isDesktopResync();
+                online = true;
+                attempts = 0;
+                listener.status("已连接", true);
+                listener.receive(readyPayload);
+                listener.onConnected(caps, pipelined, helloSubscribedFile, sameEpoch);
+            }
+
+            @Override public void onRejected() {
+                stop("设备已停用，请在电脑端重新配对");
+            }
+
+            @Override public void onDeliver(JSONObject payload) {
+                listener.receive(payload);
+            }
+
+            @Override public void onScheduleGap(long sinceSeq, boolean useDesktopResync) {
+                gapSinceSeq = sinceSeq;
+                main.removeCallbacks(sync);
+                main.postDelayed(sync, useDesktopResync ? RESYNC_DEBOUNCE_MS : 450);
+            }
+
+            @Override public void onRefreshNow() {
+                main.removeCallbacks(sync);
+                if (online) listener.refresh();
+            }
+
+            @Override public void onSetCompressDeflate(boolean enabled) {
+                wire.setCompressDeflate(enabled);
+            }
+        });
     }
 
-    String currentEpoch() { return epoch; }
-    long currentLastSeq() { return lastSeq; }
+    String currentEpoch() { return syncState.epoch(); }
+    long currentLastSeq() { return syncState.lastSeq(); }
     boolean isNetworkOffline() { return networkOffline; }
+    private String currentRelayUrl() { return host.relays.get(Math.floorMod(relayIndex, host.relays.size())); }
+
+    /** Build a desktop-compatible edit_message command payload (matches remote-control.js edit_message). */
+    static JSONObject editMessageCommand(String file, String entryId, String rawText, String newMessage) {
+        JSONObject cmd = obj("type", "edit_message",
+                "file", file == null ? "" : file,
+                "message", newMessage == null ? "" : newMessage.trim());
+        try {
+            if (entryId != null && !entryId.isEmpty()) cmd.put("entryId", entryId);
+            if (rawText != null && !rawText.isEmpty()) cmd.put("rawText", rawText);
+        } catch (Exception ignored) {}
+        return cmd;
+    }
+
+    /** Send an edit_message request directly over the active relay connection. */
+    boolean editMessage(String file, String entryId, String rawText, String newMessage, String localId) {
+        JSONObject cmd = editMessageCommand(file, entryId, rawText, newMessage);
+        if (localId != null && !localId.isEmpty()) {
+            try { cmd.put("localId", localId); } catch (Exception ignored) {}
+        }
+        return send(cmd);
+    }
+
+    boolean editMessage(String file, String entryId, String rawText, String newMessage) {
+        return editMessage(file, entryId, rawText, newMessage, null);
+    }
 
     void connect() {
         if (closed) return;
@@ -94,7 +329,7 @@ final class Relay {
         opening = true;
         listener.interrupted("正在连接");
         try {
-            Request request = new Request.Builder().url(host.relay).build();
+            Request request = new Request.Builder().url(currentRelayUrl()).build();
             socket = CLIENT.newWebSocket(request, new Callbacks());
         } catch (IllegalArgumentException badEndpoint) {
             opening = false;
@@ -110,7 +345,7 @@ final class Relay {
         greeting = false;
         desktopResync = false;
         wire.setCompressDeflate(false);
-        pendingCatchup.clear();
+        syncState.resetConnection();
         main.removeCallbacks(retry);
         main.removeCallbacks(sync);
         main.removeCallbacks(authTimeout);
@@ -122,6 +357,7 @@ final class Relay {
     void restart() {
         networkOffline = false;
         attempts = 0;
+        relayIndex = 0;
         connect();
     }
 
@@ -134,6 +370,7 @@ final class Relay {
             listener.interrupted("网络已断开");
         } else if (!online && !opening && !greeting) {
             attempts = 0;
+            relayIndex = 0;
             connect();
         } else if (online) {
             // Network switched (e.g. Wi-Fi <-> 5G); quickly verify existing socket.
@@ -163,14 +400,21 @@ final class Relay {
 
     private void reconnect(String reason) {
         if (closed) return;
+        boolean wasOnline = online;
         detach();
         if (networkOffline) {
             listener.interrupted("网络已断开");
             return;
         }
-        // First retry is immediate; subsequent retries use capped exponential backoff + jitter.
+        // Fail over across LAN ws:// -> public wss:// relay candidates immediately on connection failure.
+        boolean failoverImmediate = false;
+        if (!wasOnline && host.relays.size() > 1) {
+            relayIndex = (relayIndex + 1) % host.relays.size();
+            if (attempts < host.relays.size() - 1) failoverImmediate = true;
+        }
+        // First retry (or immediate LAN->public failover) is immediate; subsequent retries use capped exponential backoff + jitter.
         long delayMs;
-        if (attempts == 0) {
+        if (attempts == 0 || failoverImmediate) {
             delayMs = 0;
         } else {
             long baseMs = Math.min(20, 1 << Math.min(4, attempts - 1)) * 1000L;
@@ -189,15 +433,12 @@ final class Relay {
 
     private void syncGap() {
         if (!online) return;
-        if (desktopResync && !epoch.isEmpty() && gapSinceSeq > 0) {
-            send(obj("type", "resync", "lastSeq", gapSinceSeq, "epoch", epoch));
+        String currentEpoch = syncState.epoch();
+        if (desktopResync && !currentEpoch.isEmpty() && gapSinceSeq > 0) {
+            send(obj("type", "resync", "lastSeq", gapSinceSeq, "epoch", currentEpoch));
         } else {
             listener.refresh();
         }
-    }
-
-    private void refreshIfOnline() {
-        if (online) listener.refresh();
     }
 
     private void peer(boolean connected) {
@@ -205,6 +446,7 @@ final class Relay {
         if (!connected) {
             online = false;
             greeting = false;
+            syncState.resetConnection();
             main.removeCallbacks(authTimeout);
             listener.status("电脑离线，等待连接", false);
         } else if (!online && !greeting) {
@@ -271,82 +513,7 @@ final class Relay {
     }
 
     private void payload(JSONObject value) {
-        if (value == null) return;
-        String type = value.optString("type");
-        if ("device_ready".equals(type) || "device_rejected".equals(type) || "revoked".equals(type)) {
-            if (!host.device.equals(value.optString("deviceId", host.device))) return;
-            if (!"device_ready".equals(type)) {
-                stop("设备已停用，请在电脑端重新配对");
-                return;
-            }
-            main.removeCallbacks(authTimeout);
-            String readyEpoch = value.optString("epoch");
-            boolean sameEpoch = !readyEpoch.isEmpty() && readyEpoch.equals(epoch);
-            if (online && (sameEpoch || readyEpoch.isEmpty())) {
-                if (value.has("seq")) {
-                    long n = value.optLong("seq");
-                    sequences.add(n);
-                    lastSeq = Math.max(lastSeq, n);
-                }
-                return;
-            }
-            JSONObject caps = value.optJSONObject("capabilities");
-            boolean compress = caps != null && "deflate".equals(caps.optString("compress"));
-            wire.setCompressDeflate(compress);
-            desktopResync = caps != null && caps.optBoolean("resync");
-            boolean pipelined = value.optInt("protocol") >= 3;
-            if (!readyEpoch.isEmpty() && !readyEpoch.equals(epoch)) {
-                sequences.clear();
-                epoch = readyEpoch;
-                lastSeq = 0;
-            }
-            if (value.has("seq")) {
-                long n = value.optLong("seq");
-                sequences.add(n);
-                lastSeq = Math.max(lastSeq, n);
-            }
-            online = true;
-            attempts = 0;
-            listener.status("已连接", true);
-            listener.receive(value);
-            listener.onConnected(caps, pipelined, helloSubscribedFile, sameEpoch);
-            if (!pendingCatchup.isEmpty()) {
-                List<JSONObject> buffered = new ArrayList<>(pendingCatchup);
-                pendingCatchup.clear();
-                for (JSONObject item : buffered) {
-                    String itemEpoch = item.optString("epoch");
-                    if (!itemEpoch.isEmpty() && !epoch.isEmpty() && !itemEpoch.equals(epoch)) continue;
-                    payload(item);
-                }
-            }
-            return;
-        }
-        if (!online) return;
-        if (value.optBoolean("ephemeral") && host.device.equals(value.optString("deviceId", host.device))) {
-            listener.receive(value);
-            return;
-        }
-        if (!value.has("seq")) {
-            // Protocol v3 unicast/direct responses without seq (e.g. session_index_unchanged, session_ready)
-            if (isDirectType(type)) listener.receive(value);
-            return;
-        }
-        String current = value.optString("epoch");
-        if (!current.equals(epoch)) {
-            sequences.clear();
-            epoch = current;
-            lastSeq = 0;
-        }
-        long n = value.optLong("seq");
-        if (!sequences.add(n)) return;
-        if (sequences.size() > 1024) sequences.remove(sequences.iterator().next());
-        if (lastSeq > 0 && n > lastSeq + 1) {
-            gapSinceSeq = lastSeq;
-            main.removeCallbacks(sync);
-            main.postDelayed(sync, desktopResync ? RESYNC_DEBOUNCE_MS : 450);
-        }
-        lastSeq = Math.max(lastSeq, n);
-        listener.receive(value);
+        syncState.onPayload(value);
     }
 
     private static boolean isDirectType(String type) {
@@ -423,7 +590,7 @@ final class Relay {
                             if (seq > relaySeq) relaySeq = seq;
                         }
                     }
-                    case "resync_required" -> post(ws, Relay.this::refreshIfOnline);
+                    case "resync_required" -> post(ws, syncState::onResyncRequired);
                 }
             } catch (Exception invalid) {
                 post(ws, () -> stop("配对信息不匹配，请重新扫码"));
@@ -434,16 +601,10 @@ final class Relay {
             final JSONObject message;
             synchronized (wire) { message = wire.decrypt(envelope); }
             if (message == null) return;
-            String type = message.optString("type");
             if (!missed) {
                 post(ws, () -> payload(message));
-            } else if ("command_result".equals(type)) {
-                post(ws, () -> listener.receive(message));
-            } else if (isReplayableCatchup(type)) {
-                post(ws, () -> {
-                    if (online) payload(message);
-                    else if (pendingCatchup.size() < MAX_PENDING_CATCHUP) pendingCatchup.add(message);
-                });
+            } else {
+                post(ws, () -> syncState.onCatchupMessage(message));
             }
         }
 

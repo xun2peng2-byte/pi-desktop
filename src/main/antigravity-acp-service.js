@@ -19,7 +19,7 @@ const {
   spawnAgyBinary,
   parseAcpConfigState,
 } = require("./antigravity-acp-client");
-const { AntigravityAcpHost, AntigravityAcpServer } = require("./antigravity-acp-host");
+const { AntigravityAcpHost, AntigravityAcpServer, DEFAULT_IDLE_GRACE_MS } = require("./antigravity-acp-host");
 const { errorText } = require("./error-text");
 
 const STATUS_TTL_MS = 30 * 60 * 1000;
@@ -30,6 +30,10 @@ const PROBE_TIMEOUT_MS = 15 * 1000;
 const USAGE_TIMEOUT_MS = 20 * 1000;
 const USAGE_GRACEFUL_EXIT_MS = 10 * 1000;
 const LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
+const BINARY_CACHE_TTL_MS = 60 * 1000;
+const BINARY_MISS_TTL_MS = 5 * 1000;
+const PERMISSION_STAT_TTL_MS = 2 * 1000;
+const permissionSummaryCache = new Map();
 const AUTH_ERROR_PATTERN = /auth|login|sign\s*in|unauthenticated|credential|unauthorized/i;
 const UNSUPPORTED_USAGE_PATTERN = /unknown\s+(?:sub)?command|unknown\s+flag|flag\s+provided\s+but\s+not\s+defined|usage:\s*antigravity\s+\[/i;
 
@@ -56,10 +60,32 @@ function readAntigravityPermissionSummary({
     sandbox: null,
   };
   if (!filePath) return empty;
+  const useRealFsCache = existsSync === fs.existsSync && readFileSync === fs.readFileSync;
+  const nowTs = useRealFsCache ? Date.now() : 0;
+  let stat = null;
+  if (useRealFsCache) {
+    const cached = permissionSummaryCache.get(filePath);
+    if (cached && (nowTs - cached.checkedAt) < PERMISSION_STAT_TTL_MS) {
+      return { ...cached.value };
+    }
+    try {
+      stat = fs.statSync(filePath);
+      if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+        cached.checkedAt = nowTs;
+        return { ...cached.value };
+      }
+    } catch {
+      permissionSummaryCache.set(filePath, { mtimeMs: -1, size: -1, checkedAt: nowTs, value: empty });
+      return empty;
+    }
+  }
   try {
-    if (!existsSync(filePath)) return empty;
+    if (!useRealFsCache && !existsSync(filePath)) return empty;
     const raw = JSON.parse(readFileSync(filePath, "utf8"));
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return empty;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      if (useRealFsCache && stat) permissionSummaryCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, checkedAt: nowTs, value: empty });
+      return empty;
+    }
     const toolPermission = typeof raw.toolPermission === "string" && raw.toolPermission.trim()
       ? raw.toolPermission.trim()
       : null;
@@ -71,7 +97,7 @@ function readAntigravityPermissionSummary({
     const denyCount = Array.isArray(raw.permissions?.deny) ? raw.permissions.deny.length : 0;
     const trustedWorkspaceCount = Array.isArray(raw.trustedWorkspaces) ? raw.trustedWorkspaces.length : 0;
     const sandbox = typeof raw.sandbox === "boolean" ? raw.sandbox : null;
-    return {
+    const summary = {
       exists: true,
       path: filePath,
       toolPermission,
@@ -81,7 +107,12 @@ function readAntigravityPermissionSummary({
       trustedWorkspaceCount,
       sandbox,
     };
+    if (useRealFsCache && stat) {
+      permissionSummaryCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, checkedAt: nowTs, value: summary });
+    }
+    return { ...summary };
   } catch {
+    if (useRealFsCache && stat) permissionSummaryCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, checkedAt: nowTs, value: empty });
     return empty;
   }
 }
@@ -559,6 +590,7 @@ function createAntigravityAcpService({
   setTimeoutFn = setTimeout,
   clearTimeoutFn = clearTimeout,
   createHostServer = null,
+  hostIdleGraceMs = DEFAULT_IDLE_GRACE_MS,
 } = {}) {
   let cachedStatus = null;
   let cachedAt = 0;
@@ -571,6 +603,7 @@ function createAntigravityAcpService({
   let loginCancelled = false;
   let busyChecker = typeof isRuntimeBusy === "function" ? isRuntimeBusy : null;
   let warmHostPromise = null;
+  let binaryCache = null; // { value, checkedAt }
 
   function resolveProbeCwd() {
     const probeCwd = getProbeCwd();
@@ -592,7 +625,7 @@ function createAntigravityAcpService({
       clientVersion,
       initTimeoutMs: PROBE_TIMEOUT_MS,
     });
-  });
+  }, { idleGraceMs: hostIdleGraceMs });
 
   function clearScheduledUsageTimer() {
     if (scheduledUsageTimer) {
@@ -634,8 +667,19 @@ function createAntigravityAcpService({
     return readAntigravityPermissionSummary({ settingsPath, homeDir, existsSync, readFileSync });
   }
 
-  function resolveBinary() {
-    return resolveAgyBinary({ binaryPath, existsSync });
+  function resolveBinary({ refresh = false } = {}) {
+    const currentTs = now();
+    if (!refresh && binaryCache) {
+      const ttl = binaryCache.value ? BINARY_CACHE_TTL_MS : BINARY_MISS_TTL_MS;
+      if ((currentTs - binaryCache.checkedAt) < ttl) return binaryCache.value;
+    }
+    const resolved = resolveAgyBinary({ binaryPath, existsSync });
+    binaryCache = { value: resolved, checkedAt: currentTs };
+    return resolved;
+  }
+
+  function invalidateBinaryCache() {
+    binaryCache = null;
   }
 
   function normalizeThinkingLevels(raw) {
@@ -776,6 +820,7 @@ function createAntigravityAcpService({
 
   async function probeViaSharedHost(cwd) {
     const conn = host.connection();
+    let probeConnected = false;
     try {
       await conn.start();
       const version = conn.agentInfo?.version || null;
@@ -785,8 +830,9 @@ function createAntigravityAcpService({
         const sessionResult = await conn.request("session/new", { cwd, mcpServers: [] }, PROBE_TIMEOUT_MS);
         const parsed = parseAcpConfigState(sessionResult || {}, { supportsImage });
         if (sessionResult?.sessionId) {
-          await conn.request("session/close", { sessionId: sessionResult.sessionId }, 5000).catch(() => { /* ignore */ });
+          conn.closeSessionAsync(sessionResult.sessionId);
         }
+        probeConnected = true;
         return {
           version,
           authMethods,
@@ -811,7 +857,7 @@ function createAntigravityAcpService({
         };
       }
     } finally {
-      conn.stop({ closeSession: false });
+      conn.stop({ closeSession: false, allowIdleGrace: probeConnected && !inflightUsage });
     }
   }
 
@@ -905,6 +951,8 @@ function createAntigravityAcpService({
             throw new Error("尚未登录 Google Antigravity，请先登录后查看配额");
           }
         }
+        // Release idle-only probe host before spawning `agy usage` so the two CLIs do not contend on local storage.
+        host.disposeIfIdle();
         const probeCwd = getProbeCwd();
         const cwd = probeCwd && existsSync(probeCwd) ? probeCwd : os.tmpdir();
         const freshUsage = await runAgyUsage(bin, {
@@ -1169,6 +1217,7 @@ function createAntigravityAcpService({
     setPermissionMode: updatePermissionMode,
     getPermissionMode: normalizedPermissionMode,
     resolveBinary,
+    invalidateBinaryCache,
     recordRuntimeSnapshot,
     cachedModels,
     cachedThinkingLevels,

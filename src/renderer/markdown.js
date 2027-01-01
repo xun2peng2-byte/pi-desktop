@@ -4,8 +4,8 @@
 "use strict";
 
 (function () {
-  const RENDER_CACHE_LIMIT = 128;
-  const RENDER_CACHE_MAX_CHARS = 2 * 1024 * 1024;
+  const RENDER_CACHE_LIMIT = 512;
+  const RENDER_CACHE_MAX_CHARS = 8 * 1024 * 1024;
   const renderCache = new Map();
   let renderCacheChars = 0;
 
@@ -29,6 +29,8 @@
   const COPY_ICON =
     '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/>' +
     '<path d="M15 9V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7a2 2 0 002 2h3"/></svg>';
+  const WRAP_ICON =
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 11h13a3.5 3.5 0 0 1 0 7h-5m3-3-3 3 3 3M4 17h3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   const RUN_ICON =
     '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.8v12.4a.8.8 0 001.2.7l9.6-6.2a.8.8 0 000-1.4L9.2 5.1a.8.8 0 00-1.2.7z" stroke-linejoin="round"/></svg>';
 
@@ -444,10 +446,15 @@
           : "";
         const filePath = fencedFilePath(item);
         const body = filePath ? fileCandidateHtml(escapeHtml(filePath), escapeHtml(filePath)) : escapeHtml(item.code);
+        const codeLines = item.code ? item.code.split("\n").length : 0;
+        const wrap = !filePath
+          ? `<button type="button" data-wrap-code data-tip="自动换行" aria-label="自动换行" aria-pressed="false">${WRAP_ICON}</button>`
+          : "";
         html.push(
-          `<pre class="code-block${item.lang ? "" : " code-block-plain"}${filePath ? " code-block-file" : ""}">` +
+          `<pre class="code-block${item.lang ? "" : " code-block-plain"}${filePath ? " code-block-file" : ""}" data-code-lines="${codeLines}">` +
             `<div class="code-header">${language}<div class="code-actions" role="toolbar" aria-label="代码块操作">` +
             run +
+            wrap +
             `<button type="button" data-copy data-tip="复制内容" aria-label="复制内容">${COPY_ICON}<span class="code-copy-label" aria-hidden="true">复制</span></button>` +
             `</div></div><code>${body}</code></pre>`
         );
@@ -553,6 +560,34 @@
     return html;
   }
 
-  window.Markdown = { render, renderCached, escapeHtml, configure, commandText, localLinks,
-    fileReference: (path, label) => fileCandidateHtml(escapeHtml(path), escapeHtml(label)) };
+  function renderTableRowHtml(line, { streaming = false } = {}) {
+    return "<tr>" + splitRow(line).map((c) => `<td>${renderInline(escapeHtml(c), false, streaming)}</td>`).join("") + "</tr>";
+  }
+
+  function renderListItemHtml(text, { streaming = false } = {}) {
+    return renderInline(escapeHtml(text), false, streaming);
+  }
+
+  function isRunnableShell(lang) {
+    return runnableLanguages.has(String(lang || "").toLowerCase());
+  }
+
+  function isPathFenceLang(lang) {
+    return PATH_FENCE_LANGUAGES.has(String(lang || "").toLowerCase());
+  }
+
+  window.Markdown = {
+    render,
+    renderCached,
+    escapeHtml,
+    configure,
+    commandText,
+    localLinks,
+    isTableSeparator,
+    renderTableRowHtml,
+    renderListItemHtml,
+    isRunnableShell,
+    isPathFenceLang,
+    fileReference: (path, label) => fileCandidateHtml(escapeHtml(path), escapeHtml(label)),
+  };
 })();

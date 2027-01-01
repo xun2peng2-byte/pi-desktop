@@ -42,4 +42,27 @@ public class SessionGroupsTest {
                         session("both", at(2, 0), "running", true, "attention", true)));
         assertEquals(List.of(), arrange());
     }
+
+    @Test public void prioritizesPinnedAndExcludesArchivedByDefault() {
+        JSONObject archived = session("arch", at(20, 0), "archived", true);
+        JSONObject pinnedOld = session("pin-old", at(10, 0), "pinned", true);
+        JSONObject pinnedNew = session("pin-new", at(19, 0), "pinned", true);
+        JSONObject pinnedRunning = session("pin-run", at(5, 0), "pinned", true, "running", true);
+        JSONObject normalToday = session("today", at(20, 0));
+
+        assertTrue(SessionGroups.isPinned(pinnedOld));
+        assertFalse(SessionGroups.isPinned(normalToday));
+        assertTrue(SessionGroups.isArchived(archived));
+        assertFalse(SessionGroups.isArchived(normalToday));
+
+        assertEquals(
+                List.of("#运行中", "pin-run", "#已置顶", "pin-new", "pin-old", "#今天", "today"),
+                arrange(archived, pinnedOld, pinnedNew, pinnedRunning, normalToday));
+
+        List<String> withArchived = SessionGroups.arrange(
+                        List.of(archived, pinnedOld, normalToday), at(20, 1), ZONE, true).stream()
+                .map(row -> row.session() != null ? row.session().optString("file") : "#" + row.title())
+                .collect(Collectors.toList());
+        assertEquals(List.of("#已置顶", "pin-old", "#今天", "arch", "today"), withArchived);
+    }
 }

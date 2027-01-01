@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
+const vm = require("node:vm");
 const { EventEmitter } = require("node:events");
 const { AgentEnvironment } = require("../src/main/agent-environment");
 const { AntigravityAcpAdapter, normalizeAcpToolCall, readAcpSessionHeader } = require("../src/main/antigravity-acp-client");
@@ -251,4 +252,223 @@ test("browser sessions are isolated per client and closed at the end of the turn
   await first.shutdown();
   await second.shutdown();
   assert.deepEqual(closed, [opened[0].sessionId, opened[2].sessionId]);
+});
+
+function loadRendererScript(relativePath, sandbox = {}) {
+  const fullPath = path.join(__dirname, "..", relativePath);
+  const code = fs.readFileSync(fullPath, "utf8");
+  const context = vm.createContext({
+    console,
+    Date,
+    Math,
+    JSON,
+    Set,
+    Map,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+    Error,
+    Promise,
+    ...sandbox,
+  });
+  vm.runInContext(code, context, { filename: fullPath });
+  return context;
+}
+
+test("ACP tool icons parse MCP namespaces, label ACP/Swarm tools and extract PascalCase args", () => {
+  const win = {};
+  const ctx = loadRendererScript("src/renderer/tool-icons.js", { window: win });
+  assert.deepEqual({ ...win.PiToolIcons.parseMcpToolName("mcp__pi-desktop__database") }, { server: "pi desktop", tool: "database" });
+  assert.deepEqual({ ...win.PiToolIcons.parseMcpToolName("mcp_github.search_code") }, { server: "github", tool: "search_code" });
+  assert.equal(win.PiToolIcons.parseMcpToolName("read_file"), null);
+  assert.equal(ctx.toolIconName("mcp__pi-desktop__database"), "database");
+  assert.equal(ctx.toolIconName("mcp__custom__inspect"), "mcp");
+  assert.equal(ctx.toolIconName("swarm"), "swarm");
+  assert.equal(ctx.toolIconName("ssh_exec"), "ssh");
+  assert.equal(ctx.toolRowLabel("run_command"), "运行命令");
+  assert.equal(ctx.toolRowLabel("post_message"), "蜂群发帖");
+  assert.equal(ctx.toolKeyArg({ CommandLine: "pnpm test" }, "run_command"), "pnpm test");
+  assert.equal(ctx.toolKeyArg({ TargetFile: "src/app.js" }, "edit_file"), "src/app.js");
+  assert.equal(ctx.toolKeyArg({ source: "prod", action: "query" }, "database"), "prod · query");
+});
+
+test("ACP UX helpers synthesize diffs, scope plan updates, clean thinking summaries and format telemetry", () => {
+  const runMetrics = require("../src/renderer/run-metrics");
+  const todoClasses = new Set(["hidden"]);
+  const todoPanel = {
+    innerHTML: "",
+    classList: {
+      add: (c) => todoClasses.add(c),
+      remove: (c) => todoClasses.delete(c),
+      toggle: (c, on) => (on ? todoClasses.add(c) : todoClasses.delete(c)),
+      contains: (c) => todoClasses.has(c),
+    },
+    replaceChildren() { this.innerHTML = ""; },
+    addEventListener() {},
+  };
+  const win = { PiRunMetrics: runMetrics };
+  const state = { activeFile: "session-a.jsonl", acpPlan: [], acpPlanFile: "", todo: null, todoCollapsed: true };
+  const ctx = loadRendererScript("src/renderer/chat-blocks.js", {
+    window: win,
+    state,
+    els: { todoPanel },
+    escapeHtml: (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"),
+    fmtDuration: (s) => (s < 1 ? `${Math.round(s * 1000)}ms` : `${s.toFixed(1)}s`),
+    fmtTokens: (n) => String(n),
+    runStatsFolded: (b) => !!(b && b.foldedIntoActions && b.finalized),
+    scheduleSessionInspectorRender: () => {},
+  });
+
+  // Diff synthesis for ACP details.diffs and edit args
+  const acpDiff = ctx.toolPatch({
+    name: "edit",
+    details: { diffs: [{ path: "src/a.js", oldText: "const x = 1;\n", newText: "const x = 2;\n" }] },
+  });
+  assert.match(acpDiff, /--- src\/a\.js/);
+  assert.match(acpDiff, /-const x = 1;/);
+  assert.match(acpDiff, /\+const x = 2;/);
+  const editArgDiff = ctx.toolPatch({
+    name: "edit",
+    args: { Path: "src/b.js", Target: "oldFn()", Replacement: "newFn()" },
+  });
+  assert.match(editArgDiff, /-oldFn\(\)/);
+  assert.match(editArgDiff, /\+newFn\(\)/);
+
+  // Plan strip normalization + session scoping (state.acpPlan stays an Array)
+  win.applyAcpPlanUpdate([
+    { content: "Audit renderer", status: "completed", priority: "high" },
+    { content: "Implement dock", status: "in_progress", priority: "medium" },
+  ]);
+  assert.equal(Array.isArray(state.acpPlan), true);
+  assert.equal(state.acpPlan.length, 2);
+  assert.equal(todoClasses.has("hidden"), false);
+  assert.match(todoPanel.innerHTML, /计划进度/);
+  assert.match(todoPanel.innerHTML, /1\/2/);
+  assert.match(todoPanel.innerHTML, /50%/);
+  state.activeFile = "session-b.jsonl";
+  assert.equal(ctx.activePlanTasks().tasks.length, 0);
+
+  // Reasoning summary strips markdown syntax and tracks latest line while running
+  assert.equal(ctx.reasoningSummary("## Inspecting `app.js`\n- Checking **diff**", true), "Checking diff");
+  assert.equal(ctx.reasoningSummary("## Inspecting `app.js`\n- Checking **diff**", false), "Inspecting app.js");
+
+  // Special fence detector skips regular code blocks during streaming and detects split GenUI/Widget openers
+  assert.equal(ctx.hasSpecialFenceMarker("```js\nconst x = 1;\n```", "", false, true), false);
+  assert.equal(ctx.hasSpecialFenceMarker("hello\n```di", "hello\n```", false, true), false);
+  assert.equal(ctx.hasSpecialFenceMarker("hello\n```dil\n<title>A</title>", "hello\n```di", false, true), true);
+  assert.equal(ctx.hasSpecialFenceMarker("text\n~~~intelligent-ui\n", "text\n~~~int", false, true), true);
+  assert.equal(ctx.hasSpecialFenceMarker("text\n```widget\n{}", "text\n```wid", false, true), true);
+
+  // Turn actions telemetry works for historical ACP answers without live statsBlock
+  const telemetry = ctx.formatTurnActionsTelemetry({
+    answers: [{
+      message: {
+        acpTiming: { totalDurationMs: 2800, firstTokenMs: 420 },
+        usage: { input: 1000, output: 205, total: 1205 },
+      },
+    }],
+  });
+  assert.ok(telemetry);
+  assert.match(telemetry.text, /2\.8s/);
+  assert.match(telemetry.text, /TTFT 420ms/);
+  assert.match(telemetry.text, /tok\/s/);
+  assert.match(telemetry.text, /1\.2K tok/);
+});
+
+test("ACP permission requests normalize risk levels, option kinds and legacy text fallback", () => {
+  const ctx = loadRendererScript("src/renderer/extension-ui.js", {
+    window: {},
+    document: { addEventListener() {}, getElementById: () => null },
+    els: { appModalOverlay: { classList: { contains: () => true } } },
+  });
+  assert.equal(ctx.isAcpPermissionRequest({ method: "select", id: "acp-perm-1", options: ["允许一次"] }), true);
+  assert.equal(ctx.isAcpPermissionRequest({ method: "select", id: "ext-1", options: ["A"] }), false);
+
+  const highRisk = ctx.normalizeAcpPermission({
+    method: "select",
+    id: "acp-perm-2",
+    acpPermission: {
+      toolCall: { name: "run_command", kind: "execute", title: "Clean build", command: "rm -rf ./dist" },
+      options: [
+        { optionId: "allow_once", label: "允许一次", kind: "allow_once" },
+        { optionId: "allow_always", label: "始终允许", kind: "allow_always" },
+        { optionId: "reject_once", label: "拒绝", kind: "reject_once" },
+      ],
+    },
+  });
+  assert.equal(highRisk.risk.level, "high");
+  assert.equal(highRisk.command, "rm -rf ./dist");
+  assert.deepEqual(highRisk.options.map((o) => ctx.acpPermButtonTone(o.kind)), ["primary", "warn", "danger"]);
+
+  const legacyFallback = ctx.normalizeAcpPermission({
+    method: "select",
+    id: "acp-perm-3",
+    title: "Antigravity 权限确认",
+    message: "工具：bash\n命令：npm test",
+    options: ["允许一次", "拒绝"],
+  });
+  assert.equal(legacyFallback.command, "npm test");
+  assert.equal(legacyFallback.risk.level, "medium");
+  assert.equal(legacyFallback.options[0].kind, "allow_once");
+  assert.equal(legacyFallback.options[1].kind, "reject_once");
+});
+
+test("ACP slash command updates merge inputHint while preserving skill commands", () => {
+  const source = fs.readFileSync(path.join(__dirname, "..", "src/renderer/session-controls.js"), "utf8");
+  const start = source.indexOf("function updateAcpCommands(");
+  const end = source.indexOf("\nif (typeof window", start);
+  assert.ok(start >= 0 && end > start);
+  let popupRefreshed = 0;
+  const state = {
+    commands: [
+      { name: "deploy", description: "Deploy skill", source: "skill" },
+      { name: "old-acp", description: "Stale", source: "acp" },
+    ],
+  };
+  const ctx = vm.createContext({
+    state,
+    slashVisible: () => true,
+    updateSlashPopup: () => { popupRefreshed += 1; },
+  });
+  vm.runInContext(source.slice(start, end), ctx);
+  ctx.updateAcpCommands([
+    { name: "/review", description: "Review PR", inputHint: "<pr-number>" },
+    { name: "deploy", description: "Duplicate", inputHint: "<env>" },
+  ]);
+  assert.equal(popupRefreshed, 1);
+  assert.deepEqual(Array.from(state.commands, (c) => c.name), ["deploy", "review"]);
+  assert.equal(state.commands[1].description, "Review PR · <pr-number>");
+  assert.equal(state.commands[1].inputHint, "<pr-number>");
+});
+
+test("ACP mode list normalizes string arrays, object items and empty fallbacks", () => {
+  const source = fs.readFileSync(path.join(__dirname, "..", "src/renderer/session-controls.js"), "utf8");
+  const start = source.indexOf("const ACP_MODE_META =");
+  const end = source.indexOf("\nfunction updateAcpModePicker(", start);
+  assert.ok(start >= 0 && end > start);
+  const state = { session: { acpModes: ["default", "plan", "accept-edits", "auto"] } };
+  const ctx = vm.createContext({ state });
+  vm.runInContext(source.slice(start, end), ctx);
+
+  const fromStrings = Array.from(ctx.acpAvailableModes(), (m) => ({ id: m.id, label: m.label }));
+  assert.deepEqual(fromStrings, [
+    { id: "default", label: "默认模式" },
+    { id: "plan", label: "计划模式" },
+    { id: "accept-edits", label: "自动编辑" },
+    { id: "auto", label: "自动执行" },
+  ]);
+
+  state.session.acpModes = [{ value: "accept-edits" }, { id: "custom", name: "自定义模式", description: "说明" }];
+  const fromObjects = Array.from(ctx.acpAvailableModes(), (m) => ({ id: m.id, label: m.label, desc: m.desc }));
+  assert.deepEqual(fromObjects, [
+    { id: "accept-edits", label: "自动编辑", desc: "自动批准文件修改，终端命令仍需确认" },
+    { id: "custom", label: "自定义模式", desc: "说明" },
+  ]);
+
+  state.session.acpModes = [null, {}, ""];
+  const fromInvalid = Array.from(ctx.acpAvailableModes(), (m) => m.id);
+  assert.deepEqual(fromInvalid, ["default", "accept-edits", "auto", "plan"]);
 });

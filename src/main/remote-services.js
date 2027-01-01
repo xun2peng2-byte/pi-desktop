@@ -38,7 +38,12 @@ function createRemoteServices({ app, ipcMain, configStore, credentialCodec, chan
     sendToRenderer,
     getSnapshot: () => channelManager.getActiveBundle(),
     queryUsage: filters => channelManager.usageStore.query(filters),
-    getNavigation: async () => ({ projects: getProjects(), sessions: await listSessions() }),
+    getNavigation: async () => ({
+      projects: getProjects(),
+      sessions: await listSessions(),
+      pinned: typeof configStore.getPinned === "function" ? configStore.getPinned() : [],
+      archived: typeof configStore.getArchived === "function" ? configStore.getArchived() : [],
+    }),
     navCacheTtlMs: 5000,
     listedSession,
     getPendingUi: () => channelManager.getActivePendingUi(),
@@ -76,6 +81,7 @@ function createRemoteServices({ app, ipcMain, configStore, credentialCodec, chan
       const ch = channelManager.pool.get(file);
       return !!(ch && !ch.dead && ch.client.running);
     },
+    isPlanMode: (file) => !!planModeStore?.isOn?.(file),
     getKernels: () => channelManager.kernels?.describe?.() || null,
     getAcpCache: () => configStore.getAntigravityAcpCache?.() || null,
     readOlderPage: (file, cursor) => channelManager.historyStore.readOlderPage(file, cursor),
@@ -86,6 +92,9 @@ function createRemoteServices({ app, ipcMain, configStore, credentialCodec, chan
     editMessage: async ({ selector, message }) => {
       const result = await forkUserMessage(channelManager, fs, shell, configStore, { ...selector, discardSource: true }, workspaceCheckpoints);
       if (!result.ok) throw new Error(result.error || "编辑消息失败");
+      remoteControl.notifySessionsChanged({
+        deletedFiles: result.sourceDiscarded && result.sourceFile ? [result.sourceFile] : [],
+      });
       const response = await sendAgentCommand(channelManager, { type: "prompt", message });
       if (!response || response.success === false) throw new Error(response && response.error || "重新发送消息失败");
       return response;

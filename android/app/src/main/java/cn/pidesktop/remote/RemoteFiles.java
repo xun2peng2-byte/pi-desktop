@@ -76,8 +76,18 @@ final class RemoteFiles {
     }
 
     void attach(LinearLayout body, Conversation.Picture picture, boolean user, Runnable resized) {
-        Thumbnail view = u.add(body, new Thumbnail(picture, resized), user ? 210 : M, W);
+        if (user) {
+            attachUserThumb(body, picture, resized);
+            return;
+        }
+        Thumbnail view = u.add(body, new Thumbnail(picture, false, resized), M, W);
         u.margin(view, 0, 10, 0, 2);
+    }
+
+    /** Attaches a crisp 64dp 12dp-radius photo thumbnail into a horizontal strip above user bubbles. */
+    void attachUserThumb(LinearLayout strip, Conversation.Picture picture, Runnable resized) {
+        Thumbnail view = u.add(strip, new Thumbnail(picture, true, resized), 64, 64);
+        if (strip.getChildCount() > 1) u.margin(view, 6, 0, 0, 0);
     }
 
     private void pump() {
@@ -99,23 +109,33 @@ final class RemoteFiles {
     private final class Thumbnail extends FrameLayout {
         final Conversation.Picture picture;
         final String path;
+        final boolean compactThumb;
         final Runnable resized;
         final TextView placeholder;
+        final ImageView placeholderIcon;
         private Future<?> decode;
         private boolean shown;
 
-        Thumbnail(Conversation.Picture item, Runnable resize) {
+        Thumbnail(Conversation.Picture item, boolean compact, Runnable resize) {
             super(a);
             picture = item;
             path = item.path();
+            compactThumb = compact;
             resized = resize;
-            setBackground(u.ripple(u.soft, 12, 0));
+            setBackground(u.ripple(u.surface, 12, u.hairline));
             setClipToOutline(true);
             setContentDescription(path.isEmpty() ? "查看图片" : "查看图片 " + MainActivity.basename(path));
-            placeholder = u.text("正在读取图片…", 14, u.muted, false);
-            placeholder.setGravity(Gravity.CENTER);
-            u.pad(placeholder, 10, 16);
-            addView(placeholder, new LayoutParams(M, W));
+            if (compact) {
+                placeholder = null;
+                placeholderIcon = u.icon("photo", u.muted, 22);
+                addView(placeholderIcon, new LayoutParams(u.dp(24), u.dp(24), Gravity.CENTER));
+            } else {
+                placeholderIcon = null;
+                placeholder = u.text("正在读取图片…", 13.5f, u.textSecondary, false);
+                placeholder.setGravity(Gravity.CENTER);
+                u.pad(placeholder, 12, 18);
+                addView(placeholder, new LayoutParams(M, W));
+            }
         }
 
         @Override protected void onAttachedToWindow() {
@@ -141,24 +161,37 @@ final class RemoteFiles {
 
         void display(RemoteFile info) {
             if (info == null || !info.hasPreview()) {
-                placeholder.setText(a.getString(info == null ? R.string.preview_retry : R.string.preview_file, MainActivity.basename(path)));
+                if (placeholder != null) {
+                    placeholder.setText(a.getString(info == null ? R.string.preview_retry : R.string.preview_file,
+                            MainActivity.basename(path)));
+                }
                 setOnClickListener(v -> open(path));
                 return;
             }
             setOnClickListener(v -> show(path).display(info, null));
+            int maxDim = compactThumb ? 256 : 1024;
             decode = Photos.IO.submit(() -> {
-                Bitmap bitmap = Photos.fromBase64(info.content, 1024);
+                Bitmap bitmap = Photos.fromBase64(info.content, maxDim);
                 a.main.post(() -> {
                     if (disposed || shown || !isAttachedToWindow()) return;
                     shown = true;
-                    if (bitmap == null) { placeholder.setText(a.getString(R.string.preview_file, info.name)); return; }
-                    removeView(placeholder);
+                    if (bitmap == null) {
+                        if (placeholder != null) placeholder.setText(a.getString(R.string.preview_file, info.name));
+                        return;
+                    }
+                    if (placeholder != null) removeView(placeholder);
+                    if (placeholderIcon != null) removeView(placeholderIcon);
                     ImageView image = new ImageView(a);
-                    image.setAdjustViewBounds(true);
-                    image.setMaxHeight(u.dp(340));
-                    image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                    if (compactThumb) {
+                        image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                        addView(image, new LayoutParams(M, M));
+                    } else {
+                        image.setAdjustViewBounds(true);
+                        image.setMaxHeight(u.dp(340));
+                        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                        addView(image, new LayoutParams(M, W));
+                    }
                     image.setImageBitmap(bitmap);
-                    addView(image, new LayoutParams(M, W));
                     setOnClickListener(v -> show(path).display(info, bitmap));
                     resized.run();
                 });

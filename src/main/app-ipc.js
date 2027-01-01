@@ -210,7 +210,7 @@ function isInstallationProject(project, exe, realpath = require("node:fs").realp
   try { return inside(realpath(root), realpath(project)); } catch { return false; }
 }
 
-function registerProjectIpc({ ipcMain, configStore, getProjects, getProjectState, app, BrowserWindow, dialog, getWindow }) {
+function registerProjectIpc({ ipcMain, configStore, getProjects, getProjectState, app, BrowserWindow, dialog, getWindow, onProjectsChanged = null }) {
   ipcMain.handle("projects:list", () => getProjects());
   ipcMain.handle("projects:state", () => getProjectState());
   ipcMain.handle("projects:add", async (event, project) => {
@@ -222,11 +222,25 @@ function registerProjectIpc({ ipcMain, configStore, getProjects, getProjectState
       });
       if (reply.response !== 1) return null;
     }
-    return configStore.addProject(project);
+    const added = configStore.addProject(project);
+    if (typeof onProjectsChanged === "function") onProjectsChanged();
+    return added;
   });
-  ipcMain.handle("projects:remove", (_event, project) => configStore.removeProject(project));
-  ipcMain.handle("projects:setPinned", (_event, project, pinned) => configStore.setProjectPinned(project, !!pinned));
-  ipcMain.handle("projects:reorder", (_event, projects) => configStore.reorderProjects(projects));
+  ipcMain.handle("projects:remove", (_event, project) => {
+    const removed = configStore.removeProject(project);
+    if (typeof onProjectsChanged === "function") onProjectsChanged();
+    return removed;
+  });
+  ipcMain.handle("projects:setPinned", (_event, project, pinned) => {
+    const next = configStore.setProjectPinned(project, !!pinned);
+    if (typeof onProjectsChanged === "function") onProjectsChanged();
+    return next;
+  });
+  ipcMain.handle("projects:reorder", (_event, projects) => {
+    const next = configStore.reorderProjects(projects);
+    if (typeof onProjectsChanged === "function") onProjectsChanged();
+    return next;
+  });
 }
 
 function registerClipboardIpc({ ipcMain, clipboard, nativeImage }) {

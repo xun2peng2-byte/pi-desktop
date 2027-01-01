@@ -92,13 +92,14 @@ test("named external links keep their authored label and receive the link treatm
 test("fenced content renders as a copyable card with an extensible action toolbar", () => {
   const markdown = loadMarkdown();
   const plain = markdown.render("```\nHP = 0x12345678\n```");
-  const labeled = markdown.render("```js\nconst copied = true;\n```");
+  const labeled = markdown.render("```js\nconst copied = true;\nconst second = 2;\n```");
 
-  assert.match(plain, /<pre class="code-block code-block-plain">/);
+  assert.match(plain, /<pre class="code-block code-block-plain" data-code-lines="1">/);
   assert.match(plain, /class="code-actions" role="toolbar" aria-label="代码块操作"/);
+  assert.match(plain, /<button type="button" data-wrap-code data-tip="自动换行" aria-label="自动换行" aria-pressed="false"><svg/);
   assert.match(plain, /<button type="button" data-copy data-tip="复制内容" aria-label="复制内容"><svg/);
   assert.doesNotMatch(plain, />复制<\/button>/);
-  assert.match(labeled, /<pre class="code-block">/);
+  assert.match(labeled, /<pre class="code-block" data-code-lines="2">/);
   assert.match(labeled, /<span class="code-language">js<\/span>/);
 });
 
@@ -106,7 +107,8 @@ test("a plain fence holding only a file path becomes a file candidate inside the
   const markdown = loadMarkdown();
   const html = markdown.render("```\n/Users/mac/Downloads/work/out/app-signed.apk\n```");
 
-  assert.match(html, /<pre class="code-block code-block-plain code-block-file">/);
+  assert.match(html, /<pre class="code-block code-block-plain code-block-file" data-code-lines="1">/);
+  assert.doesNotMatch(html, /data-wrap-code/);
   assert.match(
     html,
     /<code><code class="file-ref-candidate" data-file-path="\/Users\/mac\/Downloads\/work\/out\/app-signed\.apk"><svg[\s\S]*<span class="file-chip-name">\/Users\/mac\/Downloads\/work\/out\/app-signed\.apk<\/span><\/code><\/code>/

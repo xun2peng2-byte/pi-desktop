@@ -172,21 +172,29 @@
     return next;
   }
 
-  /**
-   * 汇总指标 dock 需要的全部数字。
-   * @param {{stats?: object|null, blocks?: object[], timing?: object|null, model?: {id?: string, routedId?: string, actualId?: string}|null, lastStep?: object|null, liveRate?: object|null}} input
-   *   stats：get_session_stats 的返回；blocks：当前会话的块；
-   *   timing：addStep 累加出的整段会话计时与输出 token；
-   *   model：当前模型、选择器已显示的路由目标及实际响应模型；
-   *   lastStep：recordStepRate 产出的最近一步 TPS 与历史；
-   *   liveRate：流式输出中的实时速率估计（{ tps, streaming }）。
-   */
-  function summarize({ stats, blocks, timing, model, lastStep, liveRate } = {}) {
-    const list = Array.isArray(blocks) ? blocks : [];
+  // O(1) 缓存最近一次 blocks 汇总：流式期间每 350ms 刷新实时速率时避免反复遍历整段 state.blocks。
+  let cachedBlockStats = null;
+
+  function aggregateBlockStats(list) {
+    const len = list.length;
+    const first = len > 0 ? list[0] : null;
+    const last = len > 0 ? list[len - 1] : null;
+    const lastUsage = last && typeof last === "object" ? last.usage || null : null;
+    if (
+      cachedBlockStats &&
+      cachedBlockStats.list === list &&
+      cachedBlockStats.len === len &&
+      cachedBlockStats.first === first &&
+      cachedBlockStats.last === last &&
+      cachedBlockStats.lastUsage === lastUsage
+    ) {
+      return cachedBlockStats;
+    }
     let userMessages = 0;
     let assistantMessages = 0;
     const blockUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
-    for (const block of list) {
+    for (let i = 0; i < len; i++) {
+      const block = list[i];
       if (!block) continue;
       if (block.kind === "user") userMessages += 1;
       else if (block.kind === "assistant") assistantMessages += 1;
@@ -198,6 +206,22 @@
       blockUsage.cacheWrite += part.cacheWrite;
       blockUsage.total += part.total;
     }
+    cachedBlockStats = { list, len, first, last, lastUsage, userMessages, assistantMessages, blockUsage };
+    return cachedBlockStats;
+  }
+
+  /**
+   * 汇总指标 dock 需要的全部数字。
+   * @param {{stats?: object|null, blocks?: object[], timing?: object|null, model?: {id?: string, routedId?: string, actualId?: string}|null, lastStep?: object|null, liveRate?: object|null}} input
+   *   stats：get_session_stats 的返回；blocks：当前会话的块；
+   *   timing：addStep 累加出的整段会话计时与输出 token；
+   *   model：当前模型、选择器已显示的路由目标及实际响应模型；
+   *   lastStep：recordStepRate 产出的最近一步 TPS 与历史；
+   *   liveRate：流式输出中的实时速率估计（{ tps, streaming }）。
+   */
+  function summarize({ stats, blocks, timing, model, lastStep, liveRate } = {}) {
+    const list = Array.isArray(blocks) ? blocks : [];
+    const { userMessages, assistantMessages, blockUsage } = aggregateBlockStats(list);
 
     // pi 内核对整个会话（含已压缩历史）记账；dsh / codex 不上报时退回块汇总。
     const reported = stats && stats.tokens && typeof stats.tokens === "object" ? usageTotals(stats.tokens) : null;
@@ -552,10 +576,87 @@
     return !!html;
   }
 
+  /**
+   * 提取单轮/单条助手回复的遥测摘要（供回答操作栏页脚展示 TTFT、耗时、吞吐与 Token）。
+   * 兼容传入 assistant 块、turnActions 块或 runStats 块。
+   */
+  function getTurnTelemetry(block) {
+    const empty = {
+      durationMs: null,
+      firstTokenMs: null,
+      tokPerSec: null,
+      totalTokens: null,
+      inputTokens: null,
+      outputTokens: null,
+    };
+    if (!block || typeof block !== "object") return empty;
+    const rs = block.runStats && typeof block.runStats === "object" ? block.runStats : null;
+    const sb = block.statsBlock && typeof block.statsBlock === "object"
+      ? block.statsBlock
+      : (block.kind === "runStats" ? block : null);
+    const ab = block.assistantBlock && typeof block.assistantBlock === "object"
+      ? block.assistantBlock
+      : (block.kind === "assistant" ? block : null);
+    const msg = (ab && ab.message) || block.message || null;
+    const acpTiming = msg && msg.acpTiming && typeof msg.acpTiming === "object" ? msg.acpTiming : null;
+
+    let durationMs = finite(rs?.durationMs)
+      ?? finite(block.durationMs)
+      ?? finite(sb?.durationMs)
+      ?? finite(ab?.durationMs)
+      ?? finite(acpTiming?.totalDurationMs);
+    if (durationMs == null && sb && finite(sb.startedAt) != null && finite(sb.endedAt) != null && sb.endedAt >= sb.startedAt) {
+      durationMs = sb.endedAt - sb.startedAt;
+    }
+
+    const firstTokenMs = finite(rs?.firstTokenMs)
+      ?? finite(block.firstTokenMs)
+      ?? finite(sb?.firstTokenMs)
+      ?? finite(ab?.firstTokenMs)
+      ?? finite(acpTiming?.firstTokenMs);
+
+    const rawUsage = rs?.usage || sb?.usage || ab?.usage || msg?.usage || block.usage || null;
+    const parsedUsage = rawUsage && typeof rawUsage === "object" ? usageTotals(rawUsage) : null;
+    const hasUsage = !!(parsedUsage && (parsedUsage.total > 0 || parsedUsage.output > 0 || parsedUsage.input > 0));
+
+    const inputTokens = finite(rs?.inputTokens)
+      ?? finite(sb?.inputTokens)
+      ?? finite(ab?.inputTokens)
+      ?? (hasUsage ? parsedUsage.input : null);
+    const outputTokens = finite(rs?.outputTokens)
+      ?? finite(sb?.outputTokens)
+      ?? finite(ab?.outputTokens)
+      ?? (hasUsage ? parsedUsage.output : null);
+    const totalTokens = finite(rs?.totalTokens)
+      ?? finite(sb?.totalTokens)
+      ?? finite(ab?.totalTokens)
+      ?? (hasUsage ? parsedUsage.total : null);
+
+    let tokPerSec = finite(rs?.tokPerSec)
+      ?? finite(block.tokPerSec)
+      ?? finite(sb?.tokPerSec)
+      ?? finite(ab?.tokPerSec);
+    if (tokPerSec == null && outputTokens != null && outputTokens > 0 && durationMs != null && durationMs > 0) {
+      const decodeMs = firstTokenMs != null && durationMs > firstTokenMs ? durationMs - firstTokenMs : durationMs;
+      const effectiveMs = decodeMs >= 250 ? decodeMs : durationMs >= 250 ? durationMs : decodeMs;
+      if (effectiveMs > 0) tokPerSec = (outputTokens * 1000) / effectiveMs;
+    }
+
+    return {
+      durationMs: durationMs != null && durationMs >= 0 ? Math.round(durationMs) : null,
+      firstTokenMs: firstTokenMs != null && firstTokenMs >= 0 ? Math.round(firstTokenMs) : null,
+      tokPerSec: tokPerSec != null && tokPerSec > 0 ? tokPerSec : null,
+      totalTokens: totalTokens != null && totalTokens >= 0 ? Math.round(totalTokens) : null,
+      inputTokens: inputTokens != null && inputTokens >= 0 ? Math.round(inputTokens) : null,
+      outputTokens: outputTokens != null && outputTokens >= 0 ? Math.round(outputTokens) : null,
+    };
+  }
+
   return {
     summarize,
     addStep,
     recordStepRate,
+    getTurnTelemetry,
     renderInto,
     chipHtml,
     formatTokens,

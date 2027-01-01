@@ -461,4 +461,269 @@ public class ProtocolV3Test {
                 "message", obj("role", "user", "content", "先改接口\n再补测试", "timestamp", 400)));
         assertTrue("Both merged steers must be cleared, not just cid-2", c.queue.isEmpty());
     }
+
+    @Test public void hydratesLiveTurnMidStreamAndCompletesWithoutTruncation() {
+        Conversation c = new Conversation(obj("file", "agy.jsonl", "backend", "antigravity-acp"));
+        JSONObject liveTurn = obj(
+                "phase", "tool",
+                "assistantMessage", obj("role", "assistant", "timestamp", 200,
+                        "content", "<think>内部草稿</think>已开始分析<dcp-id>d1</dcp-id>"),
+                "activeTools", new JSONArray()
+                        .put(obj("toolCallId", "tc-1", "toolName", "run_command",
+                                "args", obj("CommandLine", "npm test")))
+                        .put(obj("toolCallId", "tc-2", "toolName", "swarm",
+                                "title", "蜂群调度 · verifier")),
+                "plan", new JSONArray()
+                        .put(obj("content", "解析 liveTurn", "status", "completed", "priority", "high"))
+                        .put(obj("content", "验证单测", "status", "in_progress", "priority", "medium"))
+        );
+        c.snapshot(obj("bundle", obj(
+                "state", obj("isStreaming", true, "backend", "antigravity-acp"),
+                "messages", new JSONArray().put(obj("role", "user", "content", "修同步", "timestamp", 100)),
+                "liveTurn", liveTurn)));
+
+        assertTrue(c.running);
+        assertEquals(2, c.rows.size());
+        assertEquals("已开始分析", c.rows.get(1).text);
+        assertEquals(2, c.activeTools().size());
+        assertEquals(1, c.swarmSteps.size());
+        assertEquals("tc-2", c.swarmSteps.get(0).toolCallId());
+        assertEquals(2, c.planSteps().size());
+        assertTrue(c.planSteps().get(0).completed());
+        assertTrue(c.planSteps().get(1).inProgress());
+
+        // Subsequent text_delta appends cleanly onto the hydrated prefix.
+        c.event(obj("type", "message_update", "assistantMessageEvent",
+                obj("type", "text_delta", "contentIndex", 0, "delta", "，继续输出")));
+        assertEquals("已开始分析，继续输出", c.rows.get(1).text);
+
+        // Full content on message_end replaces cleanly without duplication or truncation.
+        c.event(obj("type", "message_end", "message",
+                obj("role", "assistant", "content", "<think>hidden</think>已开始分析，继续输出，完整结束。", "timestamp", 250)));
+        assertEquals(2, c.rows.size());
+        assertEquals("已开始分析，继续输出，完整结束。", c.rows.get(1).text);
+
+        // session_ready respects isStreaming=true (and false).
+        c.sessionReady(obj("file", "agy.jsonl", "isStreaming", true));
+        assertTrue(c.running);
+        c.sessionReady(obj("file", "agy.jsonl", "isStreaming", false));
+        assertFalse(c.running);
+    }
+
+    @Test public void streamingConversationFiltersInlineThinkingAndDcpAcrossChunks() {
+        Conversation c = new Conversation(obj("file", "pi.jsonl", "backend", "pi"));
+        c.event(obj("type", "agent_start"));
+        c.event(obj("type", "turn_phase", "phase", "thinking"));
+        c.event(obj("type", "message_start", "message", obj("role", "assistant", "content", new JSONArray())));
+
+        String raw = "<think>私有推理</think>公开结果<dcp-system-reminder>sys</dcp-system-reminder>！";
+        for (int i = 0; i < raw.length(); i += 3) {
+            String chunk = raw.substring(i, Math.min(raw.length(), i + 3));
+            c.event(obj("type", "message_update", "assistantMessageEvent",
+                    obj("type", "text_delta", "contentIndex", 0, "delta", chunk)));
+            if (!c.rows.isEmpty()) {
+                assertFalse(c.rows.get(0).text.contains("私有推理"));
+                assertFalse(c.rows.get(0).text.contains("<think"));
+                assertFalse(c.rows.get(0).text.contains("<dcp-"));
+            }
+        }
+        assertEquals(1, c.rows.size());
+        assertEquals("公开结果！", c.rows.get(0).text);
+        assertEquals("", c.turnPhase);
+
+        // User messages strip DCP tags but keep literal <think> text intact.
+        c.snapshot(obj("bundle", obj("state", obj("backend", "pi"), "messages", new JSONArray()
+                .put(obj("role", "user", "content", "为什么有 <think> 标签<dcp-id>u1</dcp-id>", "timestamp", 10))
+                .put(obj("role", "assistant", "content", "<reasoning>secret</reasoning>解释如下<dcp-id>a1</dcp-id>", "timestamp", 20)))));
+        assertEquals(2, c.rows.size());
+        assertEquals("为什么有 <think> 标签", c.rows.get(0).text);
+        assertEquals("解释如下", c.rows.get(1).text);
+    }
+
+    @Test public void concurrentToolsByToolCallIdPlanUpdatesPermissionMetaAndToolLabelParity() {
+        Conversation c = new Conversation(obj("file", "agy.jsonl", "backend", "antigravity-acp"));
+        c.event(obj("type", "agent_start"));
+
+        // ACP connecting / loading_session / ready phases
+        c.event(obj("type", "turn_phase", "phase", "connecting"));
+        assertEquals("正在连接 Antigravity…", c.phaseLabel);
+        c.event(obj("type", "turn_phase", "phase", "loading_session"));
+        assertEquals("正在加载会话…", c.phaseLabel);
+        c.event(obj("type", "turn_phase", "phase", "ready"));
+        assertEquals("", c.phaseLabel);
+
+        // Start two concurrent tools by toolCallId; ending the first must NOT clear the second!
+        c.event(obj("type", "tool_execution_start", "toolCallId", "id-1", "toolName", "view_file",
+                "args", obj("TargetFile", "Conversation.java")));
+        c.event(obj("type", "tool_execution_start", "toolCallId", "id-2", "toolName", "swarm",
+                "title", "蜂群调度 · desktop-sync"));
+        assertEquals(2, c.activeTools().size());
+        assertEquals("蜂群调度 · desktop-sync", c.phaseLabel);
+
+        // tool_execution_update updates swarm step in place by toolCallId.
+        c.event(obj("type", "tool_execution_update", "toolCallId", "id-2", "toolName", "swarm",
+                "title", "蜂群调度 · desktop-sync (running)"));
+        assertEquals(1, c.swarmSteps.size());
+        assertEquals("蜂群调度 · desktop-sync (running)", c.swarmSteps.get(0).label());
+
+        // Ending id-2 leaves id-1 active!
+        c.event(obj("type", "tool_execution_end", "toolCallId", "id-2", "toolName", "swarm", "isError", false));
+        assertFalse(c.swarmSteps.get(0).running());
+        assertEquals(1, c.activeTools().size());
+        assertEquals("tool", c.turnPhase);
+        assertEquals("正在查阅文件 · Conversation.java", c.phaseLabel);
+
+        // Ending id-1 clears active tools and tool phase.
+        c.event(obj("type", "tool_execution_end", "toolCallId", "id-1", "toolName", "view_file"));
+        assertTrue(c.activeTools().isEmpty());
+        assertEquals("", c.turnPhase);
+        assertEquals("", c.phaseLabel);
+
+        // acp_plan_update populates immutable planSteps.
+        c.event(obj("type", "acp_plan_update", "entries", new JSONArray()
+                .put(obj("content", "步骤一", "status", "completed", "priority", "high"))
+                .put(obj("content", "步骤二", "status", "in_progress", "priority", "low"))));
+        assertEquals(2, c.planSteps().size());
+        assertEquals("步骤一", c.planSteps().get(0).content());
+        assertEquals("high", c.planSteps().get(0).priority());
+        assertTrue(c.planSteps().get(1).inProgress());
+
+        // session_meta_update forwards permissionMode (both nested & flat).
+        c.metaUpdate(obj("settings", obj("permissionMode", "danger-full-access")));
+        assertEquals("danger-full-access", c.permission);
+        c.metaUpdate(obj("permissionMode", "read-only"));
+        assertEquals("read-only", c.permission);
+
+        // Tool label & PascalCase arg extraction parity with tool-icons.js.
+        assertEquals("正在查询数据库", Conversation.toolLabel("mcp__pi-desktop__database", "", "", ""));
+        assertEquals("正在执行远程操作", Conversation.toolLabel("mcp_ops.ssh_exec", "", "", ""));
+        assertEquals("正在查阅文件", Conversation.toolLabel("mcp__fs__read_file", "", "", ""));
+        assertEquals("正在运行工作流", Conversation.toolLabel("run_workflow", "", "", ""));
+        assertEquals("正在管理后台任务", Conversation.toolLabel("manage_task", "", "", ""));
+        assertEquals("正在设置定时任务", Conversation.toolLabel("schedule", "", "", ""));
+        assertEquals("正在生成图片", Conversation.toolLabel("generate_image", "", "", ""));
+        assertEquals("正在识别图片", Conversation.toolLabel("describe_image", "", "", ""));
+        assertEquals("正在访问记忆", Conversation.toolLabel("memory", "", "", ""));
+        assertEquals("src/App.java", Conversation.toolTargetFromArgs(obj("TargetFile", "src/App.java"), "view_file"));
+        assertEquals("/repo/src", Conversation.toolTargetFromArgs(obj("DirectoryPath", "/repo/src"), "list_dir"));
+        assertEquals("gradle test", Conversation.toolTargetFromArgs(obj("CommandLine", "gradle test"), "run_command"));
+        assertEquals("prod · query · users", Conversation.toolTargetFromArgs(
+                obj("source", "prod", "action", "query", "table", "users"), "database"));
+        assertEquals("", Conversation.toolTargetFromArgs(obj("CommandLine", "echo api_key=12345"), "run_command"));
+    }
+
+    @Test public void relaySyncTrackerHandlesResyncRequiredCatchupSeqOverflowAndGaps() {
+        final int[] refreshes = {0};
+        final int[] gaps = {0};
+        final long[] lastGapSince = {-1};
+        final java.util.List<String> delivered = new java.util.ArrayList<>();
+
+        Relay.SyncTracker tracker = new Relay.SyncTracker("dev-1", new Relay.SyncTracker.Sink() {
+            @Override public void onOnline(JSONObject readyPayload, JSONObject caps, boolean pipelined, boolean sameEpoch) {}
+            @Override public void onRejected() {}
+            @Override public void onDeliver(JSONObject payload) { delivered.add(payload.optString("type") + ":" + payload.optLong("seq")); }
+            @Override public void onScheduleGap(long sinceSeq, boolean desktopResync) { gaps[0]++; lastGapSince[0] = sinceSeq; }
+            @Override public void onRefreshNow() { refreshes[0]++; }
+            @Override public void onSetCompressDeflate(boolean enabled) {}
+        });
+
+        // 1. resync_required arriving BEFORE device_ready must NOT be dropped; triggers refresh on device_ready.
+        tracker.onResyncRequired();
+        assertTrue(tracker.hasPendingResyncRequired());
+        assertEquals(0, refreshes[0]);
+        tracker.onPayload(obj("type", "device_ready", "deviceId", "dev-1", "protocol", 3,
+                "epoch", "e1", "seq", 10, "capabilities", obj("resync", true)));
+        assertEquals(1, refreshes[0]);
+        assertFalse(tracker.hasPendingResyncRequired());
+        assertEquals(10L, tracker.lastSeq());
+
+        // 2. command_result in catchup records seq so next seq (12) does NOT trigger a false gap!
+        tracker.resetConnection();
+        tracker.onCatchupMessage(obj("type", "command_result", "epoch", "e1", "seq", 11, "localId", "cmd-1"));
+        assertEquals(11L, tracker.lastSeq());
+        assertTrue(delivered.contains("command_result:11"));
+        tracker.onCatchupMessage(obj("type", "events", "epoch", "e1", "seq", 12));
+        tracker.onPayload(obj("type", "device_ready", "deviceId", "dev-1", "protocol", 3,
+                "epoch", "e1", "seq", 13, "capabilities", obj("resync", true)));
+        assertEquals("Contiguous catchup command_result + events + device_ready must not trigger gap", 0, gaps[0]);
+        assertEquals(1, refreshes[0]);
+        assertEquals(13L, tracker.lastSeq());
+
+        // 3. Sequence gap on device_ready (missed seq 14) triggers gap resync from lastSeq=13!
+        tracker.resetConnection();
+        tracker.onPayload(obj("type", "device_ready", "deviceId", "dev-1", "protocol", 3,
+                "epoch", "e1", "seq", 15, "capabilities", obj("resync", true)));
+        assertEquals(1, gaps[0]);
+        assertEquals(13L, lastGapSince[0]);
+        assertEquals(15L, tracker.lastSeq());
+
+        // 4. Dropped non-replayable catchup frame (session_snapshot) triggers full refresh on device_ready.
+        tracker.resetConnection();
+        tracker.onCatchupMessage(obj("type", "session_snapshot", "epoch", "e1", "seq", 16));
+        tracker.onPayload(obj("type", "device_ready", "deviceId", "dev-1", "protocol", 3,
+                "epoch", "e1", "seq", 17, "capabilities", obj("resync", true)));
+        assertEquals(2, refreshes[0]);
+
+        // 5. pendingCatchup overflow (>64) triggers full refresh on device_ready.
+        tracker.resetConnection();
+        for (int i = 0; i < 66; i++) {
+            tracker.onCatchupMessage(obj("type", "events", "epoch", "e1", "seq", 18 + i));
+        }
+        tracker.onPayload(obj("type", "device_ready", "deviceId", "dev-1", "protocol", 3,
+                "epoch", "e1", "seq", 84, "capabilities", obj("resync", true)));
+        assertEquals(3, refreshes[0]);
+    }
+
+    @Test public void sessionCachePreservesErrorAttachmentsClientMsgIdAndActiveFile() {
+        Conversation c = new Conversation(obj("file", "pi.jsonl", "backend", "pi"));
+        c.snapshot(obj("forkSupported", true, "bundle", obj(
+                "state", obj("backend", "pi", "fullAccess", true),
+                "messages", new JSONArray()
+                        .put(obj("role", "user",
+                                "content", "看文件\n\n我附加了以下文件（可用工具直接读取）：\n- \"/tmp/remote-attachments/12345678-1234-1234-1234-123456789abc/1-report.pdf\"",
+                                "timestamp", 10, "clientMsgId", "cid-attach",
+                                "__historyEntryId", "entry-7",
+                                "remoteSelector", obj("entryId", "entry-7", "rawText", "原始文本")))
+                        .put(obj("role", "assistant", "content", "", "errorMessage", "上游限流", "timestamp", 20)))));
+
+        assertEquals(2, c.rows.size());
+        assertEquals(List.of("report.pdf"), c.rows.get(0).attachments);
+        assertEquals("cid-attach", c.rows.get(0).clientMsgId);
+        assertEquals("entry-7", c.rows.get(0).entryId);
+        assertEquals("原始文本", c.rows.get(0).rawText);
+        assertTrue(c.rows.get(1).error);
+        assertEquals("上游限流", c.rows.get(1).text);
+
+        // Round-trip through SessionCache.compactSnapshot preserves error, attachments, clientMsgId, entryId, fullAccess!
+        JSONObject cached = SessionCache.compactSnapshot(c);
+        Conversation restored = new Conversation(obj("file", "pi.jsonl"));
+        restored.snapshot(cached);
+        assertEquals(2, restored.rows.size());
+        assertEquals(List.of("report.pdf"), restored.rows.get(0).attachments);
+        assertEquals("cid-attach", restored.rows.get(0).clientMsgId);
+        assertEquals("entry-7", restored.rows.get(0).entryId);
+        assertTrue(restored.rows.get(1).error);
+        assertEquals("上游限流", restored.rows.get(1).text);
+        assertTrue(restored.fullAccess);
+        assertTrue(restored.forkSupported);
+
+        // Relay.editMessageCommand builds exact desktop edit_message payload.
+        JSONObject editCmd = Relay.editMessageCommand("pi.jsonl", c.rows.get(0).entryId, c.rows.get(0).rawText, "修改后的问题");
+        assertEquals("edit_message", editCmd.optString("type"));
+        assertEquals("pi.jsonl", editCmd.optString("file"));
+        assertEquals("entry-7", editCmd.optString("entryId"));
+        assertEquals("原始文本", editCmd.optString("rawText"));
+        assertEquals("修改后的问题", editCmd.optString("message"));
+
+        // applyIndexDelta preserves activeFile from delta or base, and drops removed activeFile.
+        JSONObject baseIdx = obj("revision", 1, "activeFile", "a.jsonl",
+                "projects", new JSONArray(),
+                "sessions", new JSONArray().put(obj("file", "a.jsonl")).put(obj("file", "b.jsonl")));
+        JSONObject kept = SessionCache.applyIndexDelta(baseIdx, obj("revision", 2, "upserts", new JSONArray()));
+        assertEquals("a.jsonl", kept.optString("activeFile"));
+        JSONObject updated = SessionCache.applyIndexDelta(kept, obj("revision", 3, "activeFile", "b.jsonl"));
+        assertEquals("b.jsonl", updated.optString("activeFile"));
+        JSONObject removedActive = SessionCache.applyIndexDelta(updated, obj("revision", 4, "removed", new JSONArray().put("b.jsonl")));
+        assertEquals("", removedActive.optString("activeFile"));
+    }
 }

@@ -1741,7 +1741,7 @@ test("Sidebar toggle, sidebar border click/drag, and inner drawer use atomic xte
 
     const report = await page.evaluate(async () => {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-      await wait(60); // wait past initSidebar's 2-rAF no-anim class removal
+      await new Promise((r) => globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(r)))); // wait past initSidebar's 2-rAF no-anim class removal
       const sidebar = globalThis.document.getElementById("sidebar");
       const btnSidebar = globalThis.document.getElementById("btn-sidebar");
       const resizer = globalThis.document.getElementById("sidebar-resizer");

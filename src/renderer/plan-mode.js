@@ -125,6 +125,7 @@ window.PlanMode = (() => {
       showErrorToast("设置计划模式失败", error.message);
     } finally {
       render();
+      if (typeof window.updateAcpModePicker === "function") window.updateAcpModePicker();
     }
     return on;
   }
@@ -470,6 +471,7 @@ window.PlanMode = (() => {
         file = payload.sessionFile;
         on = payload.on === true;
         render();
+        if (typeof window.updateAcpModePicker === "function") window.updateAcpModePicker();
       });
     }
     render();

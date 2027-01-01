@@ -2013,33 +2013,28 @@ async function sendCurrentInput({ complementary = false } = {}) {
   }
   const owner = captureComposerOwner();
   const resumeTyping = document.activeElement === els.input || document.activeElement === els.btnSend;
-  // 在第一个 await（包括 /plan）之前锁定本次提交。再次主动输入的相同文本或
-  // 等量图片也是新消息，重放同一次请求由主进程按 clientMessageId 处理。
+  // 在第一个 await 之前用标志位锁定本次提交，不再同步切换 contenteditable 的 readOnly，
+  // 彻底消除每次按 Enter 发送时 Chromium 将焦点弹到 body 再拉回的焦点抖动。
   composerSendPending = true;
   owner.pending += 1;
   updateSendEnabled();
-  els.input.readOnly = true;
   els.btnComposeAdd.disabled = true;
   els.btnAttach.disabled = true;
   els.btnDbRef.disabled = true;
   if (els.btnSshRef) els.btnSshRef.disabled = true;
   els.attachTray.inert = true;
-  // 输入区只在读取草稿、准备附件时锁定。识图或 RPC 等待期间仍可写下一条。
   let locked = true;
   const unlock = () => {
     if (!locked) return;
     locked = false;
     if (state.sendPreparing) setComposerPreparing(false);
     composerSendPending = false;
-    els.input.readOnly = false;
     els.btnComposeAdd.disabled = false;
     els.btnAttach.disabled = false;
     els.btnDbRef.disabled = false;
     if (els.btnSshRef) els.btnSshRef.disabled = false;
     els.attachTray.inert = false;
     updateSendEnabled();
-    // 暂时关闭 contenteditable 会让 Chromium 把焦点退到 body。
-    // 只在仍属于同一份草稿、用户没有转去其他控件时恢复输入。
     if (resumeTyping && resolvedComposerOwner(owner) === composerOwner &&
         [document.body, els.btnSend, els.btnStop].includes(document.activeElement)) {
       els.input.focus({ preventScroll: true });
@@ -2078,6 +2073,7 @@ async function submitComposer(owner, complementary, unlock) {
   const atts = compact ? [] : state.pendingAttachments.slice();
   const waitsForBackend = !compact && (state.projectConnecting || state.sessionPreparing);
   let staged = false;
+  let preMountedTurn = null;
 
   const clearSubmittedComposer = () => {
     recordInputHistory(text);
@@ -2089,24 +2085,90 @@ async function submitComposer(owner, complementary, unlock) {
     saveComposerDraft(); // 已发送：清掉该会话的草稿
   };
   const restoreSubmittedComposer = () => {
+    if (preMountedTurn) {
+      removeOptimisticTurn(preMountedTurn);
+      preMountedTurn = null;
+    }
     restoreComposerSubmission(owner, { text, html: richHtml, attachments: atts });
   };
 
+  const buildPlainMessage = (baseText, fileAtts, imageAtts) => {
+    let msg = baseText;
+    if (fileAtts.length) {
+      const lines = fileAtts.map((f) => {
+        if (f.isDir) return `- "${f.path}"（文件夹）`;
+        const meta = [f.typeLabel, fmtSize(f.size)].filter(Boolean).join("，");
+        return meta ? `- "${f.path}"（${meta}）` : `- "${f.path}"`;
+      });
+      msg += (msg ? "\n\n" : "") + "我附加了以下文件（可用工具直接读取）：\n" + lines.join("\n");
+    }
+    if (!msg && imageAtts.length) msg = "[图片]";
+    return msg;
+  };
+
   try {
-    if (waitsForBackend) {
+    const databases = atts.filter((att) => att.kind === "database");
+    const chatReferences = atts.filter((att) => att.kind === "context-reference");
+    const isSlash = text.startsWith("/");
+    const images = atts
+      .filter((a) => a.kind === "image")
+      .map((a) => ({ type: "image", data: a.data, mimeType: a.mimeType }));
+    const files = atts.filter((a) => a.kind === "file");
+    const needsAsyncRefs = databases.length > 0 || chatReferences.length > 0;
+    const needsVision = images.length > 0 && !currentModelSupportsImages();
+    const canMountOptimisticNow = !compact && !isSlash && !needsAsyncRefs && !needsVision
+      && !hasPendingQueue() && !state.isStreaming && !!(text || images.length || files.length)
+      && !(state.connected && state.models?.length === 0);
+
+    // 同步 0ms 乐观渲染快路径：在任何 await 之前立即挂载用户气泡与等待中助手壳，
+    // 即使后端会话仍在连接/冷启动（waitsForBackend）也不会让用户输入凭空消失。
+    let preBuiltItem = null;
+    if (canMountOptimisticNow) {
+      const message = buildPlainMessage(text, files, images);
+      preBuiltItem = {
+        id: ++queueSeq,
+        clientMessageId: nextClientMessageId(),
+        rawText: text,
+        rawHtml: richHtml,
+        atts,
+        message,
+        images,
+      };
+      if (window.__piChatPerf) window.__piChatPerf.begin(preBuiltItem.clientMessageId);
       clearSubmittedComposer();
       staged = true;
+      hideSlashPopup();
+      hideContextReferencePopup();
+      hideDbRefPopover();
+      if (window.SshManager) window.SshManager.hideReferencePicker();
+      preMountedTurn = mountOptimisticTurn(preBuiltItem, {
+        file: state.activeFile,
+        phase: waitsForBackend ? "connecting" : "thinking",
+        reveal: true,
+      });
+    } else if (waitsForBackend) {
+      clearSubmittedComposer();
+      staged = true;
+    }
+
+    if (waitsForBackend) {
       setComposerPreparing(true);
+      if (!(await ensureConversationReady())) {
+        if (staged) restoreSubmittedComposer();
+        return false;
+      }
+      if (owner !== composerOwner) {
+        if (staged) restoreSubmittedComposer();
+        toast("会话已切换，消息保留在原会话的输入区", "warning", 3000);
+        return false;
+      }
+    } else if (state.connected === false) {
+      if (!(await ensureConversationReady())) {
+        if (staged) restoreSubmittedComposer();
+        return false;
+      }
     }
-    if (!(await ensureConversationReady())) {
-      if (staged) restoreSubmittedComposer();
-      return false;
-    }
-    if (owner !== composerOwner) {
-      if (staged) restoreSubmittedComposer();
-      toast("会话已切换，消息保留在原会话的输入区", "warning", 3000);
-      return false;
-    }
+
     if (!text && !atts.length) return false;
     // 首次连接可能在用户按回车之后才完成。没有模型时不要创建失败的请求或暂停后续队列。
     if (!compact && state.connected && state.models?.length === 0 && !state.isStreaming) {
@@ -2115,6 +2177,32 @@ async function submitComposer(owner, complementary, unlock) {
       await window.openProviderManager({ page: "accounts" });
       return false;
     }
+
+    // 同步直发路径：零额外微任务、零重复构造，直接在 Enter 同一事件循环内发出 prompt IPC。
+    if (preBuiltItem) {
+      staged = false;
+      preMountedTurn = null;
+      unlock();
+      if (hasPendingQueue()) {
+        removeOptimisticTurn(preBuiltItem.__optimisticTurn);
+        preBuiltItem.__optimisticTurn = null;
+        return appendPendingQueue(preBuiltItem);
+      }
+      if (state.isStreaming) {
+        removeOptimisticTurn(preBuiltItem.__optimisticTurn);
+        preBuiltItem.__optimisticTurn = null;
+        if (busyMode === "steer") return await steerQueueItem(preBuiltItem);
+        const qs = queueState();
+        qs.items.push(preBuiltItem);
+        qs.paused = false;
+        renderQueueChips();
+        if (typeof ensureSessionAutoPinned === "function") ensureSessionAutoPinned(state.activeFile);
+        toast("已排到下轮，当前回复完成后自动发送", "info", 2600);
+        return true;
+      }
+      return await sendQueueItem(preBuiltItem);
+    }
+
     const target = { cwd: state.cwd, file: state.activeFile, session: state.session };
     if (compact) {
       if (state.isStreaming || state.runPhase === "compacting") {
@@ -2133,19 +2221,20 @@ async function submitComposer(owner, complementary, unlock) {
         return false;
       }
     }
-    const databases = atts.filter((att) => att.kind === "database");
-    const chatReferences = atts.filter((att) => att.kind === "context-reference");
 
-    // 元数据读取可能包含多次 schema 查询。输入先原样保留；若期间切换会话，
-    // 放弃本次发送，避免把旧会话的问题送进新会话。
-    const [dbContext, chatReferenceContext] = await Promise.all([
-      databases.length ? resolveDatabaseContext(databases) : null,
-      chatReferences.length ? resolveChatReferenceContext(chatReferences) : null,
-    ]);
-    if (state.cwd !== target.cwd || state.activeFile !== target.file || state.session !== target.session) {
-      if (staged) restoreSubmittedComposer();
-      toast("会话已切换，消息保留在原会话的输入区", "warning", 3000);
-      return false;
+    // 元数据读取可能包含多次 schema 查询。仅在实际存在数据库/上下文引用时才 await。
+    let dbContext = null;
+    let chatReferenceContext = null;
+    if (needsAsyncRefs) {
+      [dbContext, chatReferenceContext] = await Promise.all([
+        databases.length ? resolveDatabaseContext(databases) : null,
+        chatReferences.length ? resolveChatReferenceContext(chatReferences) : null,
+      ]);
+      if (state.cwd !== target.cwd || state.activeFile !== target.file || state.session !== target.session) {
+        if (staged) restoreSubmittedComposer();
+        toast("会话已切换，消息保留在原会话的输入区", "warning", 3000);
+        return false;
+      }
     }
     const validChatReferences = chatReferenceContext && Array.isArray(chatReferenceContext.references)
       ? chatReferenceContext.references
@@ -2157,21 +2246,7 @@ async function submitComposer(owner, complementary, unlock) {
       return false;
     }
 
-    // 图片走 RPC images 字段；文件以路径引用拼进消息文本（pi 用 read/bash 等工具读取）
-    const images = atts
-      .filter((a) => a.kind === "image")
-      .map((a) => ({ type: "image", data: a.data, mimeType: a.mimeType }));
-    const files = atts.filter((a) => a.kind === "file");
-
-    let message = text;
-    if (files.length) {
-      const lines = files.map((f) => {
-        if (f.isDir) return `- "${f.path}"（文件夹）`;
-        const meta = [f.typeLabel, fmtSize(f.size)].filter(Boolean).join("，");
-        return meta ? `- "${f.path}"（${meta}）` : `- "${f.path}"`;
-      });
-      message += (message ? "\n\n" : "") + "我附加了以下文件（可用工具直接读取）：\n" + lines.join("\n");
-    }
+    let message = buildPlainMessage(text, files, images);
     if (dbContext) message = DatabaseReference.append(message, dbContext.references, dbContext.context);
     if (validChatReferences.length) {
       message = ChatReference.append(message, validChatReferences, chatReferenceContext.context);
@@ -2196,7 +2271,7 @@ async function submitComposer(owner, complementary, unlock) {
     hideDbRefPopover();
     if (window.SshManager) window.SshManager.hideReferencePicker();
     unlock();
-    // 运行中：按「繁忙时的发送行为」插话（steer，不中断当前回复）或进入本地队列等待
+    // 运行中：按「繁忙时的发送行为」插话或进入本地队列等待
     if (hasPendingQueue()) return appendPendingQueue(item);
     if (state.isStreaming) {
       if (busyMode === "steer") return await steerQueueItem(item);

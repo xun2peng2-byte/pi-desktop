@@ -20,12 +20,15 @@ const BUNDLE_MUTATING_COMMANDS = new Set([
   "set_codex_permission",
   "set_acp_mode",
   "set_acp_swarm_mode",
+  "set_acp_config_option",
   "cycle_thinking_level",
   "set_session_name",
   "set_auto_compaction",
   "set_auto_retry",
 ]);
-const SESSION_SETTING_COMMANDS = new Set(["set_model", "set_thinking_level", "set_fast_mode", "set_codex_permission", "set_acp_mode", "set_acp_swarm_mode"]);
+const SESSION_SETTING_COMMANDS = new Set(["set_model", "set_thinking_level", "set_fast_mode", "set_codex_permission", "set_acp_mode", "set_acp_swarm_mode", "set_acp_config_option"]);
+const USAGE_PROGRESS_NOTIFY_MIN_MS = 1000;
+const NON_BUNDLE_INVALIDATING_EVENTS = new Set(["acp_phase", "acp_plan_update", "acp_context_usage", "acp_usage_progress", "acp_usage_clear", "acp_commands_update"]);
 
 function commandSessionFile(command) {
   return command && typeof command.__sessionFile === "string" && command.__sessionFile
@@ -283,7 +286,8 @@ function createChannelRuntime(ctx) {
   function enrichSessionMetaEvent(channel, event) {
     if (!event || event.type !== "session_meta_update") return event;
     const hasSettingField = !!(event.settings || event.model !== undefined || event.thinkingLevel !== undefined
-      || event.acpMode !== undefined || event.swarmMode !== undefined || Array.isArray(event.acpModes) || Array.isArray(event.thinkingLevels));
+      || event.permissionMode !== undefined || event.acpMode !== undefined || event.swarmMode !== undefined
+      || Array.isArray(event.acpModes) || Array.isArray(event.thinkingLevels));
     if (!hasSettingField) return event;
     const acp = channel?.client?.acpState || null;
     const cachedBundle = channel?.bundleCache?.value || null;
@@ -293,6 +297,7 @@ function createChannelRuntime(ctx) {
     const thinkingLevels = Array.isArray(event.thinkingLevels) ? event.thinkingLevels
       : (Array.isArray(base.thinkingLevels) ? base.thinkingLevels
         : (Array.isArray(acp?.thinkingLevels) && acp.thinkingLevels.length ? acp.thinkingLevels : cachedBundle?.thinkingLevels));
+    const permissionMode = event.permissionMode ?? base.permissionMode ?? cachedBundle?.state?.permissionMode;
     const acpMode = event.acpMode ?? base.acpMode ?? acp?.currentMode ?? acp?.acpMode ?? cachedBundle?.state?.acpMode;
     const acpModes = Array.isArray(event.acpModes) ? event.acpModes
       : (Array.isArray(base.acpModes) ? base.acpModes : (acp?.modes || acp?.acpModes || cachedBundle?.state?.acpModes));
@@ -312,6 +317,7 @@ function createChannelRuntime(ctx) {
       ...(model ? { model } : {}),
       ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
       ...(Array.isArray(thinkingLevels) ? { thinkingLevels } : {}),
+      ...(permissionMode !== undefined ? { permissionMode } : {}),
       ...(acpMode !== undefined ? { acpMode } : {}),
       ...(Array.isArray(acpModes) ? { acpModes } : {}),
       ...(swarmMode !== undefined ? { swarmMode } : {}),
@@ -320,6 +326,7 @@ function createChannelRuntime(ctx) {
         backend,
         model,
         ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+        ...(permissionMode !== undefined ? { permissionMode } : {}),
         ...(acpMode !== undefined ? { acpMode } : {}),
         ...(Array.isArray(acpModes) ? { acpModes } : {}),
         ...(swarmMode !== undefined ? { swarmMode } : {}),
@@ -620,6 +627,32 @@ function createChannelRuntime(ctx) {
           file: channel.sessionFile,
           acpMode: nextMode,
         });
+      } else if (response && response.success && wireCommand && wireCommand.type === "set_codex_permission") {
+        const permissionMode = response.data?.permissionMode || wireCommand.mode;
+        if (permissionMode) {
+          forwardRemoteEvent(channel, {
+            type: "session_meta_update",
+            file: channel.sessionFile,
+            permissionMode,
+          });
+        }
+      } else if (response && response.success && wireCommand && wireCommand.type === "set_acp_config_option") {
+        const data = response.data && typeof response.data === "object" ? response.data : {};
+        if (data.model || data.thinkingLevel !== undefined || data.acpMode !== undefined) {
+          if (data.model || data.thinkingLevel !== undefined) {
+            rememberChannelSettings(channel, {
+              ...(data.model ? { model: data.model } : {}),
+              ...(data.thinkingLevel !== undefined ? { thinkingLevel: data.thinkingLevel } : {}),
+            });
+          }
+          forwardRemoteEvent(channel, {
+            type: "session_meta_update",
+            file: channel.sessionFile,
+            ...(data.model ? { model: data.model } : {}),
+            ...(data.thinkingLevel !== undefined ? { thinkingLevel: data.thinkingLevel } : {}),
+            ...(data.acpMode !== undefined ? { acpMode: data.acpMode } : {}),
+          });
+        }
       } else if (response && response.success && wireCommand && wireCommand.type === "set_acp_swarm_mode") {
         const enabled = typeof response.data?.swarmMode === "boolean"
           ? response.data.swarmMode
@@ -765,12 +798,32 @@ function createChannelRuntime(ctx) {
         cwd: channel.cwd,
         thinkingLevel: msg.thinkingLevel || (channel.settings && channel.settings.thinkingLevel),
       });
-      if (carriesUsage || isAcpClear) sendToRenderer("pi:event", { type: "__usage_updated__", __sf: channel.sessionFile });
+      if (carriesUsage || isAcpClear) {
+        if (isAcpProgress && !isAcpClear) {
+          const ts = now();
+          if (channel._lastUsageProgressNotifyAt && (ts - channel._lastUsageProgressNotifyAt) < USAGE_PROGRESS_NOTIFY_MIN_MS) {
+            return;
+          }
+          channel._lastUsageProgressNotifyAt = ts;
+        } else {
+          channel._lastUsageProgressNotifyAt = 0;
+        }
+        sendToRenderer("pi:event", { type: "__usage_updated__", __sf: channel.sessionFile });
+      }
     }
   }
 
   function updatePhaseForEvent(channel, msg) {
     if (!msg) return false;
+    if (msg.type === "acp_phase") {
+      if (msg.phase === "connecting" || msg.phase === "loading_session") {
+        return setChannelPhase(channel, msg.phase);
+      }
+      if (msg.phase === "ready") {
+        return setChannelPhase(channel, channel.streaming ? "thinking" : (channel.promptPending ? "starting" : "idle"));
+      }
+      return false;
+    }
     if (msg.type === "agent_start") {
       channel.activeToolCalls = new Set();
       channel.streaming = true;
@@ -833,6 +886,16 @@ function createChannelRuntime(ctx) {
         emitSessionsChanged(channel, { title: channel.sessionTitle, name: channel.sessionTitle });
         if (isChannelBusy(channel)) pushPoolStatus();
       }
+      if ((msg.model && typeof msg.model === "object" && msg.model.id) || typeof msg.thinkingLevel === "string") {
+        rememberChannelSettings(channel, {
+          ...(msg.model && typeof msg.model === "object" && msg.model.id ? { model: msg.model } : {}),
+          ...(typeof msg.thinkingLevel === "string" && msg.thinkingLevel ? { thinkingLevel: msg.thinkingLevel } : {}),
+        });
+      }
+    }
+    if (msg?.type === "acp_commands_update") {
+      channel.staticExtrasPromise = null;
+      channel.extrasPromise = null;
     }
     if (msg && msg.type === "message_start" && msg.message?.role === "user" && !isSystemRecoveryMessage(msg.message)) {
       channel.hasUserMessage = true;
@@ -892,9 +955,9 @@ function createChannelRuntime(ctx) {
     // 增量只供流式 UI 使用；message_end/agent_settled 会使首屏缓存失效。
     // 若适配器暴露实时轮次快照（liveTurn），已有/进行中的首屏缓存也须随 message_update 失效，
     // 防止切走再切回时命中冻结的旧 liveTurn。
-    if (!msg || msg.type !== "message_update"
+    if (!msg || (!NON_BUNDLE_INVALIDATING_EVENTS.has(msg.type) && (msg.type !== "message_update"
       || (typeof channel.client?.getLiveTurnSnapshot === "function"
-        && (channel.bundleCache?.hasValue?.() || channel.bundleCache?.pending))) {
+        && (channel.bundleCache?.hasValue?.() || channel.bundleCache?.pending))))) {
       channel.bundleCache.invalidate();
     }
     observeUsageEvent(channel, msg);
@@ -1034,12 +1097,13 @@ function createChannelRuntime(ctx) {
       : msg;
     forwardRemoteEvent(channel, { ...remoteMsg, ...(executedArgs ? { args: executedArgs } : {}), ...retryFlag, ...(extraSources ? { __sources: extraSources } : {}) });
     // 运行结束后在后台重建首屏缓存，用户稍后切回来时不再等待历史与 RPC 聚合（remoteOnly 会话跳过避免无谓盘读）。
+    // background:true 避免占住 operationTail 阻塞用户的连续追问。
     if (msg && msg.type === "agent_settled" && !autoRetryPending && !channel.remoteOnly) {
       setTimeout(() => {
-        if (!channel.dead && isChannelIdle(channel) && pool.get(channel.sessionFile) === channel) {
-          getChannelBundle()(channel).catch(() => { /* ignore background bundle prewarm error */ });
+        if (!channel.dead && !channel.operationTail && isChannelIdle(channel) && pool.get(channel.sessionFile) === channel) {
+          getChannelBundle()(channel, { background: true }).catch(() => { /* ignore background bundle prewarm error */ });
         }
-      }, 120);
+      }, 150);
     }
   }
 

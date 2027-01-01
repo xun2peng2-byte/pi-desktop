@@ -1,16 +1,21 @@
 package cn.pidesktop.remote;
 
+import android.annotation.SuppressLint;
 import android.app.Dialog;
 import android.graphics.Bitmap;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.VelocityTracker;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.Window;
 import android.view.WindowManager;
+import android.view.animation.AccelerateInterpolator;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -25,22 +30,24 @@ import java.util.function.Consumer;
 
 import static cn.pidesktop.remote.Ui.*;
 
-/** A single scrollable, selectable preview. Keep the save action visible in landscape. */
+/** A single scrollable, selectable preview sheet matching the 24dp/20dp ChatGPT bottom sheet spec. */
 final class FileSheet {
     private final MainActivity a;
     private final Ui u;
     private final String session;
     private final Dialog dialog;
+    private final FrameLayout backdrop;
     private final LinearLayout surface, content, body, details;
     private final ImageView save;
-    private final TextView meta;
-    private final TextView path;
+    private final TextView titleView, meta, path;
     private RemoteFile file;
     private Future<?> decode;
     private ImageView image;
     private Dialog viewer;
     private RemoteDownload transfer;
     private float startY;
+    private boolean dragging, closing;
+    private VelocityTracker velocityTracker;
 
     FileSheet(MainActivity activity, String sessionFile, String source, Consumer<FileSheet> closed) {
         a = activity;
@@ -48,56 +55,66 @@ final class FileSheet {
         session = sessionFile;
         dialog = new Dialog(a, R.style.AppTheme);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        FrameLayout backdrop = new FrameLayout(a);
+
+        backdrop = new FrameLayout(a);
+        backdrop.setBackgroundColor(u.scrim);
+        backdrop.setAlpha(0f);
         backdrop.setOnClickListener(v -> dismiss());
         backdrop.setContentDescription("关闭文件预览");
+
         surface = u.col();
         surface.setClickable(true);
+        surface.setBackground(u.topRounded(u.surfaceElevated, 24));
+        surface.setElevation(u.dp(u.dark ? 4 : 8));
+        surface.setClipToOutline(true);
         backdrop.addView(surface, new FrameLayout.LayoutParams(M, W, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
-        GradientDrawable shape = u.shape(u.bg, 0, 0);
-        int r = u.dp(42);
-        shape.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
-        surface.setBackground(shape);
-        u.pad(surface, 32, 16, 32, 24);
-        LinearLayout head = u.add(surface, new LinearLayout(a) {
-            @Override public boolean onTouchEvent(MotionEvent event) {
-                if (event.getActionMasked() == MotionEvent.ACTION_UP && surface.getTranslationY() == 0)
-                    performClick();
-                return drag(surface, event);
-            }
-            @Override public boolean performClick() { return super.performClick(); }
-        }, M, 48);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = u.add(head, u.label("远程文件", 17, u.ink, true), 0, M, 1);
-        title.setTypeface(title.getTypeface(), Typeface.BOLD);
-        ViewCompat.setAccessibilityHeading(title, true);
-        save = u.add(head, u.action("download", "下载文件", this::download), 48, 48);
-        u.margin(save, 0, 0, -8, 0);
+
+        // Centered 36x4dp drag handle
+        FrameLayout handleWrap = new FrameLayout(a);
+        View handle = new View(a);
+        handle.setBackground(u.shape(u.handleColor, 2, 0));
+        handleWrap.addView(handle, new FrameLayout.LayoutParams(u.dp(36), u.dp(4), Gravity.CENTER));
+        surface.addView(handleWrap, new LinearLayout.LayoutParams(M, u.dp(22)));
+        attachDrag(handleWrap);
+
+        LinearLayout head = u.add(surface, u.row(), M, 48);
+        u.pad(head, 20, 0, 12, 0);
+        attachDrag(head);
+        titleView = u.add(head, u.label("远程文件", 18, u.ink, true), 0, W, 1);
+        ViewCompat.setAccessibilityHeading(titleView, true);
+        save = u.add(head, u.action("download", "下载文件", this::download), 44, 44);
+        save.setImageDrawable(u.glyph("download", u.ink, 20));
         save.setVisibility(View.INVISIBLE);
+        ImageView close = u.add(head, u.action("close", "关闭", this::dismiss), 44, 44);
+        close.setImageDrawable(u.glyph("close", u.textSecondary, 20));
+
         ScrollView scroll = u.add(surface, new ScrollView(a), M, W);
+        scroll.setVerticalScrollBarEnabled(false);
         content = u.col();
+        u.pad(content, 20, 8, 20, 18);
         scroll.addView(content, new ScrollView.LayoutParams(M, W));
-        u.pad(content, 0, 10, 0, 0);
         body = u.add(content, u.col(), M, W);
         note("正在从电脑读取…");
         details = u.add(content, u.col(), M, W);
-        meta = u.add(details, u.text("", 13, u.muted, false), M, W);
-        u.margin(meta, 0, 10, 0, 0);
-        path = u.add(details, u.text(source, 13, u.muted, false), M, W);
-        u.margin(path, 0, 9, 0, 0);
+        meta = u.add(details, u.text("", 13, u.textSecondary, true), M, W);
+        u.margin(meta, 0, 12, 0, 0);
+        path = u.add(details, u.text(source, 12.5f, u.muted, false), M, W);
+        u.margin(path, 0, 4, 0, 0);
         path.setTextIsSelectable(true);
+
         dialog.setContentView(backdrop);
         Window window = dialog.getWindow();
-        WindowCompat.setDecorFitsSystemWindows(window, false);
-        WindowCompat.getInsetsController(window, backdrop).setAppearanceLightNavigationBars(!u.dark);
-        WindowCompat.getInsetsController(window, backdrop).setAppearanceLightStatusBars(!u.dark);
-        window.setBackgroundDrawable(new ColorDrawable(0));
-        window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-        window.setDimAmount(.5f);
+        if (window != null) {
+            WindowCompat.setDecorFitsSystemWindows(window, false);
+            WindowCompat.getInsetsController(window, backdrop).setAppearanceLightNavigationBars(!u.dark);
+            WindowCompat.getInsetsController(window, backdrop).setAppearanceLightStatusBars(!u.dark);
+            window.setBackgroundDrawable(new ColorDrawable(0));
+            window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        }
         ViewCompat.setOnApplyWindowInsetsListener(backdrop, (v, insets) -> {
             var edges = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
             v.setPadding(edges.left, edges.top + u.dp(24), edges.right, 0);
-            surface.setPadding(u.dp(32), u.dp(16), u.dp(32), u.dp(18) + edges.bottom);
+            surface.setPadding(0, 0, 0, edges.bottom);
             return insets;
         });
         dialog.setOnDismissListener(d -> {
@@ -107,43 +124,90 @@ final class FileSheet {
             closed.accept(this);
         });
         dialog.show();
-        window.setLayout(M, M);
-        surface.setTranslationY(u.dp(56));
-        surface.animate().translationY(0).setDuration(190).start();
+        if (window != null) window.setLayout(M, M);
+        backdrop.animate().alpha(1f).setDuration(200).start();
+        surface.setTranslationY(u.dp(120));
+        surface.animate().translationY(0f).setDuration(220).setInterpolator(new DecelerateInterpolator(1.5f)).start();
         resize();
     }
 
     void resize() {
         var config = a.getResources().getConfiguration();
         boolean wide = image != null && config.screenWidthDp >= 600 && config.screenHeightDp < 520;
-        surface.getLayoutParams().width = config.screenWidthDp > 760 ? u.dp(680) : M;
+        surface.getLayoutParams().width = config.screenWidthDp > 600 ? u.dp(560) : M;
         content.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         body.setLayoutParams(new LinearLayout.LayoutParams(wide ? 0 : M, W, wide ? 1.25f : 0));
         details.setLayoutParams(new LinearLayout.LayoutParams(wide ? 0 : M, W, wide ? 1 : 0));
-        u.margin(details, wide ? 22 : 0, 0, 0, 0);
+        u.margin(details, wide ? 20 : 0, 0, 0, 0);
         if (image != null) image.setMaxHeight(u.dp(Math.max(120, Math.min(520, config.screenHeightDp - (wide ? 180 : 265)))));
     }
 
-    void dismiss() { dialog.dismiss(); }
-
-    private boolean drag(View surface, MotionEvent event) {
-        switch (event.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN -> {
-                surface.animate().cancel();
-                startY = event.getRawY() - surface.getTranslationY();
-            }
-            case MotionEvent.ACTION_MOVE -> surface.setTranslationY(Math.max(0, event.getRawY() - startY));
-            case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (event.getActionMasked() == MotionEvent.ACTION_UP && surface.getTranslationY() > u.dp(68)) dismiss();
-                else surface.animate().translationY(0).setDuration(160).start();
-            }
+    void dismiss() {
+        if (closing || !dialog.isShowing()) {
+            if (dialog.isShowing()) dialog.dismiss();
+            return;
         }
-        return true;
+        closing = true;
+        int targetY = Math.max(surface.getHeight(), u.dp(240));
+        backdrop.animate().alpha(0f).setDuration(180).start();
+        surface.animate().translationY(targetY).setDuration(180)
+                .setInterpolator(new AccelerateInterpolator(1.3f))
+                .withEndAction(() -> { if (dialog.isShowing()) dialog.dismiss(); })
+                .start();
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private void attachDrag(View target) {
+        final int slop = ViewConfiguration.get(a).getScaledTouchSlop();
+        target.setOnTouchListener((v, event) -> {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN -> {
+                    surface.animate().cancel();
+                    startY = event.getRawY();
+                    dragging = false;
+                    if (velocityTracker != null) velocityTracker.recycle();
+                    velocityTracker = VelocityTracker.obtain();
+                    velocityTracker.addMovement(event);
+                    return true;
+                }
+                case MotionEvent.ACTION_MOVE -> {
+                    if (velocityTracker != null) velocityTracker.addMovement(event);
+                    float dy = event.getRawY() - startY;
+                    if (!dragging && dy > slop) dragging = true;
+                    if (dragging) {
+                        float clamped = Math.max(0f, dy);
+                        surface.setTranslationY(clamped);
+                        float p = Math.min(1f, clamped / Math.max(u.dp(240), surface.getHeight()));
+                        backdrop.setAlpha(1f - p * 0.65f);
+                    }
+                    return true;
+                }
+                case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    float yVel = 0f;
+                    if (velocityTracker != null) {
+                        velocityTracker.addMovement(event);
+                        velocityTracker.computeCurrentVelocity(1000);
+                        yVel = velocityTracker.getYVelocity();
+                        velocityTracker.recycle();
+                        velocityTracker = null;
+                    }
+                    float ty = surface.getTranslationY();
+                    if (event.getActionMasked() == MotionEvent.ACTION_UP && (ty > u.dp(80) || yVel > u.dp(650))) {
+                        dismiss();
+                    } else if (ty > 0f) {
+                        surface.animate().translationY(0f).setDuration(180).setInterpolator(new DecelerateInterpolator()).start();
+                        backdrop.animate().alpha(1f).setDuration(180).start();
+                    }
+                    return true;
+                }
+            }
+            return false;
+        });
     }
 
     private TextView note(String value) {
-        TextView text = u.add(body, u.text(value, 15, u.muted, false), M, W);
-        u.pad(text, 0, 10);
+        TextView text = u.add(body, u.text(value, 14.5f, u.textSecondary, false), M, W);
+        u.pad(text, 0, 8);
         return text;
     }
 
@@ -155,6 +219,7 @@ final class FileSheet {
 
     void display(RemoteFile info, Bitmap thumbnail) {
         file = info;
+        if (!info.name.isEmpty()) titleView.setText(info.name);
         path.setText(info.fullPath);
         path.setVisibility(info.fullPath.isEmpty() ? View.GONE : View.VISIBLE);
         boolean available = !"too-large".equals(info.kind) || info.size <= info.downloadLimit;
@@ -166,11 +231,16 @@ final class FileSheet {
             case "text" -> {
                 String text = info.content;
                 if (text.length() > 120000) text = text.substring(0, 120000) + "\n\n… 下载后可查看全文";
-                TextView view = note(text);
+                LinearLayout card = u.add(body, u.col(), M, W);
+                card.setBackground(u.card(u.codeBg, 12, u.hairline));
+                card.setClipToOutline(true);
+                HorizontalScrollView hs = u.add(card, new HorizontalScrollView(a), M, W);
+                TextView view = u.text(text, 13, u.ink, false);
                 view.setTextIsSelectable(true);
-                view.setTextColor(u.ink);
                 view.setTypeface(Typeface.MONOSPACE);
-                view.setTextSize(13);
+                view.setLineSpacing(u.dp(3), 1f);
+                u.pad(view, 14, 12);
+                hs.addView(view, new FrameLayout.LayoutParams(W, W));
             }
             case "too-large" -> {
                 if (info.hasPreview()) picture(thumbnail);
@@ -182,13 +252,19 @@ final class FileSheet {
     }
 
     private void picture(Bitmap thumbnail) {
-        ImageView view = image = u.add(body, new ImageView(a), M, W);
+        FrameLayout frame = new FrameLayout(a);
+        frame.setBackground(u.card(u.surface, 12, u.hairline));
+        frame.setClipToOutline(true);
+        body.addView(frame, new LinearLayout.LayoutParams(M, W));
+
+        ImageView view = image = new ImageView(a);
         view.setAdjustViewBounds(true);
         view.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        frame.addView(view, new FrameLayout.LayoutParams(M, W));
         resize();
         view.setContentDescription(file.name);
         if (thumbnail != null) view.setImageBitmap(thumbnail);
-        else view.setMinimumHeight(u.dp(98));
+        else view.setMinimumHeight(u.dp(120));
         decode = Photos.IO.submit(() -> {
             Bitmap bitmap = Photos.fromBase64(file.content, 2048);
             a.main.post(() -> {
@@ -209,7 +285,7 @@ final class FileSheet {
     }
 
     private String label() {
-        return file.name + " (" + RemoteFile.sizeLabel(file.size) + ")";
+        return file.name + " · " + RemoteFile.sizeLabel(file.size);
     }
 
     private void download() {

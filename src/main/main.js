@@ -663,6 +663,12 @@ function initDeferredServices() {
     onAcpChannelActive: (cwd) => {
       if (piWorkerManager) piWorkerManager.prewarm(cwd).catch(() => {});
     },
+    onActiveSessionChanged: () => {
+      if (remoteControl) {
+        remoteControl.invalidateNavCache();
+        remoteControl.scheduleIndex();
+      }
+    },
     AsyncRevisionCache,
     isChannelBusy,
     isChannelIdle,
@@ -705,6 +711,7 @@ function initDeferredServices() {
           ...(pinned ? { pinned } : {}),
           ...(archived ? { archived } : {}),
         });
+        if (remoteControl) remoteControl.notifySessionsChanged();
       }
     },
     smokeLog,
@@ -815,6 +822,7 @@ function initDeferredServices() {
     getSystemProxyUrl: systemProxy.url,
     setSystemProxy: systemProxy.set,
     applyUiZoom,
+    onProjectsChanged: () => remoteControl?.notifySessionsChanged(),
   });
   registerAgentIpc({
     ipcMain,
@@ -835,6 +843,7 @@ function initDeferredServices() {
     BrowserWindow,
     workspaceCheckpoints,
     sendToRenderer,
+    onSessionsChanged: (change) => remoteControl?.notifySessionsChanged(change),
   });
 
   const restartIdleChannels = () => resourceReloader.restartIdleChannels();

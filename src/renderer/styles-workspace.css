@@ -225,23 +225,45 @@ html[data-platform="mac"]:not([data-fullscreen="true"]) body.popout #topbar { pa
 .model-picker-collab-badge.hidden { display: none; }
 .composer-session-controls .codex-fast-toggle.active { color: var(--accent); background: var(--accent-soft); }
 
-#permission-picker .picker-icon { width: 15px; height: 15px; color: inherit; }
-#permission-picker:focus-visible { outline: none; box-shadow: var(--ring); }
-#full-access-settings, #permission-picker[data-mode="danger-full-access"] {
+#permission-picker .picker-icon,
+#acp-mode-picker .picker-icon { width: 15px; height: 15px; color: inherit; }
+#permission-picker:focus-visible,
+#acp-mode-picker:focus-visible { outline: none; box-shadow: var(--ring); }
+#full-access-settings,
+#permission-picker[data-mode="danger-full-access"],
+#acp-mode-picker[data-mode="auto"] {
   color: color-mix(in srgb, var(--yellow) 72%, var(--text));
   background: color-mix(in srgb, currentColor 9%, transparent);
 }
+#acp-mode-picker[data-mode="plan"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+#acp-mode-picker[data-mode="accept-edits"] {
+  color: var(--text);
+  border-color: var(--border);
+  background: var(--bg-panel);
+}
 #permission-picker[data-mode="danger-full-access"] .permission-check,
-#permission-picker:not([data-mode="danger-full-access"]) .permission-alert { display: none; }
-#permission-menu { bottom: calc(100% + 8px); left: 0; width: min(290px, calc(100cqw - 72px)); min-width: 0; }
-#permission-menu .ui-menu-item { padding-block: 9px; }
-#permission-menu [aria-checked="true"]::after { content: "✓"; color: var(--accent); }
-#permission-menu [aria-checked="true"] > svg { color: var(--accent); }
+#permission-picker:not([data-mode="danger-full-access"]) .permission-alert,
+#acp-mode-picker[data-mode="auto"] .acp-mode-check,
+#acp-mode-picker:not([data-mode="auto"]) .acp-mode-alert { display: none; }
+#permission-menu,
+#acp-mode-menu { bottom: calc(100% + 8px); left: 0; width: min(300px, calc(100cqw - 72px)); min-width: 0; }
+#permission-menu .ui-menu-item,
+#acp-mode-menu .ui-menu-item { padding-block: 9px; }
+#permission-menu [aria-checked="true"]::after,
+#acp-mode-menu [aria-checked="true"]::after { content: "✓"; color: var(--accent); }
+#permission-menu [aria-checked="true"] > svg,
+#acp-mode-menu [aria-checked="true"] > svg { color: var(--accent); }
 @container conversation (max-width: 660px) {
   #full-access-settings .picker-label { display: none; }
-  #permission-picker { gap: 3px; padding-inline: 4px; }
-  #permission-picker .picker-caret { display: none; }
-  #permission-menu { left: -34px; width: min(290px, calc(100cqw - 34px)); }
+  #permission-picker,
+  #acp-mode-picker { gap: 3px; padding-inline: 5px; }
+  #permission-picker .picker-caret,
+  #acp-mode-picker .picker-caret { display: none; }
+  #permission-menu,
+  #acp-mode-menu { left: -34px; width: min(300px, calc(100cqw - 34px)); }
 }
 
 /* 模型选择弹层内的协作模式入口与配置子视图 */
@@ -459,7 +481,7 @@ html[data-platform="mac"]:not([data-fullscreen="true"]) body.popout #topbar { pa
   padding: 2px 7px;
   cursor: pointer;
 }
-.acp-orch-worker-stop:hover { background: rgba(229, 83, 75, 0.12); }
+.acp-orch-worker-stop:hover { background: color-mix(in srgb, var(--red) 12%, transparent); }
 .acp-orch-spin {
   width: 10px;
   height: 10px;

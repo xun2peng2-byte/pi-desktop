@@ -14,12 +14,12 @@ function createBridgeStartup({ automation, sshManager, dbManager, visionBridge, 
       ["external mcp", () => externalMcp.startIfEnabled(), (error) => startup.startupWarnings.push(`终端 MCP 服务启动失败：${error.message}`)],
     ];
     // Antigravity ACP 探测会拉起外部 CLI 子进程，放后台异步刷新，绝不阻塞首屏频道启动。
-    // 首选后端为 ACP 或已启用手机远程控制时取消 5s 延迟，尽快预热共享 ACP 宿主进程。
+    // 首选后端为 ACP 或已启用手机远程控制时立即预热共享 ACP 宿主进程；其余场景也缩短至 1.5s 且复用空闲宽限保活。
     const preferAcp = configStore.getLastSelectedModel()?.provider === antigravityAcp.providerId && antigravityAcp.isAvailable();
     const remoteEnabled = !!configStore.load?.()?.remoteControl?.pairing;
     const runAntigravityWarmup = () => {
       const beforeSig = JSON.stringify(antigravityAcp.cachedModels());
-      const warmTask = (preferAcp || remoteEnabled) && typeof antigravityAcp.warmHost === "function" && antigravityAcp.cachedModels().length > 0
+      const warmTask = (preferAcp || remoteEnabled) && typeof antigravityAcp.warmHost === "function"
         ? antigravityAcp.warmHost().then(() => antigravityAcp.status({ allowStale: true })).catch(() => antigravityAcp.warmStatus())
         : antigravityAcp.warmStatus();
       warmTask.then((snapshot) => {
@@ -44,7 +44,7 @@ function createBridgeStartup({ automation, sshManager, dbManager, visionBridge, 
       if (preferAcp || remoteEnabled) {
         setImmediate(runAntigravityWarmup);
       } else {
-        const timer = setTimeout(runAntigravityWarmup, 5000);
+        const timer = setTimeout(runAntigravityWarmup, 1500);
         if (typeof timer.unref === "function") timer.unref();
       }
     }

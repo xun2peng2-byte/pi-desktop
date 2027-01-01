@@ -64,6 +64,11 @@ function renderEmptyState() {
   }
   const surface = els.chat && els.chat.closest ? els.chat.closest(".chat-surface") : null;
   if (surface) surface.classList.add("is-empty");
+  if (state.acpPlanFile && state.activeFile && state.acpPlanFile !== state.activeFile) {
+    state.acpPlan = [];
+    state.acpPlanFile = "";
+    renderTodoPanel();
+  }
   syncModelSetup();
   stickToBottom = true;
   updateChatScrollButton();
@@ -119,10 +124,66 @@ function textLineCount(text) {
   return text.endsWith("\n") ? lines - 1 : lines;
 }
 
+function buildSynthesizedUnifiedDiff(filePath, before, after, label = "change") {
+  const target = filePath || "file";
+  const oldLines = typeof before === "string" && before ? before.split(/\r?\n/) : [];
+  const newLines = typeof after === "string" && after ? after.split(/\r?\n/) : [];
+  if (oldLines.length && before.endsWith("\n")) oldLines.pop();
+  if (newLines.length && after.endsWith("\n")) newLines.pop();
+  return [
+    `--- ${target}`,
+    `+++ ${target}`,
+    `@@ ${label} @@`,
+    ...oldLines.map((line) => `-${line}`),
+    ...newLines.map((line) => `+${line}`),
+  ].join("\n");
+}
+
 function toolPatch(block) {
   const detailsPatch = block?.details && typeof block.details.patch === "string" ? block.details.patch : "";
   if (detailsPatch) return detailsPatch;
-  return block?.name === "apply_patch" && typeof block.args?.patch === "string" ? block.args.patch : null;
+  const diffs = Array.isArray(block?.details?.diffs) ? block.details.diffs : null;
+  if (diffs && diffs.length) {
+    const patches = diffs
+      .map((entry, idx) => {
+        if (!entry || typeof entry !== "object") return "";
+        if (typeof entry.patch === "string" && entry.patch) return entry.patch;
+        if (typeof entry.diff === "string" && entry.diff) return entry.diff;
+        if (typeof entry.oldText === "string" || typeof entry.newText === "string") {
+          return buildSynthesizedUnifiedDiff(entry.path || block.args?.path || "file", entry.oldText || "", entry.newText || "", `diff ${idx + 1}`);
+        }
+        return "";
+      })
+      .filter(Boolean);
+    if (patches.length) return patches.join("\n");
+  }
+  if (block?.name === "apply_patch" && typeof block.args?.patch === "string") return block.args.patch;
+  if (block?.name === "edit" && block.args && typeof block.args === "object") {
+    const args = block.args;
+    const filePath = args.path || args.file_path || args.filePath || args.Path || "file";
+    const rawEdits = Array.isArray(args.edits) ? args.edits
+      : Array.isArray(args.Edits) ? args.Edits
+        : typeof args.oldText === "string" || typeof args.old_string === "string" || typeof args.Target === "string"
+          ? [{
+            oldText: args.oldText ?? args.old_string ?? args.Target,
+            newText: args.newText ?? args.new_string ?? args.Replacement,
+          }] : [];
+    const chunks = rawEdits
+      .filter((item) => item && typeof item === "object")
+      .map((item, idx) => {
+        const before = typeof item.oldText === "string" ? item.oldText
+          : typeof item.old_string === "string" ? item.old_string
+            : typeof item.Target === "string" ? item.Target : null;
+        const after = typeof item.newText === "string" ? item.newText
+          : typeof item.new_string === "string" ? item.new_string
+            : typeof item.Replacement === "string" ? item.Replacement : null;
+        if (before === null && after === null) return "";
+        return buildSynthesizedUnifiedDiff(filePath, before || "", after || "", `edit ${idx + 1}`);
+      })
+      .filter(Boolean);
+    if (chunks.length) return chunks.join("\n");
+  }
+  return null;
 }
 
 function resultText(result) {
@@ -230,6 +291,40 @@ function normalizeTodoDetails(details) {
   return null;
 }
 
+const ACP_PLAN_PRIORITIES = new Set(["high", "medium", "low"]);
+const ACP_PLAN_PRIORITY_LABELS = { high: "高优先级", medium: "中优先级", low: "低优先级" };
+
+/** 归一化 Antigravity ACP `sessionUpdate: "plan"` 条目为统一任务结构。 */
+function normalizeAcpPlanEntries(entries) {
+  if (!Array.isArray(entries)) return [];
+  return entries
+    .map((entry, idx) => {
+      if (!entry || typeof entry !== "object") return null;
+      const subject = typeof entry.content === "string" ? entry.content.trim()
+        : typeof entry.subject === "string" ? entry.subject.trim() : "";
+      if (!subject) return null;
+      const rawStatus = String(entry.status || "pending").toLowerCase();
+      const status = rawStatus === "completed" || rawStatus === "done" ? "completed"
+        : rawStatus === "in_progress" || rawStatus === "running" || rawStatus === "active" ? "in_progress"
+          : "pending";
+      const rawPriority = String(entry.priority || "").toLowerCase();
+      const priority = ACP_PLAN_PRIORITIES.has(rawPriority) ? rawPriority : "";
+      return { id: idx + 1, subject, status, priority, activeForm: "", blockedBy: [] };
+    })
+    .filter(Boolean);
+}
+
+/** 实时通道：ACP plan 更新到达时刷新停靠计划进度条与右侧栏任务页签。 */
+function applyAcpPlanUpdate(entries) {
+  const normalized = normalizeAcpPlanEntries(entries);
+  state.acpPlan = normalized;
+  state.acpPlanFile = normalized.length ? (state.activeFile || "") : "";
+  if (normalized.length && typeof state.todoCollapsed !== "boolean") state.todoCollapsed = true;
+  renderTodoPanel();
+  scheduleSessionInspectorRender();
+}
+if (typeof window !== "undefined") window.applyAcpPlanUpdate = applyAcpPlanUpdate;
+
 /** 实时通道：todo 工具成功执行后记录最新任务快照并立即刷新面板。 */
 function applyTodoDetails(details) {
   const snapshot = normalizeTodoDetails(details);
@@ -247,6 +342,8 @@ function applyTodoDetails(details) {
 function replayTodoFromMessages(messages, { reset = false } = {}) {
   if (reset) {
     state.todo = null;
+    state.acpPlan = [];
+    state.acpPlanFile = "";
     state.todoCollapsed = true;
   }
   for (const message of messages || []) {
@@ -258,7 +355,7 @@ function replayTodoFromMessages(messages, { reset = false } = {}) {
   scheduleSessionInspectorRender();
 }
 
-/** 单条任务行 HTML（输入区任务面板与执行记录正文共用）。 */
+/** 单条任务行 HTML（输入区计划/任务条与执行记录正文共用）。 */
 function todoRowHtml(task) {
   const terminal = task.status === "completed" || task.status === "deleted";
   const glyph = task.status === "completed" ? "✓" : task.status === "in_progress" ? "◐" : "○";
@@ -267,33 +364,67 @@ function todoRowHtml(task) {
   if (task.status === "in_progress" && task.activeForm) {
     subject += ` <span class="todo-af">${escapeHtml(task.activeForm)}</span>`;
   }
-  const blocked = !terminal && task.blockedBy.length > 0;
+  const priorityHtml = !terminal && task.priority && ACP_PLAN_PRIORITY_LABELS[task.priority]
+    ? `<span class="todo-priority todo-priority--${escapeHtml(task.priority)}" data-tip="${ACP_PLAN_PRIORITY_LABELS[task.priority]}" aria-label="${ACP_PLAN_PRIORITY_LABELS[task.priority]}"></span>`
+    : "";
+  const blocked = !terminal && Array.isArray(task.blockedBy) && task.blockedBy.length > 0;
   const blockedHtml = blocked
     ? `<span class="todo-blocked" data-tip="被这些任务阻塞">⛔ ${task.blockedBy.map((id) => "#" + id).join(" ")}</span>`
     : "";
-  return `<div class="todo-row ${cls}"><span class="todo-glyph">${glyph}</span><span class="todo-subject">${subject}</span>${blockedHtml}</div>`;
+  return `<div class="todo-row ${cls}"><span class="todo-glyph">${glyph}</span>${priorityHtml}<span class="todo-subject">${subject}</span>${blockedHtml}</div>`;
+}
+
+function activePlanTasks() {
+  const rawPlan = state.acpPlan;
+  let acpTasks = [];
+  if (Array.isArray(rawPlan) && rawPlan.length) {
+    if (!state.acpPlanFile || !state.activeFile || state.acpPlanFile === state.activeFile) {
+      acpTasks = normalizeAcpPlanEntries(rawPlan);
+    }
+  } else if (rawPlan && Array.isArray(rawPlan.tasks) && rawPlan.tasks.length) {
+    if (!rawPlan.file || !state.activeFile || rawPlan.file === state.activeFile) {
+      acpTasks = rawPlan.tasks;
+    }
+  }
+  if (acpTasks.length) return { source: "acp", tasks: acpTasks };
+  const todoTasks = state.todo ? state.todo.tasks.filter((task) => task.status !== "deleted") : [];
+  return { source: "todo", tasks: todoTasks };
 }
 
 function renderTodoPanel() {
   const root = els.todoPanel;
   if (!root) return;
-  const tasks = state.todo ? state.todo.tasks.filter((task) => task.status !== "deleted") : [];
-  if (tasks.every((task) => task.status === "completed")) {
+  const { source, tasks } = activePlanTasks();
+  if (!tasks.length || (source === "todo" && tasks.every((task) => task.status === "completed"))) {
     root.classList.add("hidden");
     root.replaceChildren();
     return;
   }
 
   const done = tasks.filter((task) => task.status === "completed").length;
+  const pct = Math.round((done / tasks.length) * 100);
+  const activeTask = tasks.find((task) => task.status === "in_progress")
+    || tasks.find((task) => task.status === "pending")
+    || null;
+  const allDone = done === tasks.length;
   const collapsed = state.todoCollapsed !== false;
+  const titleLabel = source === "acp" ? "计划进度" : "任务";
+  const peekText = allDone
+    ? "已全部完成"
+    : activeTask ? activeTask.subject : "";
   root.classList.remove("hidden");
   root.classList.toggle("collapsed", collapsed);
+  root.classList.toggle("is-acp-plan", source === "acp");
+  root.classList.toggle("is-complete", allDone);
   root.innerHTML =
-    `<button type="button" class="todo-header" aria-expanded="${collapsed ? "false" : "true"}" data-tip="${collapsed ? "展开任务列表" : "收起任务列表"}">` +
+    `<button type="button" class="todo-header" aria-expanded="${collapsed ? "false" : "true"}" data-tip="${collapsed ? "展开" : "收起"}${titleLabel}">` +
     '<span class="todo-chevron" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M6 3.5L10.5 8 6 12.5"/></svg></span>' +
-    '<span class="todo-title">任务</span>' +
+    `<span class="todo-title">${titleLabel}</span>` +
     `<span class="todo-progress">${done}/${tasks.length}</span>` +
-    '</button>' +
+    (peekText && collapsed ? `<span class="todo-peek">${escapeHtml(peekText)}</span>` : "") +
+    `<span class="todo-track" aria-hidden="true"><span class="todo-track-fill" style="width:${pct}%"></span></span>` +
+    `<span class="todo-pct">${pct}%</span>` +
+    "</button>" +
     (collapsed ? "" : `<div class="todo-rows">${tasks.map(todoRowHtml).join("")}</div>`);
 }
 
@@ -338,8 +469,14 @@ function renderDiff(patch, review = false) {
     const number = line[0] === "-" ? oldLine : newLine;
     if (oldLine && (line[0] === " " || line[0] === "-")) oldLine++;
     if (newLine && (line[0] === " " || line[0] === "+")) newLine++;
-    const action = review && cls !== "diff-ctx" ? reviewLineButton(line[0], number, index) : "";
-    return `<div class="${cls}">${action}${text}</div>`;
+    if (review) {
+      const action = cls !== "diff-ctx" ? reviewLineButton(line[0], number, index) : "";
+      return `<div class="${cls}">${action}${text}</div>`;
+    }
+    const sign = line[0] === "+" || line[0] === "-" ? line[0] : " ";
+    const body = line[0] === "+" || line[0] === "-" || line[0] === " " ? escapeHtml(line.slice(1)) || " " : text;
+    const gutter = `<span class="diff-ln" aria-hidden="true">${number || ""}</span><span class="diff-sign" aria-hidden="true">${sign}</span>`;
+    return `<div class="diff-line ${cls}">${gutter}<span class="diff-code">${body}</span></div>`;
   }).join("");
 }
 
@@ -554,8 +691,11 @@ function buildBlockEl(block) {
         '<button type="button" data-assistant-action="regenerate" data-tip="重新生成本轮回答" aria-label="重新生成本轮回答">' +
         '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 10-2.64 6.36"/><path d="M21 3v6h-6"/></svg>' +
         "</button>";
-      const stats = block.statsBlock && runStatsFolded(block.statsBlock) ? runStatsText(block.statsBlock) : "";
-      if (stats) el.insertAdjacentHTML("beforeend", `<span class="assistant-actions-meta">${escapeHtml(stats)}</span>`);
+      const telemetry = formatTurnActionsTelemetry(block);
+      if (telemetry) {
+        const tipAttr = telemetry.tip ? ` data-tip="${escapeHtml(telemetry.tip)}"` : "";
+        el.insertAdjacentHTML("beforeend", `<span class="assistant-actions-meta"${tipAttr}>${escapeHtml(telemetry.text)}</span>`);
+      }
       return el;
     }
 
@@ -580,28 +720,143 @@ const COMPLETION_REVIEW_PATTERN = /^\s*\[\s*completion review\s*\/\s*completion-
 const COMPLETION_REVIEW_ICON =
   '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>';
 
+const CODE_COLLAPSE_LINE_THRESHOLD = 28;
+const CODE_COLLAPSE_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5L8 10l3.5-3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+// 仅在检测到 GenUI / Widget 专用围栏开头时才进入对应解析器，普通代码块绝不触发流式全串扫描。
+const SPECIAL_FENCE_RE = /(?:^|\n)[ \t]{0,3}(?:`{3,}|~{3,})[ \t]*(?:dil|genui|intelligent-ui|widget)\b/i;
+const SPECIAL_FENCE_LOOKBACK = 40;
+
+function hasSpecialFenceMarker(text, prevText, prevFlag, streaming) {
+  if (!streaming) return SPECIAL_FENCE_RE.test(text);
+  if (prevFlag) return true;
+  const prevLen = typeof prevText === "string" ? prevText.length : 0;
+  if (prevLen && text.startsWith(prevText)) {
+    const scanFrom = Math.max(0, prevLen - SPECIAL_FENCE_LOOKBACK);
+    const lineStart = scanFrom > 0 ? text.lastIndexOf("\n", scanFrom) : -1;
+    return SPECIAL_FENCE_RE.test(lineStart >= 0 ? text.slice(lineStart) : text);
+  }
+  return SPECIAL_FENCE_RE.test(text);
+}
+
+/** 组合回答操作行右侧的紧凑遥测：耗时 · TTFT · tok/s · tokens（悬停看详细成本）。 */
+function formatTurnActionsTelemetry(block) {
+  if (!block) return null;
+  const statsBlock = block.statsBlock && runStatsFolded(block.statsBlock) ? block.statsBlock : null;
+  const runMetrics = typeof window !== "undefined" && window.PiRunMetrics ? window.PiRunMetrics : null;
+  const hasRunMetrics = !!(runMetrics && typeof runMetrics.getTurnTelemetry === "function");
+  const fromMetrics = hasRunMetrics ? runMetrics.getTurnTelemetry(block) : null;
+  const answers = Array.isArray(block.answers) ? block.answers : [];
+  const lastAnswer = answers.at(-1);
+  const lastMetrics = hasRunMetrics && lastAnswer ? runMetrics.getTurnTelemetry(lastAnswer) : null;
+  const acpTiming = lastAnswer?.message?.acpTiming || null;
+
+  let durationMs = fromMetrics?.durationMs ?? block.runStats?.durationMs ?? statsBlock?.durationMs ?? lastMetrics?.durationMs ?? lastAnswer?.runStats?.durationMs ?? null;
+  if (durationMs == null && statsBlock && statsBlock.startedAt) {
+    durationMs = Math.max(0, (statsBlock.endedAt || Date.now()) - statsBlock.startedAt);
+  }
+  if (durationMs == null && acpTiming?.totalDurationMs > 0) durationMs = acpTiming.totalDurationMs;
+
+  const firstTokenMs = fromMetrics?.firstTokenMs ?? block.runStats?.firstTokenMs ?? statsBlock?.firstTokenMs ?? lastMetrics?.firstTokenMs ?? lastAnswer?.runStats?.firstTokenMs ?? acpTiming?.firstTokenMs ?? null;
+  let totalTokens = fromMetrics?.totalTokens ?? block.runStats?.totalTokens ?? statsBlock?.totalTokens ?? lastMetrics?.totalTokens ?? lastAnswer?.runStats?.totalTokens ?? 0;
+  let outputTokens = fromMetrics?.outputTokens ?? lastMetrics?.outputTokens ?? 0;
+  let inputTokens = fromMetrics?.inputTokens ?? lastMetrics?.inputTokens ?? 0;
+  if (!totalTokens) {
+    for (const ans of answers) {
+      const u = ans?.usage || ans?.message?.usage;
+      if (!u || typeof u !== "object") continue;
+      inputTokens += Number(u.input) || 0;
+      outputTokens += Number(u.output) || 0;
+      totalTokens += Number(u.totalTokens ?? u.total) || ((Number(u.input) || 0) + (Number(u.output) || 0) + (Number(u.cacheRead) || 0) + (Number(u.cacheWrite) || 0));
+    }
+  }
+  let tokPerSec = fromMetrics?.tokPerSec ?? block.runStats?.tokPerSec ?? statsBlock?.tokPerSec ?? lastMetrics?.tokPerSec ?? lastAnswer?.runStats?.tokPerSec ?? null;
+  if (tokPerSec == null && outputTokens > 0 && durationMs > 250) {
+    const decodeMs = firstTokenMs != null && durationMs > firstTokenMs + 150 ? durationMs - firstTokenMs : durationMs;
+    if (decodeMs >= 250) tokPerSec = (outputTokens * 1000) / decodeMs;
+  }
+
+  const fmtTok = (n) => (runMetrics && typeof runMetrics.formatTokens === "function" ? runMetrics.formatTokens(n) : fmtTokens(n));
+  const fmtSpd = (v) => (runMetrics && typeof runMetrics.formatSpeed === "function" ? runMetrics.formatSpeed(v) : String(Math.round(v)));
+
+  const parts = [];
+  if (durationMs != null && durationMs > 0) parts.push(fmtDuration(durationMs / 1000));
+  if (firstTokenMs != null && firstTokenMs > 0) parts.push(`TTFT ${fmtDuration(firstTokenMs / 1000)}`);
+  if (tokPerSec != null && tokPerSec > 0) parts.push(`${fmtSpd(tokPerSec)} tok/s`);
+  if (totalTokens > 0) parts.push(`${fmtTok(totalTokens)} tok`);
+  const cost = statsBlock?.cost || 0;
+  if (cost > 0 && parts.length < 3) parts.push(`$${cost.toFixed(4)}`);
+  if (!parts.length) return null;
+
+  const tipParts = [];
+  if (inputTokens > 0 || outputTokens > 0) tipParts.push(`输入 ${fmtTok(inputTokens)} · 输出 ${fmtTok(outputTokens)}`);
+  if (cost > 0) tipParts.push(`估算费用 $${cost.toFixed(4)}`);
+  return { text: parts.join(" · "), tip: tipParts.join(" · ") };
+}
+
 /** 只给聊天正文加操作按钮，导出、编辑器和文件预览不受影响。 */
 function decorateMarkdown(el, streaming) {
+  el.querySelectorAll("pre.code-block:not(.code-block-file)").forEach((pre) => {
+    const attrLines = pre.dataset.codeLines || "";
+    if (!streaming && pre.dataset.mdDecorated === "done" && pre.dataset.badgeLines === attrLines) return;
+    if (streaming && pre.dataset.wrapChecked === "1" && attrLines && pre.dataset.badgeLines === attrLines) return;
+    const header = pre.querySelector(":scope > .code-header");
+    if (pre.dataset.wrapChecked !== "1") {
+      const actions = header?.querySelector(".code-actions");
+      if (actions && !actions.querySelector("[data-wrap-code]")) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.dataset.wrapCode = "";
+        button.dataset.tip = "自动换行";
+        button.setAttribute("aria-label", "自动换行");
+        button.setAttribute("aria-pressed", "false");
+        button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 11h13a3.5 3.5 0 0 1 0 7h-5m3-3-3 3 3 3M4 17h3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+        actions.insertBefore(button, actions.querySelector("[data-copy]"));
+      }
+      pre.dataset.wrapChecked = "1";
+    }
+    const lineCount = Number(attrLines) || (!streaming ? textLineCount(pre.querySelector(":scope > code")?.textContent || "") : 0);
+    if (header && lineCount > 0 && !pre.classList.contains("code-block-plain") && pre.dataset.badgeLines !== String(lineCount)) {
+      let badge = header.querySelector(".code-lines-badge");
+      if (!badge) {
+        badge = document.createElement("span");
+        badge.className = "code-lines-badge";
+        const lang = header.querySelector(".code-language");
+        if (lang) lang.after(badge);
+        else header.prepend(badge);
+      }
+      const label = `${lineCount} 行`;
+      if (badge.textContent !== label) badge.textContent = label;
+      pre.dataset.badgeLines = String(lineCount);
+    }
+    if (!streaming) {
+      if (lineCount > CODE_COLLAPSE_LINE_THRESHOLD && !pre.dataset.collapseBound) {
+        pre.dataset.collapseBound = "1";
+        pre.classList.add("is-collapsible", "is-collapsed");
+        const toggle = document.createElement("button");
+        toggle.type = "button";
+        toggle.className = "code-collapse-bar";
+        toggle.dataset.collapseCode = "";
+        toggle.dataset.lineCount = String(lineCount);
+        toggle.setAttribute("aria-expanded", "false");
+        toggle.innerHTML = `${CODE_COLLAPSE_ICON}<span>展开全部 ${lineCount} 行</span>`;
+        pre.appendChild(toggle);
+      }
+      pre.dataset.mdDecorated = "done";
+    }
+  });
   if (!streaming) {
     el.querySelectorAll("a[href][title]").forEach((link) => {
       PiTooltip.setText(link, link.href);
       link.removeAttribute("title");
     });
     window.VisualAnswers?.enhance(el);
-    el.querySelectorAll("pre.code-block:not(.code-block-file) .code-actions").forEach((actions) => {
-      if (actions.querySelector("[data-wrap-code]")) return;
-      const button = document.createElement("button");
-      button.type = "button";
-      button.dataset.wrapCode = "";
-      button.dataset.tip = "自动换行";
-      button.setAttribute("aria-label", "自动换行");
-      button.setAttribute("aria-pressed", "false");
-      button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 11h13a3.5 3.5 0 0 1 0 7h-5m3-3-3 3 3 3M4 17h3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-      actions.insertBefore(button, actions.querySelector("[data-copy]"));
-    });
   }
   el.querySelectorAll("blockquote").forEach((quote) => {
-    if (quote.querySelector(":scope > .quote-copy")) return;
+    if (quote.dataset.quoteCopyBound === "1" || quote.querySelector(":scope > .quote-copy")) {
+      quote.dataset.quoteCopyBound = "1";
+      return;
+    }
+    quote.dataset.quoteCopyBound = "1";
     const button = document.createElement("button");
     button.type = "button";
     button.className = "quote-copy";
@@ -619,26 +874,110 @@ function createTextEl() {
   return el;
 }
 
-// --- 思考行（DSH 的 ReasoningRow） ------------------------------------------
-// 折叠态固定一行：图标 + 「思考」 + 摘要；运行中摘要跟随最新一行，结束后取第一行。
-// 正文只在展开时进入 DOM，支持从历史搜索结果跳转。
+// --- 思考胶囊与可展开 Markdown 推理抽屉 ------------------------------------
+// 折叠态固定一行：脉动圆点 + 「思考中 / 思考了 3.4s」 + 清洗后的单行摘要；
+// 运行中展开时采用 Text.appendData 增量追加保 60fps，结束后渲染格式化 Markdown。
 const REASONING_TITLE = "思考";
 const REASONING_SCAN_LIMIT = 4000;
 
-/** 折叠行摘要：去掉 Markdown 强调符号，运行中取最后一行、结束后取第一行。 */
+/** 折叠行摘要：剥离 Markdown 噪声符号，运行中取最新非空行、结束后取首条非空行。 */
 function reasoningSummary(text, running) {
   const source = String(text == null ? "" : text);
-  // 只需要一行：流式期间只看尾部、结束后只看开头，避免超长思考每帧做全量替换与排版。
   const slice = running ? source.slice(-REASONING_SCAN_LIMIT) : source.slice(0, REASONING_SCAN_LIMIT);
-  const line = slice.replaceAll("**", "");
-  if (!line.trim()) return "";
+  const lines = slice.split(/\r?\n/);
+  const cleanLine = (raw) => raw
+    .replace(/^\s*(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s+)/, "")
+    .replace(/\*\*|__|`/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
   if (!running) {
-    const newline = line.indexOf("\n");
-    return newline === -1 ? line : line.slice(0, newline);
+    for (let i = 0; i < lines.length; i++) {
+      const cleaned = cleanLine(lines[i]);
+      if (cleaned) return cleaned;
+    }
+    return "";
   }
-  const visible = line.trimEnd();
-  const newline = visible.lastIndexOf("\n");
-  return newline === -1 ? visible : visible.slice(newline + 1);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const cleaned = cleanLine(lines[i]);
+    if (cleaned) return cleaned;
+  }
+  return "";
+}
+
+function formatReasoningElapsed(rec, running) {
+  if (!rec || !rec.startedAt) return "";
+  const end = running ? Date.now() : (rec.endedAt || Date.now());
+  const secs = Math.max(0, (end - rec.startedAt) / 1000);
+  if (!running && secs < 0.05) return "";
+  return fmtDuration(secs);
+}
+
+function syncReasoningHeaderTiming(el, rec, running) {
+  const titleEl = el.querySelector(".reasoning-title");
+  const elapsedEl = el.querySelector(".reasoning-elapsed");
+  const elapsed = formatReasoningElapsed(rec, running);
+  const title = running ? "思考中" : (elapsed ? "思考了" : REASONING_TITLE);
+  if (titleEl && titleEl.textContent !== title) titleEl.textContent = title;
+  if (elapsedEl) {
+    elapsedEl.hidden = !elapsed;
+    if (elapsed && elapsedEl.textContent !== elapsed) elapsedEl.textContent = elapsed;
+  }
+}
+
+/** 供 tool-activity 的统一计时器调用：仅更新运行中思考行的耗时数字，零 DOM 重建。 */
+function tickLiveReasoningTimers() {
+  for (const block of state.blocks || []) {
+    if (!block || block.kind !== "assistant" || !block.streaming || !Array.isArray(block.partEls)) continue;
+    for (const rec of block.partEls) {
+      if (rec && rec.type === "thinking" && rec.running && rec.el) {
+        syncReasoningHeaderTiming(rec.el, rec, true);
+      }
+    }
+  }
+}
+
+function renderReasoningBodyContent(body, rec, running) {
+  const text = String(rec.text || "");
+  if (running) {
+    body.classList.remove("md");
+    let streamEl = rec.streamTextEl;
+    if (!streamEl || streamEl.parentNode !== body) {
+      body.replaceChildren();
+      streamEl = document.createElement("div");
+      streamEl.className = "reasoning-stream-text";
+      rec.streamTextNode = document.createTextNode("");
+      streamEl.appendChild(rec.streamTextNode);
+      body.appendChild(streamEl);
+      rec.streamTextEl = streamEl;
+      rec.streamedText = "";
+    }
+    if (rec.streamedText && text.startsWith(rec.streamedText)) {
+      const delta = text.slice(rec.streamedText.length);
+      if (delta) rec.streamTextNode.appendData(delta);
+    } else if (rec.streamTextNode.data !== text) {
+      rec.streamTextNode.data = text;
+    }
+    rec.streamedText = text;
+    rec.renderedMarkdown = null;
+    if (!rec.scrollRaf) {
+      rec.scrollRaf = requestAnimationFrame(() => {
+        rec.scrollRaf = 0;
+        if (body.isConnected && !body.hidden) {
+          const dist = body.scrollHeight - body.scrollTop - body.clientHeight;
+          if (dist < 48) body.scrollTop = body.scrollHeight;
+        }
+      });
+    }
+    return;
+  }
+  rec.streamTextEl = null;
+  rec.streamTextNode = null;
+  rec.streamedText = "";
+  if (rec.renderedMarkdown !== text) {
+    body.classList.add("md");
+    body.innerHTML = text.trim() ? Markdown.renderCached(text) : "";
+    rec.renderedMarkdown = text;
+  }
 }
 
 function applyReasoningExpanded(el, rec) {
@@ -648,17 +987,34 @@ function applyReasoningExpanded(el, rec) {
   header.setAttribute("aria-expanded", expanded ? "true" : "false");
   el.classList.toggle("expanded", expanded);
   body.hidden = !expanded;
-  body.textContent = expanded ? rec.text || "" : "";
+  if (expanded) {
+    renderReasoningBodyContent(body, rec, !!rec.running);
+  } else {
+    body.replaceChildren();
+    rec.streamTextEl = null;
+    rec.streamTextNode = null;
+    rec.streamedText = "";
+    rec.renderedMarkdown = null;
+  }
 }
 
 function updateReasoningRow(el, rec, text, running) {
+  const wasRunning = rec.running === true;
+  const isRunning = running === true;
+  if (isRunning && !rec.startedAt) rec.startedAt = Date.now();
+  if (wasRunning && !isRunning && !rec.endedAt) rec.endedAt = Date.now();
+  if (isRunning) rec.endedAt = null;
   rec.text = text;
-  el.classList.toggle("st-running", running === true);
+  el.classList.toggle("st-running", isRunning);
+  syncReasoningHeaderTiming(el, rec, isRunning);
   const summary = el.querySelector(".reasoning-summary-text");
-  const next = reasoningSummary(text, running);
-  if (summary.textContent !== next) summary.textContent = next;
-  el.querySelector(".reasoning-summary").toggleAttribute("data-follow-end", running === true);
-  if (rec.expanded) el.querySelector(".reasoning-body").textContent = text;
+  const next = reasoningSummary(text, isRunning);
+  if (summary && summary.textContent !== next) summary.textContent = next;
+  el.querySelector(".reasoning-summary")?.toggleAttribute("data-follow-end", isRunning);
+  if (rec.expanded) {
+    const body = el.querySelector(".reasoning-body");
+    if (body) renderReasoningBodyContent(body, rec, isRunning);
+  }
 }
 
 function createReasoningRow(rec) {
@@ -666,13 +1022,12 @@ function createReasoningRow(rec) {
   el.className = "reasoning-row";
   el.innerHTML =
     '<button type="button" class="reasoning-header tool-item-header" aria-expanded="false">' +
-      '<span class="tool-leading" aria-hidden="true">' +
-        `<span class="tool-leading-icon">${toolIconSvg("think")}</span>` +
-        `<span class="tool-leading-chevron">${TOOL_DISCLOSURE_ICON}</span>` +
-      "</span>" +
+      '<span class="reasoning-dot" aria-hidden="true"></span>' +
       `<span class="reasoning-title">${REASONING_TITLE}</span>` +
+      '<span class="reasoning-elapsed" hidden></span>' +
       '<span class="tool-sep" aria-hidden="true"></span>' +
       '<span class="reasoning-summary"><span class="reasoning-summary-text"></span></span>' +
+      `<span class="reasoning-chevron" aria-hidden="true">${TOOL_DISCLOSURE_ICON}</span>` +
     "</button>" +
     '<div class="reasoning-body" hidden></div>';
   el.querySelector(".reasoning-header").addEventListener("click", () => {
@@ -746,20 +1101,28 @@ function renderAssistantBody(bodyEl, block) {
       ? [{ type: "text", text: rawContent }]
       : [];
 
-  // 收集本消息自带的结构化 source part 与轮次登记来源（仅已登记来源允许渲染引用徽标）
-  const messageSources = [];
-  for (const part of content) {
-    if (part && part.type === "source") messageSources.push(part);
+  // 收集本消息自带的结构化 source part 与轮次登记来源（流式期按计数/引用缓存，避免每帧重复合并注册）
+  const rawSourceKey = `${content.length}|${block.message?.sources?.length || 0}|${block.sources?.length || 0}|${block.streaming ? 1 : 0}`;
+  let effectiveSources = block._cachedEffectiveSources || [];
+  let sourceSig = block._cachedSourceSig || "";
+  if (!block.streaming || block._cachedSourceKey !== rawSourceKey) {
+    const messageSources = [];
+    for (const part of content) {
+      if (part && part.type === "source") messageSources.push(part);
+    }
+    if (Array.isArray(block.message?.sources)) messageSources.push(...block.message.sources);
+    if (Array.isArray(block.sources)) messageSources.push(...block.sources);
+    effectiveSources = window.PiChatSources
+      ? PiChatSources.mergeSourceList(messageSources)
+      : messageSources;
+    if (window.PiChatSources && effectiveSources.length) {
+      PiChatSources.sessionRegistry.register(effectiveSources);
+    }
+    sourceSig = effectiveSources.map((s) => s.sourceId).join(",");
+    block._cachedEffectiveSources = effectiveSources;
+    block._cachedSourceSig = sourceSig;
+    block._cachedSourceKey = rawSourceKey;
   }
-  if (Array.isArray(block.message?.sources)) messageSources.push(...block.message.sources);
-  if (Array.isArray(block.sources)) messageSources.push(...block.sources);
-  const effectiveSources = window.PiChatSources
-    ? PiChatSources.mergeSourceList(messageSources)
-    : messageSources;
-  if (window.PiChatSources && effectiveSources.length) {
-    PiChatSources.sessionRegistry.register(effectiveSources);
-  }
-  const sourceSig = effectiveSources.map((s) => s.sourceId).join(",");
 
   const visible = content.filter((p) =>
     p && (
@@ -770,11 +1133,18 @@ function renderAssistantBody(bodyEl, block) {
     )
   );
   const visibleTexts = assistantPartTexts(visible);
-  const fileContext = visibleTexts.filter((_, i) => visible[i].type === "text").join("\n");
+  const fileContext = visible.length === 1 && visible[0].type === "text"
+    ? visibleTexts[0]
+    : visibleTexts.filter((_, i) => visible[i].type === "text").join("\n");
   bodyEl.classList.toggle("short-reply", !!fileContext && fileContext.length <= 420);
   const hasMedia = visible.some((p) => p.type === "widget" || p.type === "image");
+  const hasThinking = visible.some((p) => p.type === "thinking");
   bodyEl.parentElement.classList.toggle("assistant-without-prose", !fileContext.trim() && !hasMedia && !["error", "aborted"].includes(block.stopReason));
+  bodyEl.parentElement.classList.toggle("assistant-has-thinking", hasThinking);
   bodyEl.parentElement.classList.toggle("is-streaming", !!block.streaming);
+  if (fileContext.trim() || hasThinking || hasMedia) {
+    bodyEl.parentElement.classList.remove("is-pending-turn");
+  }
   if (!block.streaming && isCompletionReview(fileContext)) {
     for (const rec of block.partEls || []) {
       if (rec.el && rec.el.parentNode) rec.el.parentNode.removeChild(rec.el);
@@ -870,21 +1240,23 @@ function renderAssistantBody(bodyEl, block) {
       continue;
     }
     // 文本：仅可见内容、流式态或来源集合变化时重渲染；内联 reasoning 段已在上面统一过滤。
-    // 支持 ```dil 智能界面、```widget 注册组件与普通 Markdown；组件失败不影响其余文字。
+    // 流式期间采用 O(Δ) 专用围栏检查，仅检测到 dil/genui/intelligent-ui/widget 时才进入对应解析器，普通代码块零额外全串扫描。
     const text = visibleTexts[i];
     const streaming = !!block.streaming;
     const changed = rec.rendered !== text;
     const sourcesChanged = rec.sourceSig !== sourceSig;
     if (changed || rec.renderedStreaming !== streaming || sourcesChanged) {
       rec.empty = !text.trim();
+      rec.hasSpecialFence = hasSpecialFenceMarker(text, rec.rendered, !!rec.hasSpecialFence, streaming);
       const decorateWithSources = (container) => {
         decorateMarkdown(container, streaming);
         if (window.PiChatSources && effectiveSources.length) {
           PiChatSources.decorateCitations(container, effectiveSources);
         }
       };
-      const liveGenui = window.GenUI && GenUI.renderPart(rec, text, { streaming, message: block.message, partIndex: i, decorate: decorateWithSources });
-      const liveWidget = !liveGenui && window.PiChatWidgets && PiChatWidgets.renderPart(rec, text, { streaming, decorate: decorateWithSources });
+      const maybeSpecialFence = !!rec.hasSpecialFence;
+      const liveGenui = maybeSpecialFence && window.GenUI && GenUI.renderPart(rec, text, { streaming, message: block.message, partIndex: i, decorate: decorateWithSources });
+      const liveWidget = !liveGenui && maybeSpecialFence && window.PiChatWidgets && PiChatWidgets.renderPart(rec, text, { streaming, decorate: decorateWithSources });
       if (!liveGenui && !liveWidget) {
         Markdown.renderInto(rec.el, text, { streaming, decorate: decorateWithSources });
       }
@@ -898,9 +1270,13 @@ function renderAssistantBody(bodyEl, block) {
         if (window.__piChatPerf) window.__piChatPerf.markBrowserFirstVisible();
       }
     }
-    // 流式尾段还可能变为代码、链接等富文本，回复结束后只解析一次文件引用。
+    // 流式尾段还可能变为代码、链接等富文本，回复结束后只解析一次文件引用（优先走批量 IPC 合并）。
     if (!block.streaming && !rec.chipsResolved) {
-      processFileChips(rec.el, { sourceText: fileContext });
+      if (typeof window.scheduleBatchedFileChips === "function") {
+        window.scheduleBatchedFileChips(rec.el, fileContext);
+      } else {
+        processFileChips(rec.el, { sourceText: fileContext });
+      }
       rec.chipsResolved = true;
       rec.lastChipContext = fileContext;
     } else if (!block.streaming && !changed && rec.chipsResolved && rec.lastChipContext !== fileContext) {

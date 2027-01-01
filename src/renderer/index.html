@@ -324,6 +324,7 @@
           <span class="chat-scroll-live-label">回到最新</span>
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6L8 10.5 12.5 6" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
+        <div id="streaming-indicator" class="streaming-indicator hidden" role="status" aria-live="off"></div>
       </div>
 
       <div id="chat-loading" class="chat-loading hidden">
@@ -333,8 +334,7 @@
       <div id="widget-area" class="widget-area hidden"></div>
       <div id="queue-chips" class="queue-chips"></div>
       <div id="todo-panel" class="todo-panel hidden"></div>
-
-      <div id="streaming-indicator" class="streaming-indicator hidden" role="status" aria-live="off"></div>
+      <div id="acp-permission-dock" class="acp-permission-dock hidden" role="region" aria-label="Antigravity 权限确认"></div>
       <div id="composer">
         <div id="slash-popup" class="slash-popup hidden"></div>
         <div id="context-ref-popup" class="context-ref-popup hidden" role="listbox" aria-label="引用对话、项目或 Skill"></div>
@@ -391,6 +391,14 @@
                   <span class="ui-menu-text"><span>完全访问</span><small>可联网、运行命令和修改项目外文件</small></span>
                 </button>
               </div>
+            </div>
+            <div id="acp-mode-picker-wrap" class="picker-anchor hidden">
+              <button id="acp-mode-picker" type="button" class="picker-btn acp-mode-picker" aria-label="Antigravity 模式" aria-haspopup="menu" aria-controls="acp-mode-menu" aria-expanded="false">
+                <svg class="picker-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5 13.5 4v3.5c0 3.2-2.8 5.6-5.5 7-2.7-1.4-5.5-3.8-5.5-7V4Z"/><path class="acp-mode-check" d="m5.7 7.8 1.5 1.5 3.2-3.2"/><path class="acp-mode-alert" d="M8 5v3.5m0 2v.1"/></svg>
+                <span class="picker-label">默认模式</span>
+                <svg class="picker-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>
+              </button>
+              <div id="acp-mode-menu" class="ui-menu acp-mode-menu hidden" role="menu" aria-label="Antigravity ACP 执行模式"></div>
             </div>
             <button id="session-changes" class="session-changes" type="button" aria-controls="session-inspector" aria-expanded="false" hidden></button>
           </div>

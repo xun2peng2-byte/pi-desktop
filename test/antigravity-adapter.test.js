@@ -9,8 +9,9 @@ const { PassThrough } = require("node:stream");
 const test = require("node:test");
 const {
   AntigravityAcpAdapter, AcpBrainTranscriptReader, parseAcpConfigState, normalizeAcpToolCall,
-  extractAcpToolResult, mapAcpUsage, subtractAcpUsage, sumPendingStepUsages, resolveAntigravityBrainTranscriptPath,
-  resolveAntigravitySwarmMembersPath, readAcpSessionHeader, classifyAcpToolMeta,
+  extractAcpToolResult, extractAcpLocations, synthesizeUnifiedDiff, mapAcpUsage, subtractAcpUsage, sumPendingStepUsages,
+  resolveAntigravityBrainTranscriptPath, resolveAntigravitySwarmMembersPath, readAcpSessionHeader, classifyAcpToolMeta,
+  formatPermissionPrompt,
 } = require("../src/main/antigravity-acp-client");
 
 // Minimal ACP stdio fixture. It serves the protocol that a native CLI speaks,
@@ -983,4 +984,450 @@ test("classifyAcpToolMeta provides friendly Chinese metadata for swarm tools and
   assert.equal(busyReject.success, false);
   assert.match(busyReject.error, /完成后/);
   acpChannel.streaming = false;
+});
+
+test("ACP adaptive delta coalescer flushes first chunk at 0ms, batches bursts, closes blocks cleanly, and emits streamed images", async t => {
+  const { events, command, update, chunk, finish } = fixture(t);
+  await command("get_state");
+  await command("prompt", { message: "stream burst" });
+
+  // 1. First thought chunk flushes synchronously at 0ms; subsequent 30 chunks coalesce.
+  update("agent_thought_chunk", { content: { type: "text", text: "T0" } });
+  const firstThoughtEvents = events.filter((e) => e.assistantMessageEvent?.type === "thinking_delta");
+  assert.equal(firstThoughtEvents.length, 1);
+  assert.equal(firstThoughtEvents[0].assistantMessageEvent.delta, "T0");
+  for (let i = 1; i <= 30; i += 1) {
+    update("agent_thought_chunk", { content: { type: "text", text: ` t${i}` } });
+  }
+  // Still buffered before timer or transition:
+  assert.equal(events.filter((e) => e.assistantMessageEvent?.type === "thinking_delta").length, 1);
+
+  // 2. First text chunk flushes thinking delta, emits thinking_end, starts text, and flushes first text delta at 0ms!
+  chunk("Hello");
+  const thoughtDeltas = events.filter((e) => e.assistantMessageEvent?.type === "thinking_delta");
+  assert.equal(thoughtDeltas.length, 2, "30 buffered thought deltas coalesced into 1 event");
+  assert.equal(thoughtDeltas.map((e) => e.assistantMessageEvent.delta).join(""), "T0" + Array.from({ length: 30 }, (_, i) => ` t${i + 1}`).join(""));
+  assert.ok(events.some((e) => e.assistantMessageEvent?.type === "thinking_end"), "thinking_end emitted on text transition");
+  const textDeltasAfterFirst = events.filter((e) => e.assistantMessageEvent?.type === "text_delta");
+  assert.equal(textDeltasAfterFirst.length, 1);
+  assert.equal(textDeltasAfterFirst[0].assistantMessageEvent.delta, "Hello");
+
+  // 3. Burst of 40 text chunks coalesces; crossing 2KB cap flushes immediately.
+  for (let i = 0; i < 40; i += 1) chunk("abcdefghij");
+  assert.equal(events.filter((e) => e.assistantMessageEvent?.type === "text_delta").length, 1, "400 chars stay buffered until 12ms or 2KB cap");
+  chunk("X".repeat(2100));
+  assert.equal(events.filter((e) => e.assistantMessageEvent?.type === "text_delta").length, 2, "2KB cap triggers immediate flush");
+
+  // 4. tool_call closes text block (text_end) and later text opens a new text index.
+  chunk(" tail");
+  update("tool_call", { toolCallId: "tc-mid", name: "read_file", rawInput: { Path: "a.js" } });
+  assert.ok(events.some((e) => e.assistantMessageEvent?.type === "text_end"), "text_end emitted before tool_call");
+  const firstTextIdx = events.find((e) => e.assistantMessageEvent?.type === "text_start").assistantMessageEvent.contentIndex;
+
+  // Streamed image emits message_update(image) and resource_link renders text at a fresh index.
+  update("agent_message_chunk", { content: { type: "image", data: "aW1n", mimeType: "image/png" } });
+  const imgEv = events.find((e) => e.assistantMessageEvent?.type === "image");
+  assert.ok(imgEv, "streamed image emits message_update");
+  assert.equal(imgEv.assistantMessageEvent.image.data, "aW1n");
+
+  update("agent_message_chunk", { content: { type: "resource_link", uri: "https://example.com/spec", title: "Spec" } });
+  const textStarts = events.filter((e) => e.assistantMessageEvent?.type === "text_start");
+  assert.equal(textStarts.length, 2, "text after tool_call/image starts a fresh contentIndex");
+  assert.ok(textStarts[1].assistantMessageEvent.contentIndex > firstTextIdx);
+
+  await finish();
+  const msgEnd = events.filter((e) => e.type === "message_end" && e.message?.role === "assistant").at(-1);
+  assert.ok(msgEnd.message.content.some((p) => p.type === "text" && p.text.includes("[Spec](https://example.com/spec)")));
+});
+
+test("ACP v1 protocol richness: plan, commands+inputHint, contextUsage+cost, diffs/terminals/locations/exitCode, rich permissions, and config options", async t => {
+  const { client, events, command, send, update, finish } = fixture(t);
+  const st0 = await command("get_state");
+  assert.ok(Array.isArray(st0.configOptions) && st0.configOptions.length === 3);
+  assert.equal(st0.agentCapabilities?.mcpCapabilities?.http, true);
+
+  // available_commands_update pushes acp_commands_update with inputHint.
+  update("available_commands_update", {
+    availableCommands: [{ name: "review", description: "Code review", input: { hint: "<path>" } }],
+  });
+  const cmdEv = events.find((e) => e.type === "acp_commands_update");
+  assert.ok(cmdEv);
+  assert.equal(cmdEv.commands[0].inputHint, "<path>");
+
+  // set_acp_config_option sets option and returns updated configOptions.
+  const cfgRes = await command("set_acp_config_option", { configId: "mode", value: "accept-edits" });
+  assert.equal(cfgRes.acpMode, "accept-edits");
+  assert.ok(Array.isArray(cfgRes.configOptions));
+
+  await command("prompt", { message: "check protocol" });
+
+  // plan update -> acp_plan_update + getLiveTurnSnapshot().plan.
+  update("plan", {
+    entries: [
+      { content: "Audit backend", priority: "high", status: "completed" },
+      { content: "Optimize streaming", priority: "medium", status: "in_progress" },
+    ],
+  });
+  const planEv = events.find((e) => e.type === "acp_plan_update");
+  assert.ok(planEv);
+  assert.equal(planEv.entries.length, 2);
+  assert.equal(planEv.entries[1].status, "in_progress");
+  assert.equal(client.getLiveTurnSnapshot().plan.length, 2);
+
+  // usage_update with cost -> acp_context_usage + enriched acp_usage_progress.
+  update("usage_update", { used: 1200, size: 100000, cost: { amount: 0.012, currency: "USD" } });
+  const ctxEv = events.find((e) => e.type === "acp_context_usage");
+  assert.ok(ctxEv);
+  assert.equal(ctxEv.contextUsage.tokens, 1200);
+  assert.equal(ctxEv.cost.amount, 0.012);
+  const progEv = events.find((e) => e.type === "acp_usage_progress");
+  assert.ok(progEv);
+  assert.equal(progEv.contextUsage.tokens, 1200);
+  assert.equal(progEv.sessionTokens, 1200);
+
+  // Rich tool_call + tool_call_update: locations, rawKind, status, standard ACP oldText/newText diff, terminal, resource, exitCode, and late artifact toolcall_end.
+  update("tool_call", {
+    toolCallId: "t-rich",
+    name: "edit_file",
+    kind: "delete",
+    status: "pending",
+    locations: [{ path: "src/foo.js", line: 42 }, { path: "src/bar.js", line: 7 }],
+    rawInput: { Path: "src/foo.js" },
+  });
+  const startEv = events.find((e) => e.type === "tool_execution_start" && e.toolCallId === "t-rich");
+  assert.equal(startEv.rawKind, "delete");
+  assert.equal(startEv.status, "pending");
+  assert.deepEqual(startEv.locations, [{ path: "src/foo.js", line: 42 }, { path: "src/bar.js", line: 7 }]);
+
+  update("tool_call_update", {
+    toolCallId: "t-rich",
+    status: "completed",
+    content: [
+      { type: "diff", path: "src/foo.js", oldText: "const a = 1;\nconst b = 2;\n", newText: "const a = 1;\nconst b = 3;\n" },
+      { type: "diff", path: "src/bar.js", oldText: "", newText: "export const ok = true;\n" },
+      { type: "terminal", terminalId: "term-9", output: "all green" },
+      { type: "resource_link", uri: "file:///src/foo.js", name: "foo.js", mimeType: "text/javascript" },
+    ],
+    rawOutput: { exitCode: 0 },
+  });
+  const endEv = events.find((e) => e.type === "tool_execution_end" && e.toolCallId === "t-rich");
+  assert.equal(endEv.status, "completed");
+  assert.equal(endEv.result.exitCode, 0);
+  assert.equal(endEv.result.details.diffs.length, 2);
+  assert.match(endEv.result.details.patch, /-const b = 2;/);
+  assert.match(endEv.result.details.patch, /\+const b = 3;/);
+  assert.equal(endEv.result.details.terminals[0].terminalId, "term-9");
+  assert.equal(endEv.result.details.resources[0].uri, "file:///src/foo.js");
+
+  // Late args on artifact tool re-emit toolcall_end so ArtifactDock sees populated args.
+  update("tool_call", { toolCallId: "t-art", name: "mcp__pi-desktop-session__artifact", rawInput: {} });
+  update("tool_call_update", { toolCallId: "t-art", status: "in_progress", rawInput: { action: "create", type: "html", title: "Demo" } });
+  const artToolCallEnds = events.filter((e) => e.assistantMessageEvent?.type === "toolcall_end" && e.assistantMessageEvent.toolCall?.id === "t-art");
+  assert.equal(artToolCallEnds.length, 2, "late artifact args re-emit toolcall_end");
+  assert.equal(artToolCallEnds[1].assistantMessageEvent.toolCall.arguments.title, "Demo");
+
+  // Rich permission prompt preserves acpPermission alongside legacy select fields.
+  send({
+    id: 901,
+    method: "session/request_permission",
+    params: {
+      toolCall: {
+        toolCallId: "t-perm",
+        name: "run_command",
+        title: "Run deploy",
+        kind: "execute",
+        locations: [{ path: "scripts/deploy.sh", line: 10 }],
+        rawInput: { CommandLine: "npm run deploy" },
+      },
+      options: [
+        { optionId: "allow-1", name: "Allow once", kind: "allow_once" },
+        { optionId: "allow-all", name: "Allow always", kind: "allow_always" },
+        { optionId: "deny-1", name: "Reject", kind: "reject_once" },
+      ],
+    },
+  });
+  const permEv = events.find((e) => e.type === "extension_ui_request" && e.id === "acp-perm-901");
+  assert.ok(permEv);
+  assert.equal(permEv.method, "select");
+  assert.deepEqual(permEv.options, ["Allow once", "Allow always", "Reject"]);
+  assert.equal(permEv.acpPermission.toolCall.toolCallId, "t-perm");
+  assert.equal(permEv.acpPermission.toolCall.command, "npm run deploy");
+  assert.equal(permEv.acpPermission.options[0].kind, "allow_once");
+  assert.equal(permEv.acpPermission.options[1].kind, "allow_always");
+  assert.equal(permEv.acpPermission.options[2].kind, "reject_once");
+  await command("extension_ui_response", { id: permEv.id, value: "allow-1" });
+
+  await finish();
+  assert.equal(extractAcpLocations({ locations: [{ path: "x.js", line: 3 }] })[0].line, 3);
+  assert.match(synthesizeUnifiedDiff("x.js", "old\n", "new\n"), /\+new/);
+  assert.equal(formatPermissionPrompt({ toolCall: { rawInput: { Path: "a.js", oldText: "a", newText: "b" } }, options: [] }).acpPermission.toolCall.diff.path, "a.js");
+});
+
+test("ACP pre-stream abort cancels prompt prep, inline thinkingLevel applies on prompt, steer watchdog recovers, idle crash detaches, and host idle grace + replay skip + header cache work", async t => {
+  const { AntigravityAcpHost, AntigravityAcpServer } = require("../src/main/antigravity-acp-host");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-acp-phase2-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 4 }));
+
+  let spawns = 0;
+  let seq = 0;
+  let activeProc = null;
+  let promptCount = 0;
+  let configCalls = [];
+  let hangFirstCancel = false;
+
+  const createMockProc = () => {
+    spawns += 1;
+    const proc = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+    const send = (obj) => proc.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...obj })}\n`);
+    proc.kill = () => { proc.emit("exit", 0, null); proc.emit("close"); };
+    const opts = [
+      { id: "model", category: "model", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon", name: "Neon" }, { value: "gemini-4-carbon", name: "Carbon" }] },
+      { id: "thought_level", category: "thought_level", currentValue: "low", options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] },
+      { id: "mode", category: "mode", currentValue: "default", options: [{ value: "default", name: "Default" }, { value: "auto", name: "Auto" }] },
+    ];
+    proc.stdin.setEncoding("utf8").on("data", (chunk) => {
+      for (const line of chunk.split(/\r?\n/).filter(Boolean)) {
+        const req = JSON.parse(line);
+        if (req.method === "initialize") {
+          send({ id: req.id, result: { agentInfo: { version: "1.6.7" }, agentCapabilities: { loadSession: true } } });
+        } else if (req.method === "session/new") {
+          send({ id: req.id, result: { sessionId: `p2-${++seq}`, configOptions: opts } });
+        } else if (req.method === "session/load") {
+          // Replay 20 historical chunks before returning result — server fast-skips JSON.parse on them!
+          for (let i = 0; i < 20; i += 1) {
+            send({ method: "session/update", params: { sessionId: req.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `old-${i}` } } } });
+          }
+          send({ id: req.id, result: { sessionId: req.params.sessionId, configOptions: opts } });
+        } else if (req.method === "session/set_config_option") {
+          configCalls.push({ configId: req.params.configId, value: req.params.value });
+          const target = opts.find((o) => o.id === req.params.configId);
+          if (target) target.currentValue = req.params.value;
+          send({ id: req.id, result: { configOptions: opts } });
+        } else if (req.method === "session/close") {
+          send({ id: req.id, result: {} });
+        } else if (req.method === "session/prompt") {
+          promptCount += 1;
+          if (!hangFirstCancel || promptCount > 1) {
+            send({ method: "session/update", params: { sessionId: req.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `reply-${promptCount}` } } } });
+            send({ id: req.id, result: { stopReason: "end_turn" } });
+          }
+        } else if (req.method === "session/cancel") {
+          if (!hangFirstCancel) {
+            /* normal cancel */
+          }
+        }
+      }
+    });
+    activeProc = proc;
+    return proc;
+  };
+
+  // 1. Host idle grace keeps process warm after client releases; disposeIfIdle() disposes it cleanly.
+  const host = new AntigravityAcpHost(() => new AntigravityAcpServer({
+    binaryPath: process.execPath, cwd: root, spawnFn: createMockProc, useBudget: false,
+  }), { idleGraceMs: 60_000 });
+  t.after(() => host.dispose());
+  const fakeService = {
+    cachedSnapshot: () => ({
+      connected: true, version: "1.6.7",
+      models: [{ provider: "antigravity-acp", id: "gemini-4-neon", name: "Neon", reasoning: true, levels: ["low", "high"] }],
+      modes: [{ id: "default", name: "Default" }, { id: "auto", name: "Auto" }],
+      thinkingLevels: ["low", "high"],
+    }),
+  };
+
+  // 2. Abort during slow desktop.context() cancels before session/prompt is ever sent!
+  let releaseContext = null;
+  const slowDesktop = {
+    attach: async () => ({ type: "http", name: "pi-desktop-session", url: "http://127.0.0.1:1/mcp/p", headers: [] }),
+    isPlan: () => false,
+    guidance: () => "",
+    context: () => new Promise((resolve) => { releaseContext = () => resolve("ctx"); }),
+  };
+  const a = new AntigravityAcpAdapter({
+    sessionsRoot: root, antigravityDataDir: root, transcriptPollMs: 0,
+    steerWatchdogMs: 40, acpHost: host, antigravityAcp: fakeService, desktop: slowDesktop, detachIdleOnCrash: true,
+  });
+  const eventsA = [];
+  a.on("event", (e) => eventsA.push(e));
+  t.after(() => a.stop());
+  a.start({ cwd: root });
+
+  // Silent eager prewarm does NOT emit acp_phase!
+  await a.prepareServer({ eagerSession: true });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(a.remoteSessionReady, true, "eagerSession pre-opened session/new in background");
+  assert.equal(eventsA.filter((e) => e.type === "acp_phase").length, 0, "background eager prewarm emits zero acp_phase");
+
+  const abortedPromptP = a.prompt("should be cancelled", { thinkingLevel: "high" });
+  await new Promise((r) => setTimeout(r, 10));
+  await a.abort();
+  releaseContext();
+  const abortedPromptRes = await abortedPromptP;
+  assert.equal(abortedPromptRes.success, false);
+  assert.equal(abortedPromptRes.cancelled, true);
+  assert.equal(promptCount, 0, "aborted prompt during prep must never reach session/prompt");
+  assert.ok(configCalls.some((c) => c.configId === "thought_level" && c.value === "high"), "inline prompt.thinkingLevel applied");
+
+  // 3. Steer watchdog recovers when session/cancel hangs and emits agent_start { continued: true }!
+  slowDesktop.context = async () => "";
+  hangFirstCancel = true;
+  eventsA.length = 0;
+  await a.prompt("stuck turn");
+  const steerSettled = new Promise((resolve) => {
+    const onEv = (e) => { if (e.type === "agent_settled") { a.off("event", onEv); resolve(e); } };
+    a.on("event", onEv);
+  });
+  await a.steer("steer recovery");
+  await steerSettled;
+  assert.ok(eventsA.some((e) => e.type === "agent_start" && e.continued === true), "steer resume emits agent_start { continued: true }");
+  assert.equal(promptCount, 2, "steer watchdog resumed queued steer prompt");
+  await a.transcript.flush();
+
+  // 4. Idle crash with detachIdleOnCrash:true keeps adapter alive and transparently reconnects + resumes!
+  let exitFired = false;
+  a.once("exit", () => { exitFired = true; });
+  activeProc.emit("exit", 1, "SIGKILL");
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(exitFired, false, "idle channel must detach silently on unexpected host crash");
+  assert.equal(a.running, true);
+  assert.equal(a.remoteSessionReady, false);
+
+  hangFirstCancel = false;
+  eventsA.length = 0;
+  const settledAfterCrash = new Promise((resolve) => {
+    const onEv = (e) => { if (e.type === "agent_settled") { a.off("event", onEv); resolve(e); } };
+    a.on("event", onEv);
+  });
+  const resAfterCrash = await a.prompt("after idle crash");
+  assert.equal(resAfterCrash.success, true);
+  await settledAfterCrash;
+  assert.ok(eventsA.some((e) => e.type === "acp_phase" && e.phase === "loading_session"), "active prompt on detached resumed session emits loading_session phase");
+  assert.ok(eventsA.some((e) => e.type === "acp_phase" && e.phase === "ready"), "emits ready phase after load");
+  assert.equal(spawns, 2, "transparently respawned host on next prompt");
+
+  // 5. Incremental readAcpSessionHeader cache hits & incrementally scans appended lines!
+  await a.transcript.flush();
+  const h1 = await readAcpSessionHeader(a.sessionFile);
+  const h2 = await readAcpSessionHeader(a.sessionFile);
+  assert.equal(h1.messageCount, h2.messageCount);
+  fs.appendFileSync(a.sessionFile, JSON.stringify({ type: "session_info", id: "si-99", parentId: h1.lastEntryId, name: "Incremental Title", timestamp: new Date().toISOString() }) + "\n");
+  const h3 = await readAcpSessionHeader(a.sessionFile);
+  assert.equal(h3.sessionName, "Incremental Title");
+  assert.equal(h3.lastEntryId, "si-99");
+
+  // 6. Releasing last client keeps warm host under idle grace; disposeIfIdle() cleans up.
+  a.stop();
+  assert.equal(host.isRunning(), true, "host stays warm during idle grace TTL");
+  assert.equal(host.disposeIfIdle(), true);
+  assert.equal(host.isRunning(), false);
+});
+
+test("ACP _openEpoch prevents stale eager prepareServer() from clobbering new_session/switch_session and replay skip preserves commands containing tool_call", async t => {
+  const { AntigravityAcpHost, AntigravityAcpServer } = require("../src/main/antigravity-acp-host");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-acp-epoch-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 4 }));
+
+  let releaseFirstNew = null;
+  let newSeq = 0;
+  const closedIds = [];
+  const createMockProc = () => {
+    const proc = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+    const send = (obj) => proc.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...obj })}\n`);
+    proc.kill = () => { proc.emit("exit", 0, null); proc.emit("close"); };
+    const opts = [
+      { id: "model", category: "model", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon", name: "Neon" }] },
+      { id: "mode", category: "mode", currentValue: "default", options: [{ value: "default", name: "Default" }] },
+    ];
+    proc.stdin.setEncoding("utf8").on("data", (chunk) => {
+      for (const line of chunk.split(/\r?\n/).filter(Boolean)) {
+        const req = JSON.parse(line);
+        if (req.method === "initialize") {
+          send({ id: req.id, result: { agentInfo: { version: "1.6.7" }, agentCapabilities: { loadSession: true } } });
+        } else if (req.method === "session/new") {
+          const sid = `epoch-new-${++newSeq}`;
+          if (newSeq === 1) {
+            releaseFirstNew = () => send({ id: req.id, result: { sessionId: sid, configOptions: opts } });
+          } else {
+            send({ id: req.id, result: { sessionId: sid, configOptions: opts } });
+          }
+        } else if (req.method === "session/load") {
+          // Send a metadata update whose command name literally equals "tool_call" — must NOT be skipped during replay!
+          send({
+            method: "session/update",
+            params: {
+              sessionId: req.params.sessionId,
+              update: {
+                sessionUpdate: "available_commands_update",
+                availableCommands: [{ name: "tool_call", description: "inspect tool_call" }],
+              },
+            },
+          });
+          // Send a discardable chunk — skipped during replay.
+          send({
+            method: "session/update",
+            params: {
+              sessionId: req.params.sessionId,
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "old replay" } },
+            },
+          });
+          send({ id: req.id, result: { sessionId: req.params.sessionId, configOptions: opts } });
+        } else if (req.method === "session/close") {
+          closedIds.push(req.params.sessionId);
+          send({ id: req.id, result: {} });
+        }
+      }
+    });
+    return proc;
+  };
+
+  const host = new AntigravityAcpHost(() => new AntigravityAcpServer({
+    binaryPath: process.execPath, cwd: root, spawnFn: createMockProc, useBudget: false,
+  }));
+  t.after(() => host.dispose());
+  const fakeService = {
+    cachedSnapshot: () => ({
+      connected: true,
+      version: "1.6.7",
+      models: [{ provider: "antigravity-acp", id: "gemini-4-neon", name: "Neon", reasoning: true, levels: ["high"] }],
+      modes: [{ id: "default", name: "Default" }],
+      thinkingLevels: ["high"],
+    }),
+  };
+
+  const adapter = new AntigravityAcpAdapter({
+    sessionsRoot: root, antigravityDataDir: root, transcriptPollMs: 0, acpHost: host, antigravityAcp: fakeService,
+  });
+  t.after(() => adapter.stop());
+  adapter.start({ cwd: root });
+  const initialFile = (await adapter.sendCommand({ type: "get_state" })).data.sessionFile;
+
+  // Start eager background session/new — holds on releaseFirstNew.
+  await adapter.prepareServer({ eagerSession: true });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.ok(releaseFirstNew, "eager background session/new is in flight");
+
+  // User clicks New Session while the first eager session/new is still in flight!
+  await adapter.sendCommand({ type: "new_session" });
+  const secondFile = (await adapter.sendCommand({ type: "get_state" })).data.sessionFile;
+  assert.notEqual(secondFile, initialFile);
+
+  // Now the stale first session/new finally resolves: must NOT clobber secondFile/remoteSessionReady and MUST close stale sid!
+  releaseFirstNew();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(adapter.sessionFile, secondFile, "stale session/new must not clobber new_session file");
+  assert.equal(adapter.sessionId, null, "stale session/new must not clobber new_session sessionId");
+  assert.equal(adapter.remoteSessionReady, false, "stale session/new must not mark new_session ready");
+  assert.ok(closedIds.includes("epoch-new-1"), "orphaned stale remote session must be closed");
+
+  // Verify switch_session -> session/load preserves available_commands_update containing "tool_call" during replay.
+  const existingFile = path.join(root, "existing-replay.jsonl");
+  fs.writeFileSync(existingFile, JSON.stringify({
+    type: "session", version: 3, id: "existing-1", timestamp: new Date().toISOString(), cwd: root,
+    acp: { backend: "antigravity-acp", sessionId: "existing-1" },
+  }) + "\n");
+  await adapter.sendCommand({ type: "switch_session", sessionPath: existingFile });
+  await new Promise((r) => setTimeout(r, 25));
+  const cmds = (await adapter.sendCommand({ type: "get_commands" })).data.commands;
+  assert.ok(cmds.some((c) => c.name === "tool_call"), "replay skip must not drop available_commands_update naming tool_call");
 });

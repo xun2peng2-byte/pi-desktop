@@ -78,11 +78,30 @@
           message.content[index] = event.toolCall;
         }
         break;
+      case "image": {
+        const img = event.image && typeof event.image === "object"
+          ? { type: "image", ...event.image }
+          : (typeof event.data === "string" && event.data
+            ? { type: "image", data: event.data, mimeType: event.mimeType || "image/png" }
+            : null);
+        if (img && img.data) {
+          if (!Array.isArray(message.content)) message.content = [];
+          if (Number.isInteger(index) && index >= 0) message.content[index] = img;
+          else message.content.push(img);
+        }
+        break;
+      }
       default:
         break;
     }
     return message;
   }
 
-  return { apply };
+  function applyBatch(message, events) {
+    if (!message || !Array.isArray(events)) return message;
+    for (let i = 0; i < events.length; i++) apply(message, events[i]);
+    return message;
+  }
+
+  return { apply, applyBatch };
 });

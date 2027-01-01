@@ -34,6 +34,10 @@ const TOOL_ICON_PATHS = {
   generic: '<path d="M6.1 3.1Q6.6 7.8 11.3 8.3Q6.6 8.8 6.1 13.5Q5.6 8.8 0.9 8.3Q5.6 7.8 6.1 3.1Z"/><path d="M11.9 1Q12.2 3.7 14.9 4Q12.2 4.3 11.9 7Q11.6 4.3 8.9 4Q11.6 3.7 11.9 1Z"/><path d="M12.5 9.4Q12.7 11.4 14.7 11.6Q12.7 11.8 12.5 13.8Q12.3 11.8 10.3 11.6Q12.3 11.4 12.5 9.4Z"/>', // 通用工具
   folder: '<path d="M5.19629 1.57104C5.81144 1.5711 6.38623 1.8786 6.72754 2.39038L7.19922 3.09839C7.28454 3.22635 7.42824 3.30344 7.58203 3.30347H12.1699C13.5039 3.30348 14.5859 4.38548 14.5859 5.71948V6.62671C15.2694 7.02689 15.6605 7.85012 15.4385 8.68726L14.3848 12.658C14.1037 13.7164 13.1449 14.4527 12.0498 14.4529H2.91699C1.51651 14.4529 0.451662 13.2814 0.501954 11.9519V3.98706C0.501954 2.65305 1.58396 1.57104 2.91797 1.57104H5.19629ZM3.7793 7.75562C3.30994 7.75562 2.89883 8.07153 2.77832 8.52515L1.91602 11.7722C1.74167 12.4291 2.23734 13.073 2.91699 13.073H12.0498C12.5191 13.0728 12.9304 12.757 13.0508 12.3035L14.1045 8.33374C14.1819 8.04202 13.9619 7.756 13.6602 7.75562H3.7793ZM2.91797 2.9519C2.34625 2.9519 1.88281 3.41534 1.88281 3.98706V7.2937C2.33068 6.7269 3.02249 6.37476 3.7793 6.37476H13.2051V5.71948C13.2051 5.14777 12.7416 4.68434 12.1699 4.68433H7.58203C6.96675 4.6843 6.39209 4.37595 6.05078 3.86401L5.5791 3.15601C5.49379 3.02821 5.34995 2.95196 5.19629 2.9519H2.91797Z"/><path d="M13.6602 7.75525C13.9618 7.7556 14.1815 8.04179 14.1045 8.33337L13.0508 12.3031C12.9304 12.7567 12.5191 13.0725 12.0498 13.0726H2.91701C2.23744 13.0725 1.7417 12.4287 1.91603 11.7719L2.77834 8.52478C2.89898 8.07146 3.31018 7.75532 3.77931 7.75525H13.6602ZM5.1963 2.95154C5.34985 2.95159 5.49377 3.02803 5.57912 3.15564L6.0508 3.86365C6.39205 4.37553 6.96685 4.68385 7.58205 4.68396H12.1699C12.7416 4.68396 13.2049 5.14754 13.2051 5.71912V6.37439H3.77931C3.02267 6.37444 2.33067 6.72671 1.88283 7.29333V3.98669C1.88299 3.4152 2.34649 2.95168 2.91798 2.95154H5.1963Z"/>', // 目录
   swarm: '<path fill-rule="evenodd" d="M8 1.24L11.6 3.32V6.64L14.5 8.32V12.48L10.9 14.56L8 12.88L5.1 14.56L1.5 12.48V8.32L4.4 6.64V3.32Z M8 2.86L10.2 4.13V6.67L8 7.94L5.8 6.67V4.13Z M5.1 7.86L7.3 9.13V11.67L5.1 12.94L2.9 11.67V9.13Z M10.9 7.86L13.1 9.13V11.67L10.9 12.94L8.7 11.67V9.13Z"/>', // 蜂群协作
+  database: '<path fill-rule="evenodd" d="M8 1.5C4.55 1.5 2 2.52 2 4v8c0 1.48 2.55 2.5 6 2.5s6-1.02 6-2.5V4c0-1.48-2.55-2.5-6-2.5Zm0 1.3c2.78 0 4.7.72 4.7 1.2S10.78 5.2 8 5.2 3.3 4.48 3.3 4 5.22 2.8 8 2.8Zm-4.7 2.86C4.42 6.22 6.13 6.5 8 6.5s3.58-.28 4.7-.84V8c0 .48-1.92 1.2-4.7 1.2S3.3 8.48 3.3 8V5.66Zm0 4C4.42 10.22 6.13 10.5 8 10.5s3.58-.28 4.7-.84V12c0 .48-1.92 1.2-4.7 1.2S3.3 12.48 3.3 12V9.66Z"/>', // 数据库
+  ssh: '<path fill-rule="evenodd" d="M3 1.75h10A1.75 1.75 0 0 1 14.75 3.5v2.75A1.75 1.75 0 0 1 13 8H3a1.75 1.75 0 0 1-1.75-1.75V3.5A1.75 1.75 0 0 1 3 1.75Zm0 1.3a.45.45 0 0 0-.45.45v2.75c0 .25.2.45.45.45h10a.45.45 0 0 0 .45-.45V3.5a.45.45 0 0 0-.45-.45H3Zm1.75 2.6a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5Zm2.5-.1h4.5v-1.3h-4.5v1.3ZM3 8.75h10a1.75 1.75 0 0 1 1.75 1.75v2.75A1.75 1.75 0 0 1 13 15H3a1.75 1.75 0 0 1-1.75-1.75V10.5A1.75 1.75 0 0 1 3 8.75Zm0 1.3a.45.45 0 0 0-.45.45v2.75c0 .25.2.45.45.45h10a.45.45 0 0 0 .45-.45V10.5a.45.45 0 0 0-.45-.45H3Zm1.75 2.6a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5Zm2.5-.1h4.5v-1.3h-4.5v1.3Z"/>', // SSH 远程
+  mcp: '<path fill-rule="evenodd" d="M6.25 1.75a.75.75 0 0 1 .75.75v2h2v-2a.75.75 0 0 1 1.5 0v2h.75a1.5 1.5 0 0 1 1.5 1.5v1.75a4.75 4.75 0 0 1-4 4.69V14.5a.75.75 0 0 1-1.5 0v-2.06a4.75 4.75 0 0 1-4-4.69V6a1.5 1.5 0 0 1 1.5-1.5h.75v-2a.75.75 0 0 1 .75-.75Zm-1.5 4.05a.2.2 0 0 0-.2.2v1.75a3.45 3.45 0 1 0 6.9 0V6a.2.2 0 0 0-.2-.2h-6.5Z"/>', // MCP 外部工具
+  memory: '<path fill-rule="evenodd" d="M8 1.5a4.75 4.75 0 0 0-2.9 8.51c.38.3.65.74.65 1.24v.5c0 .41.34.75.75.75h3c.41 0 .75-.34.75-.75v-.5c0-.5.27-.94.65-1.24A4.75 4.75 0 0 0 8 1.5ZM4.55 6.25a3.45 3.45 0 1 1 5.56 2.73 2.76 2.76 0 0 0-1.12 2.22H7.01a2.76 2.76 0 0 0-1.12-2.22 3.44 3.44 0 0 1-1.34-2.73ZM6.25 13.75a.65.65 0 0 1 .65-.65h2.2a.65.65 0 0 1 0 1.3H6.9a.65.65 0 0 1-.65-.65Z"/>', // 记忆
 };
 
 /** 把图标名包成 16×16 的 inline SVG；未知名称回退到通用工具图标。 */
@@ -46,39 +50,92 @@ function toolIconSvg(name) {
 // 桌面端额外认识的工具归入语义最接近的一类。
 const TOOL_ICON_NAMES = {
   read: "read",
+  read_file: "read",
+  view_file: "read",
+  view_file_outline: "read",
+  view_code_item: "read",
   ls: "folder",
+  list_dir: "folder",
+  list_directory: "folder",
   read_image: "read",
   search: "search",
   grep: "search",
+  grep_search: "search",
   glob: "search",
   find: "search",
+  find_by_name: "search",
   web_search: "search",
+  search_web: "search",
   bash: "bash",
   shell: "bash",
   exec: "bash",
   pwsh: "bash",
+  run_command: "bash",
+  command_status: "bash",
+  send_command_input: "bash",
+  manage_task: "bash",
   edit: "edit",
+  edit_file: "edit",
+  replace_file_content: "edit",
+  multi_replace_file_content: "edit",
   write: "edit",
+  write_file: "edit",
+  write_to_file: "edit",
   apply_patch: "edit",
   code: "code",
+  run_code: "code",
   todo: "todo",
   todo_batch: "todo",
   checklist: "todo",
+  schedule: "todo",
   web_fetch: "web",
   fetch: "web",
+  read_url: "web",
+  read_url_content: "web",
   browser: "web",
+  window_debug: "web",
   think: "think",
   reasoning: "think",
   swarm: "swarm",
   post_message: "swarm",
   read_board: "swarm",
   swarm_wait: "swarm",
+  run_workflow: "swarm",
+  database: "database",
+  ssh_exec: "ssh",
+  ssh_list: "ssh",
+  ssh_transfer: "ssh",
+  remote_pc: "ssh",
+  memory: "memory",
 };
+
+/** 解析 MCP 工具命名空间（如 mcp__server__tool 或 mcp_server.tool），供工具行显示来源徽标。 */
+function parseMcpToolName(name) {
+  if (typeof name !== "string" || !name) return null;
+  const dbl = name.match(/^mcp__([^_][^]*?)__(.+)$/);
+  if (dbl) return { server: dbl[1].replace(/[-_]+/g, " ").trim(), tool: dbl[2] };
+  const dotted = name.match(/^mcp[_-]([^.]+)\.(.+)$/);
+  if (dotted) return { server: dotted[1], tool: dotted[2] };
+  return null;
+}
 
 /** 该工具在行首显示的 16×16 图标名。 */
 function toolIconName(name) {
   if (typeof name !== "string" || !name) return "generic";
   if (TOOL_ICON_NAMES[name]) return TOOL_ICON_NAMES[name];
+  const mcp = parseMcpToolName(name);
+  if (mcp) {
+    const inner = mcp.tool.toLowerCase();
+    if (TOOL_ICON_NAMES[inner]) return TOOL_ICON_NAMES[inner];
+    if (inner.startsWith("browser_")) return "web";
+    if (inner.startsWith("ssh_")) return "ssh";
+    if (inner.startsWith("db_") || inner.includes("sql")) return "database";
+    return "mcp";
+  }
+  const lower = name.toLowerCase();
+  if (lower.startsWith("browser_")) return "web";
+  if (lower.startsWith("ssh_")) return "ssh";
+  if (lower.startsWith("db_")) return "database";
   // 扩展工具常带命名空间前缀（如 mcp__fs.read）：按末段再匹配一次。
   const tail = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1) : "";
   if (tail && TOOL_ICON_NAMES[tail]) return TOOL_ICON_NAMES[tail];
@@ -88,9 +145,23 @@ function toolIconName(name) {
 const TOOL_EXTRA_LABELS = {
   search: "搜索",
   grep: "搜索",
-  web_search: "搜索",
+  grep_search: "搜索",
+  web_search: "网页搜索",
+  search_web: "网页搜索",
   glob: "查找",
   find: "查找",
+  find_by_name: "查找",
+  list_dir: "列表",
+  list_directory: "列表",
+  read_file: "读取",
+  view_file: "读取",
+  view_file_outline: "查看大纲",
+  view_code_item: "查看符号",
+  edit_file: "编辑",
+  replace_file_content: "编辑",
+  multi_replace_file_content: "批量编辑",
+  write_file: "写入",
+  write_to_file: "写入",
   artifact: "Artifact",
   exit_plan_mode: "提交方案",
   enter_plan_mode: "进入计划模式",
@@ -98,11 +169,29 @@ const TOOL_EXTRA_LABELS = {
   shell: "Bash",
   exec: "Bash",
   pwsh: "Pwsh",
+  run_command: "运行命令",
+  command_status: "命令状态",
+  send_command_input: "命令输入",
+  manage_task: "后台任务",
+  schedule: "定时任务",
+  run_workflow: "工作流",
   code: "代码",
+  run_code: "执行代码",
   read_image: "读取图片",
+  generate_image: "生成图片",
+  describe_image: "识别图片",
   web_fetch: "网页获取",
   fetch: "网页获取",
+  read_url: "读取网页",
+  read_url_content: "读取网页",
   browser: "浏览器",
+  window_debug: "窗口调试",
+  database: "数据库",
+  ssh_exec: "远程命令",
+  ssh_list: "SSH 列表",
+  ssh_transfer: "文件传输",
+  remote_pc: "远程控制",
+  memory: "记忆",
   think: "思考",
   reasoning: "思考",
   apply_patch: "应用补丁",
@@ -124,6 +213,12 @@ function toolRowLabel(name) {
   if (typeof name !== "string" || !name) return "工具";
   if (TOOL_LABELS[name]) return TOOL_LABELS[name];
   if (TOOL_EXTRA_LABELS[name]) return TOOL_EXTRA_LABELS[name];
+  const mcp = parseMcpToolName(name);
+  if (mcp) {
+    if (TOOL_LABELS[mcp.tool]) return TOOL_LABELS[mcp.tool];
+    if (TOOL_EXTRA_LABELS[mcp.tool]) return TOOL_EXTRA_LABELS[mcp.tool];
+    return mcp.tool;
+  }
   const tail = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1) : "";
   if (tail && (TOOL_LABELS[tail] || TOOL_EXTRA_LABELS[tail])) return TOOL_LABELS[tail] || TOOL_EXTRA_LABELS[tail];
   return name;
@@ -154,6 +249,22 @@ function toolKeyArg(args, toolName = "") {
   if (toolName === "swarm") {
     return [argText(args.action), argText(args.name) || argText(args.title)].filter(Boolean).join(" ");
   }
+  if (toolName === "post_message") return argText(args.text);
+  if (toolName === "read_board") {
+    if (args.status) return "status";
+    if (args.since != null) return `since #${args.since}`;
+    if (Array.isArray(args.seqs) && args.seqs.length) return `#${args.seqs.join(",")}`;
+    return "";
+  }
+  if (toolName === "database") {
+    return [argText(args.source), argText(args.action), argText(args.table)].filter(Boolean).join(" · ");
+  }
+  if (toolName === "ssh_exec") {
+    return [argText(args.connection), argText(args.command)].filter(Boolean).join(" · ");
+  }
+  if (toolName === "ssh_transfer") {
+    return [argText(args.connection), argText(args.direction), argText(args.remotePath || args.localPath)].filter(Boolean).join(" · ");
+  }
   if (toolName === "artifact" || toolName === "draw_diagram") {
     if (args.action === "fill") {
       // 行里显示这一节的标题（content 以「## 标题」开头），没有时退回章节 key
@@ -165,7 +276,7 @@ function toolKeyArg(args, toolName = "") {
     if (args.action === "read") return "读取最新内容";
     return argText(args.title) || argText(args.id) || "";
   }
-  const preferred = ["path", "command", "pattern", "file_path", "filePath", "query", "url"];
+  const preferred = ["path", "Path", "TargetFile", "AbsolutePath", "DirectoryPath", "command", "CommandLine", "pattern", "Pattern", "file_path", "filePath", "query", "Query", "url", "Url", "SearchPath"];
   for (const key of preferred) {
     const text = argText(args[key]);
     if (text) return text;
@@ -190,5 +301,5 @@ function argText(value) {
 
 // 手机远程页通过全局句柄取用同一套定义；桌面渲染进程直接引用上面的顶层声明。
 if (typeof window !== "undefined") {
-  window.PiToolIcons = { TOOL_ICON_PATHS, TOOL_ICON_NAMES, TOOL_LABELS, TOOL_EXTRA_LABELS, toolIconSvg, toolIconName, toolRowLabel, toolKeyArg };
+  window.PiToolIcons = { TOOL_ICON_PATHS, TOOL_ICON_NAMES, TOOL_LABELS, TOOL_EXTRA_LABELS, parseMcpToolName, toolIconSvg, toolIconName, toolRowLabel, toolKeyArg };
 }

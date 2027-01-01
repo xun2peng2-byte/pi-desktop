@@ -76,12 +76,16 @@
   opacity: 0.65;
 }
 
-/* 本轮耗时与费用随回答操作行展示。 */
+/* 本轮耗时、TTFT、速率与 Token 遥测随回答操作行展示。 */
 .assistant-actions-meta {
-  margin-left: 6px;
+  margin-left: 8px;
   color: var(--text-faint);
-  font: var(--fs-xs) var(--mono);
+  font: 450 11.5px/1.4 var(--mono);
   font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .assistant-actions button.copied {

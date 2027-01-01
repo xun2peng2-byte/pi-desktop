@@ -24,6 +24,9 @@ window.AcpOrchestrator = (() => {
   let busy = false;
   let subviewOpen = false;
   let lastRunningCount = 0;
+  let refreshPromise = null;
+  let workerUiRaf = 0;
+  let pendingRunningChanged = false;
   const workersById = new Map();
   const workerListeners = new Set();
 
@@ -136,6 +139,33 @@ window.AcpOrchestrator = (() => {
     );
   }
 
+  function renderWorkersListHtml() {
+    const workers = recentWorkers();
+    if (!workers.length) return "";
+    return (
+      `<div class="acp-orch-workers">` +
+      `<div class="model-popover-caption">协作任务（点击打开实时详情）</div>` +
+      workers.map((w) => {
+        const isRunning = w.status === "starting" || w.status === "running";
+        const stateDot = isRunning
+          ? '<span class="acp-orch-spin"></span>'
+          : w.status === "completed"
+            ? '<span class="acp-orch-ok">✓</span>'
+            : '<span class="acp-orch-err">×</span>';
+        return (
+          `<div class="acp-orch-worker-row" data-open-worker="${escapeHtml(w.id)}">` +
+          `<button type="button" class="acp-orch-worker-main" data-open-worker="${escapeHtml(w.id)}">` +
+          `${stateDot}` +
+          `<span class="acp-orch-worker-copy"><strong>${escapeHtml(w.title || w.modelName || w.id)}</strong><span>${escapeHtml(w.modelName || w.modelId)} · ${escapeHtml(w.currentActivity || w.status)}</span><span>${["input","output","cacheRead","cacheWrite"].reduce((n,k) => n + (Number(w.usage?.[k]) || 0), 0).toLocaleString()} tokens · ${w.usage?.cost > 0 ? "$" + Number(w.usage.cost).toFixed(5) : "暂无计费数据"}</span></span>` +
+          `</button>` +
+          (isRunning ? `<button type="button" class="acp-orch-worker-stop" data-abort-worker="${escapeHtml(w.id)}" title="停止任务">停止</button>` : "") +
+          `</div>`
+        );
+      }).join("") +
+      `</div>`
+    );
+  }
+
   /** 模型弹层内的协作配置子视图 */
   function renderSubviewHtml() {
     const enabled = !!(status && status.enabled);
@@ -173,29 +203,7 @@ window.AcpOrchestrator = (() => {
         "</div>";
     }
 
-    const workers = recentWorkers();
-    const workersHtml = workers.length
-      ? `<div class="acp-orch-workers">` +
-        `<div class="model-popover-caption">协作任务（点击打开实时详情）</div>` +
-        workers.map((w) => {
-          const isRunning = w.status === "starting" || w.status === "running";
-          const stateDot = isRunning
-            ? '<span class="acp-orch-spin"></span>'
-            : w.status === "completed"
-              ? '<span class="acp-orch-ok">✓</span>'
-              : '<span class="acp-orch-err">×</span>';
-          return (
-            `<div class="acp-orch-worker-row" data-open-worker="${escapeHtml(w.id)}">` +
-            `<button type="button" class="acp-orch-worker-main" data-open-worker="${escapeHtml(w.id)}">` +
-            `${stateDot}` +
-            `<span class="acp-orch-worker-copy"><strong>${escapeHtml(w.title || w.modelName || w.id)}</strong><span>${escapeHtml(w.modelName || w.modelId)} · ${escapeHtml(w.currentActivity || w.status)}</span><span>${["input","output","cacheRead","cacheWrite"].reduce((n,k) => n + (Number(w.usage?.[k]) || 0), 0).toLocaleString()} tokens · ${w.usage?.cost > 0 ? "$" + Number(w.usage.cost).toFixed(5) : "暂无计费数据"}</span></span>` +
-            `</button>` +
-            (isRunning ? `<button type="button" class="acp-orch-worker-stop" data-abort-worker="${escapeHtml(w.id)}" title="停止任务">停止</button>` : "") +
-            `</div>`
-          );
-        }).join("") +
-        `</div>`
-      : "";
+    const workersHtml = renderWorkersListHtml();
 
     const thinkingButtons = WORKER_THINKING_OPTIONS
       .map(([level, text]) => `<button type="button" data-worker-thinking="${escapeHtml(level)}" aria-pressed="${thinking === level}">${escapeHtml(text)}</button>`)
@@ -236,7 +244,14 @@ window.AcpOrchestrator = (() => {
     subviewOpen = true;
     if (typeof renderModelPopover === "function") renderModelPopover();
     focusModelPopoverAfterSwitch();
-    refresh();
+    // 延迟启动刷新至首帧空闲，避免与 boot 阶段核心会话 IPC 抢占带宽。
+  if (typeof requestIdleCallback === "function") {
+    requestIdleCallback(() => { void refresh(); }, { timeout: 1500 });
+  } else if (typeof setTimeout === "function") {
+    setTimeout(() => { void refresh(); }, 400);
+  } else {
+    void refresh();
+  }
   }
 
   function returnToModels() {
@@ -278,16 +293,22 @@ window.AcpOrchestrator = (() => {
 
   async function refresh() {
     if (!api || typeof api.piWorkerStatus !== "function") return;
-    try {
-      const [st, mods] = await Promise.all([
-        api.piWorkerStatus(),
-        typeof api.piWorkerModels === "function" ? api.piWorkerModels(subviewOpen) : null,
-      ]);
-      if (mods && mods.ok && Array.isArray(mods.models)) piModels = mods.models;
-      if (st && st.ok) applyStatus(st);
-    } catch {
-      /* ignore transient refresh failure */
-    }
+    if (refreshPromise) return refreshPromise;
+    refreshPromise = (async () => {
+      try {
+        const [st, mods] = await Promise.all([
+          api.piWorkerStatus(),
+          typeof api.piWorkerModels === "function" ? api.piWorkerModels(subviewOpen) : null,
+        ]);
+        if (mods && mods.ok && Array.isArray(mods.models)) piModels = mods.models;
+        if (st && st.ok) applyStatus(st);
+      } catch {
+        /* ignore transient refresh failure */
+      } finally {
+        refreshPromise = null;
+      }
+    })();
+    return refreshPromise;
   }
 
   function openWorkerTab(workerId) {
@@ -321,6 +342,40 @@ window.AcpOrchestrator = (() => {
     return () => workerListeners.delete(listener);
   }
 
+  function patchWorkersInPopover() {
+    if (!subviewOpen || !isModelPopoverOpen()) return false;
+    const popover = els.modelPopover;
+    const existing = popover.querySelector(".acp-orch-workers");
+    const html = renderWorkersListHtml();
+    if (!html) {
+      if (existing) existing.remove();
+      return true;
+    }
+    const tpl = document.createElement("template");
+    tpl.innerHTML = html;
+    const nextEl = tpl.content.firstElementChild;
+    if (existing) {
+      existing.replaceWith(nextEl);
+    } else {
+      popover.appendChild(nextEl);
+    }
+    return true;
+  }
+
+  function flushWorkerUi() {
+    workerUiRaf = 0;
+    const runningChanged = pendingRunningChanged;
+    pendingRunningChanged = false;
+    if (subviewOpen && isModelPopoverOpen()) {
+      // 协作子视图打开时仅原位替换任务列表，保留 .picker-search 的输入内容与光标焦点。
+      patchWorkersInPopover();
+      if (runningChanged && typeof updatePickerLabels === "function") updatePickerLabels();
+    } else {
+      syncHostUi({ rerenderPopover: runningChanged });
+    }
+    if (typeof refreshLivePiWorkerCards === "function") refreshLivePiWorkerCards();
+  }
+
   function handleWorkerEvent(payload) {
     if (!payload || !payload.worker || !payload.worker.id) return;
     const worker = payload.worker;
@@ -328,12 +383,19 @@ window.AcpOrchestrator = (() => {
     else workersById.set(worker.id, worker);
 
     const nextRunningCount = runningWorkers().length;
-    const runningChanged = nextRunningCount !== lastRunningCount;
-    lastRunningCount = nextRunningCount;
+    if (nextRunningCount !== lastRunningCount) {
+      lastRunningCount = nextRunningCount;
+      pendingRunningChanged = true;
+    }
 
-    syncHostUi({ rerenderPopover: subviewOpen || runningChanged });
+    if (!workerUiRaf) {
+      if (typeof requestAnimationFrame === "function") {
+        workerUiRaf = requestAnimationFrame(flushWorkerUi);
+      } else {
+        flushWorkerUi();
+      }
+    }
 
-    if (typeof refreshLivePiWorkerCards === "function") refreshLivePiWorkerCards();
     if (payload.type === "completed") {
       if (window.Worktrees && typeof Worktrees.refresh === "function") Worktrees.refresh(300);
       if (typeof scheduleInspectorWorkspaceRefresh === "function") scheduleInspectorWorkspaceRefresh(120);
@@ -438,7 +500,14 @@ window.AcpOrchestrator = (() => {
     if (typeof api.onPiWorkerStatus === "function") api.onPiWorkerStatus(applyStatus);
   }
 
-  refresh();
+  // 延迟启动刷新至首帧空闲，避免与 boot 阶段核心会话 IPC 抢占带宽。
+  if (typeof requestIdleCallback === "function") {
+    requestIdleCallback(() => { void refresh(); }, { timeout: 1500 });
+  } else if (typeof setTimeout === "function") {
+    setTimeout(() => { void refresh(); }, 400);
+  } else {
+    void refresh();
+  }
 
   return {
     sync: () => syncHostUi({ rerenderPopover: false }),

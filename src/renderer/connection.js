@@ -5,10 +5,43 @@
 // ---------------------------------------------------------------------------
 
 let gitButtonRefreshSeq = 0;
+let lastGitButtonCwd = null;
 
 /** 用户已经能看到这个会话了（切换 / 打开 / 切回前台）：对应通知立即算已读，不用再点一次铃铛。 */
 function syncNotificationSeen(file) {
   NotificationCenter.markSessionSeen(file);
+}
+
+function messageContentSig(content) {
+  if (typeof content === "string") return `s:${content.length}`;
+  if (!Array.isArray(content)) return "e";
+  let out = `a:${content.length}`;
+  for (let i = 0; i < content.length; i++) {
+    const p = content[i];
+    if (!p) continue;
+    if (p.type === "text") out += `:t${(p.text || "").length}`;
+    else if (p.type === "thinking") out += `:h${(p.thinking || "").length}`;
+    else if (p.type === "toolCall") out += `:c${p.id || ""}`;
+    else out += `:${p.type || ""}`;
+  }
+  return out;
+}
+
+function messagesStructurallyEqual(left, right) {
+  if (left === right) return true;
+  if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i++) {
+    const a = left[i];
+    const b = right[i];
+    if (a === b) continue;
+    if (!a || !b) return false;
+    if (a.role !== b.role || a.timestamp !== b.timestamp || a.__historyEntryId !== b.__historyEntryId ||
+        a.toolCallId !== b.toolCallId || a.stopReason !== b.stopReason || a.isError !== b.isError) {
+      return false;
+    }
+    if (messageContentSig(a.content) !== messageContentSig(b.content)) return false;
+  }
+  return true;
 }
 
 function historyPageMatchesBundle(page, data) {
@@ -16,13 +49,16 @@ function historyPageMatchesBundle(page, data) {
   if (!page || !history) return false;
   if (page.revision && history.revision) return page.revision === history.revision;
   if (!!page.partialStart !== !!history.partialStart || !!page.partialEnd !== !!history.partialEnd) return false;
-  return JSON.stringify(page.messages || []) === JSON.stringify(data.messages || []);
+  if (Number.isFinite(page.total) && Number.isFinite(history.total) && page.total !== history.total) return false;
+  return messagesStructurallyEqual(page.messages || [], data.messages || []);
 }
 
 async function refreshGitButton(status) {
   const seq = ++gitButtonRefreshSeq;
+  const targetCwd = state.cwd || null;
   const result = status || await api.gitProjStatus();
   if (seq !== gitButtonRefreshSeq) return;
+  lastGitButtonCwd = targetCwd;
   const label = document.getElementById("btn-git-label");
   if (!label) return;
   const count = document.getElementById("btn-git-count");
@@ -88,12 +124,16 @@ function applyConnectData(data, { retainConversation = false, adoptDraft = false
   refreshContextReferencePopup();
   state.stats = null;
   state.contextBreakdown = null;
-  refreshRunMetrics();
-  if (data.stats) applyStats(data.stats);
+  if (data.stats) state.stats = data.stats;
   const connectedStreaming = !!(data.state && data.state.isStreaming);
   state.backgroundTasks = data.backgroundTasks || [];
   state.runLastActivityAt = Date.now();
-  const preservePreparingSend = !connectedStreaming && (state.sendPreparing ||
+  // 若用户在会话尚在冷启动/新建时已同步提交并挂载乐观气泡，随真实 sessionFile 原地保留不清空。
+  const rekeyedOptimistic = adoptPending && !(data.messages && data.messages.length)
+    && typeof rekeyOptimisticTurn === "function"
+    && rekeyOptimisticTurn(previousFile, state.activeFile);
+  const effectiveRetain = retainConversation || rekeyedOptimistic;
+  const preservePreparingSend = !connectedStreaming && (state.sendPreparing || rekeyedOptimistic ||
     (previousFile === state.activeFile && state.request?.status === "sending"));
   if (!preservePreparingSend) {
     setRequestStatus(connectedStreaming ? "streaming" : "idle", { runId: data.runId || null, clientMessageId: null, error: null });
@@ -103,7 +143,9 @@ function applyConnectData(data, { retainConversation = false, adoptDraft = false
     : null;
   const resolvedPhase = connectedStreaming
     ? (data.liveTurn?.phase || runDetail?.phase || "thinking")
-    : null;
+    : preservePreparingSend
+      ? (state.runPhase || "sending")
+      : null;
   setStreaming(connectedStreaming);
   queueState().running = connectedStreaming;
   if (runDetail?.startedAt) setRunPhase(resolvedPhase, { startedAt: runDetail.startedAt });
@@ -123,40 +165,61 @@ function applyConnectData(data, { retainConversation = false, adoptDraft = false
   }
   pruneEmptySendQueues();
   renderQueueChips();
-  if (!retainConversation) {
+  if (!effectiveRetain) {
     resetTurnNavigator();
-    buildBlocksFromMessages(data.messages || [], { ...history, isStreaming: connectedStreaming });
-    rebuildChat();
+    const restoredHot = !connectedStreaming && typeof tryRestoreHotSession === "function"
+      && tryRestoreHotSession(state.activeFile, state.history);
+    if (!restoredHot) {
+      buildBlocksFromMessages(data.messages || [], { ...history, isStreaming: connectedStreaming });
+      rebuildChat();
+    }
     if (connectedStreaming && data.liveTurn && typeof hydrateLiveTurn === "function") {
       hydrateLiveTurn(data.liveTurn, { runId: data.runId || null });
     }
-    refreshRunMetrics(); // 历史块建好后重算轮/步，避免沿用上一个会话的计数
     resetSessionFileChanges();
     // 识别中的会话切走再切回：本地预渲染块在重建后恢复显示
     restorePendingVisionBlocks();
   } else {
     if (connectedStreaming && data.liveTurn && typeof hydrateLiveTurn === "function") {
       hydrateLiveTurn(data.liveTurn, { runId: data.runId || null });
-      refreshRunMetrics();
     }
     if (typeof rebindSessionFileChanges === "function") {
       rebindSessionFileChanges(state.activeFile);
     }
   }
-  if (retainConversation && readingRestore) restoreChatPosition(readingRestore);
+  if (connectedStreaming && Array.isArray(data.liveTurn?.plan)) {
+    state.acpPlan = data.liveTurn.plan;
+    if (typeof window !== "undefined" && typeof window.applyAcpPlanUpdate === "function") {
+      window.applyAcpPlanUpdate(data.liveTurn.plan);
+    }
+  } else if (!effectiveRetain && previousFile !== state.activeFile) {
+    state.acpPlan = [];
+    if (typeof window !== "undefined" && typeof window.applyAcpPlanUpdate === "function") {
+      window.applyAcpPlanUpdate([]);
+    }
+  }
+  // 块与 stats 都就绪后仅计算一次运行指标与上下文提醒，避免同一次连接重复遍历 state.blocks。
+  refreshRunMetrics();
+  if (data.stats && typeof maybeWarnContextUsage === "function" && typeof contextPercentOf === "function") {
+    maybeWarnContextUsage(contextPercentOf(state.stats));
+  }
+  if (effectiveRetain && readingRestore) restoreChatPosition(readingRestore);
   adoptLiveRunStats(); // 重挂到正在运行的会话：接管最后一轮的统计块继续实时跳动
   loadPartialTurnHistory();
   applyBackgroundTasks(state.backgroundTasks);
   if (typeof rebuildModelPicker === "function") rebuildModelPicker(); // 仅在弹层打开时原地更新，避免每次切换构建整棵模型树
   else updatePickerLabels();
+  if (typeof window !== "undefined" && typeof window.updateAcpModePicker === "function") {
+    window.updateAcpModePicker();
+  }
   if (typeof setConnDot === "function") setConnDot("connected");
   els.sessionName.value = (data.state && data.state.sessionName) || "";
   restoreComposerDraft({ adoptPending });
   for (const err of data.errors || []) toast(err, "error", 8000);
   // 重挂到空闲会话：其排队中的消息自动续发（用户中断暂停过的除外）
   maybeDrainQueue();
-  // 项目 / 会话切换后同步当前分支；Git 面板未懒加载时也必须显示。
-  refreshGitButton();
+  // 同一项目内切会话无需重复查 gitProjStatus；切换项目或首次进入时再刷新分支按钮。
+  if (state.cwd !== lastGitButtonCwd) refreshGitButton();
   // 工作区标签栏：活动会话对齐标签（新建/切换/重命名落盘后都会走到这里）
   if (window.WorkspaceTabs) WorkspaceTabs.sync();
   // The RPC child can outlive a renderer reload while waiting for extension UI.
@@ -238,7 +301,10 @@ function resetConversationView(activeFile, { retainCapabilities = false, session
   state.stats = null;
   state.contextBreakdown = null;
   state.todo = null;
-  refreshRunMetrics();
+  state.acpPlan = [];
+  if (typeof window !== "undefined" && typeof window.applyAcpPlanUpdate === "function") {
+    window.applyAcpPlanUpdate([]);
+  }
   els.sessionName.value = (session && session.sessionName) || "";
   const streaming = !!(session && session.isStreaming);
   state.backgroundTasks = [];
@@ -249,13 +315,20 @@ function resetConversationView(activeFile, { retainCapabilities = false, session
   setStatusEntry("compaction", null);
   setStatusEntry("retry", null);
   resetTurnNavigator();
-  buildBlocksFromMessages(messages, { ...state.history, isStreaming: streaming });
-  rebuildChat();
+  const restoredHot = !streaming && typeof tryRestoreHotSession === "function"
+    && tryRestoreHotSession(activeFile, state.history);
+  if (!restoredHot) {
+    buildBlocksFromMessages(messages, { ...state.history, isStreaming: streaming });
+    rebuildChat();
+  }
   resetSessionFileChanges();
   refreshRunMetrics();
   restorePendingVisionBlocks();
   renderQueueChips();
   updatePickerLabels();
+  if (typeof window !== "undefined" && typeof window.updateAcpModePicker === "function") {
+    window.updateAcpModePicker();
+  }
   restoreComposerDraft();
 }
 

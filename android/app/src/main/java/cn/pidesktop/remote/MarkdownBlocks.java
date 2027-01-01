@@ -1,21 +1,70 @@
 package cn.pidesktop.remote;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Separates top-level fenced code and GFM tables from prose, with incremental streaming support. */
+/**
+ * Separates top-level fenced code and GFM tables from prose with incremental streaming support,
+ * and provides a lightweight O(N) syntax tokenizer for code cards.
+ */
 final class MarkdownBlocks {
     record Block(boolean code, String language, String text) {
         boolean table() { return !code && "table".equals(language); }
     }
+
+    static final int SYN_KEYWORD = 1;
+    static final int SYN_STRING = 2;
+    static final int SYN_COMMENT = 3;
+    static final int SYN_TYPE = 4;
+    static final int SYN_METHOD = 5;
+    static final int SYN_NUMBER = 6;
+
+    record SyntaxToken(int start, int end, int kind) {}
 
     // Deeper indentation belongs to a nested list and stays with the prose.
     private static final Pattern OPEN = Pattern.compile("^( {0,3})(`{3,}|~{3,})\\s*([^\\s`]*)[^`]*$");
     // GFM table delimiter row (e.g. "| --- | :---: | ---: |" or "--- | ---").
     private static final Pattern TABLE_SEP = Pattern.compile("^\\s*\\|?(?:\\s*:?-{2,}:?\\s*\\|)+\\s*:?-{2,}:?\\s*\\|?\\s*$|^\\s*\\|(?:\\s*:?-{2,}:?\\s*\\|)+\\s*$");
     private static final int PROSE_CHUNK_CHARS = 900;
+    private static final int MAX_HIGHLIGHT_CHARS = 24_000;
+
+    private static final Set<String> KEYWORDS = new HashSet<>(List.of(
+            // Control flow & declarations across Java/Kotlin/JS/TS/Python/Go/Rust/C/C++/Swift/Shell/SQL
+            "abstract", "and", "as", "async", "await", "break", "case", "catch", "class", "const",
+            "continue", "data", "def", "default", "defer", "del", "do", "elif", "else", "enum",
+            "except", "export", "extends", "extern", "false", "fi", "final", "finally", "fn", "for",
+            "from", "fun", "func", "function", "global", "go", "goto", "if", "impl", "implements",
+            "import", "in", "inline", "instanceof", "interface", "is", "lambda", "let", "local",
+            "loop", "match", "mod", "mut", "native", "new", "nil", "none", "nonlocal", "not", "null",
+            "object", "or", "override", "package", "pass", "private", "protected", "pub", "public",
+            "raise", "readonly", "record", "ref", "return", "sealed", "select", "self", "static",
+            "struct", "super", "switch", "synchronized", "then", "this", "throw", "throws", "trait",
+            "true", "try", "type", "typeof", "undefined", "unsafe", "use", "using", "val", "var",
+            "volatile", "where", "while", "with", "yield",
+            // SQL uppercase/lowercase keywords
+            "from", "join", "left", "right", "inner", "outer", "on", "group", "order", "by",
+            "having", "limit", "offset", "insert", "into", "values", "update", "set", "delete",
+            "create", "table", "alter", "drop", "index", "distinct", "union", "all", "exists"
+    ));
+
+    private static final Set<String> CONTROL_NO_CALL = new HashSet<>(List.of(
+            "if", "for", "while", "switch", "catch", "return", "throw", "synchronized", "typeof",
+            "sizeof", "match", "when", "elif", "with", "assert", "yield", "await", "new", "not", "and", "or"
+    ));
+
+    private static final Set<String> PRIMITIVE_TYPES = new HashSet<>(List.of(
+            "boolean", "bool", "byte", "char", "double", "float", "int", "long", "short", "void",
+            "str", "string", "number", "any", "never", "unknown",
+            "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize",
+            "f32", "f64", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64",
+            "float32", "float64", "rune", "size_t", "auto"
+    ));
 
     private MarkdownBlocks() {}
 
@@ -199,5 +248,210 @@ final class MarkdownBlocks {
         String text = part.toString();
         blocks.add(new Block(true, language, text.endsWith("\n") ? text.substring(0, text.length() - 1) : text));
         part.setLength(0);
+    }
+
+    /**
+     * Lightweight O(N) syntax tokenizer for fenced code cards.
+     * Safe for incomplete streaming code and zero regex backtracking.
+     */
+    static List<SyntaxToken> highlight(String language, String code) {
+        if (code == null || code.isEmpty() || code.length() > MAX_HIGHLIGHT_CHARS) {
+            return Collections.emptyList();
+        }
+        String lang = language == null ? "" : language.trim().toLowerCase(Locale.ROOT);
+        if ("text".equals(lang) || "txt".equals(lang) || "plain".equals(lang) || "diff".equals(lang)) {
+            return Collections.emptyList();
+        }
+        boolean hashComment = isHashCommentLang(lang);
+        boolean dashComment = "sql".equals(lang) || "lua".equals(lang) || "haskell".equals(lang) || "hs".equals(lang);
+        boolean slashComment = !hashComment || lang.isEmpty() || "yaml".equals(lang) == false && !isPureHashLang(lang);
+        boolean jsonMode = "json".equals(lang) || "jsonc".equals(lang);
+
+        List<SyntaxToken> tokens = new ArrayList<>();
+        int n = code.length();
+        int i = 0;
+        while (i < n) {
+            char c = code.charAt(i);
+
+            // Line comment //
+            if (slashComment && c == '/' && i + 1 < n && code.charAt(i + 1) == '/') {
+                int end = code.indexOf('\n', i + 2);
+                if (end < 0) end = n;
+                tokens.add(new SyntaxToken(i, end, SYN_COMMENT));
+                i = end;
+                continue;
+            }
+            // Block comment /* ... */
+            if (slashComment && c == '/' && i + 1 < n && code.charAt(i + 1) == '*') {
+                int close = code.indexOf("*/", i + 2);
+                int end = close < 0 ? n : close + 2;
+                tokens.add(new SyntaxToken(i, end, SYN_COMMENT));
+                i = end;
+                continue;
+            }
+            // Hash comment # ... (Python, Shell, YAML, Ruby, TOML, Dockerfile, Makefile)
+            if (hashComment && c == '#') {
+                int end = code.indexOf('\n', i + 1);
+                if (end < 0) end = n;
+                tokens.add(new SyntaxToken(i, end, SYN_COMMENT));
+                i = end;
+                continue;
+            }
+            // SQL / Lua -- comment
+            if (dashComment && c == '-' && i + 1 < n && code.charAt(i + 1) == '-') {
+                int end = code.indexOf('\n', i + 2);
+                if (end < 0) end = n;
+                tokens.add(new SyntaxToken(i, end, SYN_COMMENT));
+                i = end;
+                continue;
+            }
+            // Triple-quoted strings """...""" or '''...'''
+            if ((c == '"' || c == '\'') && i + 2 < n && code.charAt(i + 1) == c && code.charAt(i + 2) == c) {
+                int j = i + 3;
+                while (j < n) {
+                    if (code.charAt(j) == '\\' && j + 1 < n) { j += 2; continue; }
+                    if (code.charAt(j) == c && j + 2 < n && code.charAt(j + 1) == c && code.charAt(j + 2) == c) {
+                        j += 3;
+                        break;
+                    }
+                    j++;
+                }
+                tokens.add(new SyntaxToken(i, j, SYN_STRING));
+                i = j;
+                continue;
+            }
+            // Quoted string "...", '...', `...`
+            if (c == '"' || c == '\'' || c == '`') {
+                int j = i + 1;
+                while (j < n) {
+                    char ch = code.charAt(j);
+                    if (ch == '\\' && j + 1 < n) { j += 2; continue; }
+                    if (ch == c) { j++; break; }
+                    if (ch == '\n' && c != '`') break;
+                    j++;
+                }
+                int kind = SYN_STRING;
+                if (jsonMode && c == '"') {
+                    int k = j;
+                    while (k < n && (code.charAt(k) == ' ' || code.charAt(k) == '\t')) k++;
+                    if (k < n && code.charAt(k) == ':') kind = SYN_TYPE;
+                }
+                tokens.add(new SyntaxToken(i, j, kind));
+                i = j;
+                continue;
+            }
+            // Annotations / decorators (@Override, @Test, @dataclass)
+            if (!jsonMode && c == '@' && i + 1 < n && isIdentStart(code.charAt(i + 1))) {
+                int j = i + 2;
+                while (j < n && (isIdentPart(code.charAt(j)) || code.charAt(j) == '.')) j++;
+                tokens.add(new SyntaxToken(i, j, SYN_COMMENT));
+                i = j;
+                continue;
+            }
+            // Numbers (hex, binary, decimal, float)
+            if (isDigit(c) && (i == 0 || !isIdentPart(code.charAt(i - 1)))) {
+                int j = i + 1;
+                if (c == '0' && j < n && (code.charAt(j) == 'x' || code.charAt(j) == 'X'
+                        || code.charAt(j) == 'b' || code.charAt(j) == 'B')) {
+                    j++;
+                    while (j < n && (isHexDigit(code.charAt(j)) || code.charAt(j) == '_')) j++;
+                } else {
+                    while (j < n && (isDigit(code.charAt(j)) || code.charAt(j) == '_')) j++;
+                    if (j + 1 < n && code.charAt(j) == '.' && isDigit(code.charAt(j + 1))) {
+                        j++;
+                        while (j < n && (isDigit(code.charAt(j)) || code.charAt(j) == '_')) j++;
+                    }
+                    if (j < n && (code.charAt(j) == 'e' || code.charAt(j) == 'E')) {
+                        int exp = j + 1;
+                        if (exp < n && (code.charAt(exp) == '+' || code.charAt(exp) == '-')) exp++;
+                        if (exp < n && isDigit(code.charAt(exp))) {
+                            j = exp + 1;
+                            while (j < n && isDigit(code.charAt(j))) j++;
+                        }
+                    }
+                    while (j < n && (code.charAt(j) == 'L' || code.charAt(j) == 'l'
+                            || code.charAt(j) == 'f' || code.charAt(j) == 'F'
+                            || code.charAt(j) == 'd' || code.charAt(j) == 'D'
+                            || code.charAt(j) == 'u' || code.charAt(j) == 'U')) j++;
+                }
+                tokens.add(new SyntaxToken(i, j, SYN_NUMBER));
+                i = j;
+                continue;
+            }
+            // Identifiers, keywords, types, method calls
+            if (isIdentStart(c)) {
+                int j = i + 1;
+                while (j < n && isIdentPart(code.charAt(j))) j++;
+                String word = code.substring(i, j);
+                String lower = word.toLowerCase(Locale.ROOT);
+                if (jsonMode) {
+                    if ("true".equals(word) || "false".equals(word) || "null".equals(word)) {
+                        tokens.add(new SyntaxToken(i, j, SYN_KEYWORD));
+                    }
+                } else if (PRIMITIVE_TYPES.contains(word)) {
+                    tokens.add(new SyntaxToken(i, j, SYN_TYPE));
+                } else if (KEYWORDS.contains(word) || ("sql".equals(lang) && KEYWORDS.contains(lower))) {
+                    tokens.add(new SyntaxToken(i, j, SYN_KEYWORD));
+                } else {
+                    int k = j;
+                    while (k < n && (code.charAt(k) == ' ' || code.charAt(k) == '\t')) k++;
+                    boolean isCall = k < n && code.charAt(k) == '(' && !CONTROL_NO_CALL.contains(word);
+                    if (isCall) {
+                        tokens.add(new SyntaxToken(i, j, SYN_METHOD));
+                    } else if (isTypeIdentifier(word)) {
+                        tokens.add(new SyntaxToken(i, j, SYN_TYPE));
+                    }
+                }
+                i = j;
+                continue;
+            }
+            i++;
+        }
+        return tokens;
+    }
+
+    private static boolean isHashCommentLang(String lang) {
+        return switch (lang) {
+            case "py", "python", "sh", "bash", "zsh", "shell", "powershell", "ps1",
+                 "yml", "yaml", "toml", "rb", "ruby", "pl", "perl", "r",
+                 "dockerfile", "makefile", "make", "cmake", "conf", "ini", "properties", "env", "" -> true;
+            default -> false;
+        };
+    }
+
+    private static boolean isPureHashLang(String lang) {
+        return switch (lang) {
+            case "py", "python", "sh", "bash", "zsh", "shell", "powershell", "ps1",
+                 "yml", "yaml", "toml", "rb", "ruby", "dockerfile", "makefile", "make" -> true;
+            default -> false;
+        };
+    }
+
+    private static boolean isIdentStart(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$';
+    }
+
+    private static boolean isIdentPart(char c) {
+        return isIdentStart(c) || isDigit(c);
+    }
+
+    private static boolean isDigit(char c) {
+        return c >= '0' && c <= '9';
+    }
+
+    private static boolean isHexDigit(char c) {
+        return isDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+    }
+
+    /** Matches PascalCase type names (e.g. RecyclerView, Object, String) while ignoring ALL_CAPS constants. */
+    private static boolean isTypeIdentifier(String word) {
+        if (word.length() < 2) return false;
+        char first = word.charAt(0);
+        if (first < 'A' || first > 'Z') return false;
+        for (int i = 1; i < word.length(); i++) {
+            char ch = word.charAt(i);
+            if (ch >= 'a' && ch <= 'z') return true;
+        }
+        return false;
     }
 }

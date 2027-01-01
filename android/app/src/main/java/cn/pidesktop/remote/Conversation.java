@@ -5,18 +5,46 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.TreeMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** In-memory, per-session view of the public transcript. Expanded command text is kept outside this model. */
 final class Conversation {
     private static final int MAX_SWARM_STEPS = 24;
+    private static final int MAX_PLAN_STEPS = 64;
+    private static final Pattern MCP_DBL_RE = Pattern.compile("^mcp__([^_].*?)__(.+)$");
+    private static final Pattern MCP_DOT_RE = Pattern.compile("^mcp[_-]([^.]+)\\.(.+)$");
+    private static final Pattern SECRET_TARGET_RE = Pattern.compile("secret|token|password|api[-_]?key|pair=", Pattern.CASE_INSENSITIVE);
+    private static final String[] PREFERRED_TOOL_ARG_KEYS = {
+            "path", "Path", "TargetFile", "AbsolutePath", "DirectoryPath",
+            "command", "CommandLine", "pattern", "Pattern",
+            "file_path", "filePath", "directory", "query", "Query",
+            "url", "Url", "SearchPath", "source", "connection"
+    };
 
     record Picture(String path, String data, String mediaType) {}
 
-    record SwarmStep(String label, boolean running, boolean failed) {}
+    record SwarmStep(String toolCallId, String label, boolean running, boolean failed) {
+        SwarmStep(String label, boolean running, boolean failed) {
+            this("", label, running, failed);
+        }
+    }
+
+    /** Currently executing tool tracked by toolCallId so concurrent tools never clobber each other. */
+    record ActiveTool(String toolCallId, String toolName, String title, String kind, String target,
+                      String label, boolean hasCommand) {}
+
+    /** Live ACP task plan entry from acp_plan_update or liveTurn.plan. */
+    record PlanStep(String content, String status, String priority) {
+        boolean completed() { return "completed".equals(status); }
+        boolean inProgress() { return "in_progress".equals(status); }
+    }
 
     record Step(String ref, String label, int revision, boolean running, boolean failed, boolean stopped,
                 String summary, String target, long elapsedMs) {
@@ -74,26 +102,36 @@ final class Conversation {
 
     static final class Row {
         final boolean user, error, thinkingActive;
-        final String text, thinking, clientMsgId;
+        final String text, thinking, clientMsgId, entryId, rawText;
         final List<Picture> pictures;
         final List<String> attachments;
         final Commands commands;
         final long time, thinkingMs;
 
         Row(boolean user, boolean error, String text, List<Picture> pictures, long time) {
-            this(user, error, text, pictures, time, null, "");
+            this(user, error, text, pictures, time, null, "", "", "", Collections.emptyList());
         }
 
         Row(boolean user, boolean error, String text, List<Picture> pictures, long time, Commands commands) {
-            this(user, error, text, pictures, time, commands, "");
+            this(user, error, text, pictures, time, commands, "", "", "", Collections.emptyList());
         }
 
         Row(boolean user, boolean error, String text, List<Picture> pictures, long time, Commands commands,
             String clientMsgId) {
+            this(user, error, text, pictures, time, commands, clientMsgId, "", "", Collections.emptyList());
+        }
+
+        Row(boolean user, boolean error, String text, List<Picture> pictures, long time, Commands commands,
+            String clientMsgId, String entryId, String rawText, List<String> extraAttachments) {
             this.user = user;
             this.error = error;
-            this.attachments = user ? uploadedFiles(text) : Collections.emptyList();
-            if (!attachments.isEmpty()) text = text.substring(0, text.lastIndexOf(FILE_LIST)).trim();
+            List<String> parsedAttachments = user ? uploadedFiles(text) : Collections.emptyList();
+            if (!parsedAttachments.isEmpty()) text = text.substring(0, text.lastIndexOf(FILE_LIST)).trim();
+            if (user && parsedAttachments.isEmpty() && extraAttachments != null && !extraAttachments.isEmpty()) {
+                this.attachments = List.copyOf(extraAttachments);
+            } else {
+                this.attachments = parsedAttachments;
+            }
             this.text = user && (("[附件]".equals(text) && !attachments.isEmpty())
                     || ("[图片]".equals(text) && !pictures.isEmpty())) ? "" : text;
             this.pictures = pictures;
@@ -103,6 +141,8 @@ final class Conversation {
             this.thinkingActive = false;
             this.thinkingMs = 0;
             this.clientMsgId = clientMsgId == null ? "" : clientMsgId;
+            this.entryId = entryId == null ? "" : entryId;
+            this.rawText = rawText != null && !rawText.isEmpty() ? rawText : this.text;
         }
 
         /** A local message. Its attachments have names but no desktop paths yet. */
@@ -122,6 +162,8 @@ final class Conversation {
             thinkingActive = false;
             thinkingMs = 0;
             this.clientMsgId = clientMsgId == null ? "" : clientMsgId;
+            this.entryId = "";
+            this.rawText = this.text;
         }
 
         boolean hasThinking() { return !thinking.isEmpty() || thinkingActive; }
@@ -160,9 +202,12 @@ final class Conversation {
     String file;
     final ArrayList<Row> rows = new ArrayList<>();
     final ArrayList<SwarmStep> swarmSteps = new ArrayList<>();
+    final LinkedHashMap<String, ActiveTool> activeTools = new LinkedHashMap<>();
+    private final ArrayList<PlanStep> planStepsList = new ArrayList<>();
     MessageQueue queue = new MessageQueue();
     final LinkedHashMap<String, JSONObject> approvals = new LinkedHashMap<>();
     final TreeMap<Integer, StringBuilder> partial = new TreeMap<>();
+    private final TreeMap<Integer, ThinkingFilter.StreamFilter> partialFilters = new TreeMap<>();
     JSONArray models = new JSONArray(), levels = new JSONArray();
     JSONObject model = new JSONObject(), providers = new JSONObject(), kernels = new JSONObject();
     String cwd, title, backend, effort = "", issue = "", activity = "", selectionError = "";
@@ -177,6 +222,13 @@ final class Conversation {
     int historyVersion;
     private Row streaming;
     private boolean started, pendingText;
+    private int anonToolSeq;
+
+    /** Immutable snapshot of live ACP plan steps (from acp_plan_update or liveTurn.plan). */
+    List<PlanStep> planSteps() { return List.copyOf(planStepsList); }
+
+    /** Immutable snapshot of currently active tools keyed by toolCallId. */
+    List<ActiveTool> activeTools() { return List.copyOf(activeTools.values()); }
 
     Conversation(JSONObject summary) {
         file = summary.optString("file");
@@ -248,7 +300,135 @@ final class Conversation {
         };
     }
 
-    /** Concise human-readable label for Antigravity ACP, Codex, and Pi tool calls. */
+    /** Parsed MCP namespace (mcp__server__tool or mcp_server.tool). */
+    record McpTool(String server, String tool) {}
+
+    static McpTool parseMcpToolName(String name) {
+        if (name == null || name.isEmpty()) return null;
+        Matcher dbl = MCP_DBL_RE.matcher(name);
+        if (dbl.matches()) {
+            return new McpTool(dbl.group(1).replaceAll("[-_]+", " ").trim(), dbl.group(2));
+        }
+        Matcher dotted = MCP_DOT_RE.matcher(name);
+        if (dotted.matches()) {
+            return new McpTool(dotted.group(1).trim(), dotted.group(2));
+        }
+        return null;
+    }
+
+    private static String argText(Object value) {
+        if (value instanceof String s) return s.trim();
+        if (value instanceof JSONArray arr) {
+            for (int i = 0; i < arr.length(); i++) {
+                String item = arr.optString(i).trim();
+                if (!item.isEmpty()) return item;
+            }
+        }
+        return "";
+    }
+
+    private static String joinNonEmpty(String sep, String... parts) {
+        StringBuilder sb = new StringBuilder();
+        for (String p : parts) {
+            if (p == null || p.isEmpty()) continue;
+            if (sb.length() > 0) sb.append(sep);
+            sb.append(p);
+        }
+        return sb.toString();
+    }
+
+    /** Extract a safe, concise tool target from raw args (matching desktop tool-icons.js, incl. PascalCase keys). */
+    static String toolTargetFromArgs(JSONObject args, String toolName) {
+        if (args == null) return "";
+        String name = toolName == null ? "" : toolName.toLowerCase(Locale.ROOT).trim();
+        String raw = "";
+        switch (name) {
+            case "swarm" -> {
+                String targetName = argText(args.opt("name"));
+                if (targetName.isEmpty()) targetName = argText(args.opt("title"));
+                raw = joinNonEmpty(" ", argText(args.opt("action")), targetName);
+            }
+            case "post_message" -> raw = argText(args.opt("text"));
+            case "read_board" -> {
+                if (args.optBoolean("status")) raw = "status";
+                else if (args.has("since") && !args.isNull("since")) raw = "since #" + args.optString("since");
+                else {
+                    JSONArray seqs = args.optJSONArray("seqs");
+                    if (seqs != null && seqs.length() > 0) {
+                        StringBuilder sb = new StringBuilder("#");
+                        for (int i = 0; i < seqs.length(); i++) {
+                            if (i > 0) sb.append(",");
+                            sb.append(seqs.optString(i));
+                        }
+                        raw = sb.toString();
+                    }
+                }
+            }
+            case "database" -> raw = joinNonEmpty(" · ",
+                    argText(args.opt("source")), argText(args.opt("action")), argText(args.opt("table")));
+            case "ssh_exec" -> raw = joinNonEmpty(" · ",
+                    argText(args.opt("connection")), argText(args.opt("command")));
+            case "ssh_transfer" -> {
+                String p = argText(args.opt("remotePath"));
+                if (p.isEmpty()) p = argText(args.opt("localPath"));
+                raw = joinNonEmpty(" · ", argText(args.opt("connection")), argText(args.opt("direction")), p);
+            }
+            case "exit_plan_mode" -> { return ""; }
+            case "enter_plan_mode" -> raw = argText(args.opt("reason"));
+            default -> {
+                for (String key : PREFERRED_TOOL_ARG_KEYS) {
+                    String candidate = argText(args.opt(key));
+                    if (!candidate.isEmpty()) { raw = candidate; break; }
+                }
+            }
+        }
+        if (raw.isEmpty()) return "";
+        String cleaned = raw.replaceAll("[\\u0000-\\u001f\\u007f]+", " ").replaceAll("\\s+", " ").trim();
+        if (cleaned.isEmpty() || SECRET_TARGET_RE.matcher(cleaned).find()) return "";
+        return cleaned.length() > 90 ? cleaned.substring(0, 89) + "…" : cleaned;
+    }
+
+    private static String baseToolAction(String rawName) {
+        if (rawName == null || rawName.isEmpty()) return "";
+        String name = rawName.toLowerCase(Locale.ROOT).trim();
+        return switch (name) {
+            case "swarm" -> "蜂群调度";
+            case "post_message" -> "蜂群发帖";
+            case "read_board" -> "读取蜂群板";
+            case "swarm_wait" -> "等待蜂群回复";
+            case "run_workflow" -> "正在运行工作流";
+            case "view_file", "read_file", "view_file_outline", "view_code_item", "read",
+                    "read_text_file", "read_multiple_files", "read_many_files",
+                    "read_image", "view_image", "get_file_info" -> "正在查阅文件";
+            case "grep_search", "find_by_name", "list_dir", "list_directory", "list_files",
+                    "directory_tree", "search", "search_files", "search_code", "file_search",
+                    "glob", "grep", "find", "ls" -> "正在搜索代码";
+            case "write_to_file", "replace_file_content", "multi_replace_file_content",
+                    "apply_patch", "edit", "edit_file", "write", "write_file" -> "正在修改文件";
+            case "run_command", "command_status", "send_command_input", "bash", "shell",
+                    "exec", "exec_command", "pwsh", "powershell", "terminal" -> "正在执行命令";
+            case "manage_task" -> "正在管理后台任务";
+            case "schedule" -> "正在设置定时任务";
+            case "code", "run_code" -> "正在执行代码";
+            case "search_web", "read_url_content", "read_url", "web_search", "web_fetch",
+                    "fetch", "fetch_url" -> "正在检索资料";
+            case "generate_image" -> "正在生成图片";
+            case "describe_image" -> "正在识别图片";
+            case "window_debug", "browser" -> "正在操作浏览器";
+            case "database" -> "正在查询数据库";
+            case "ssh_exec", "ssh_list", "ssh_transfer", "remote_pc" -> "正在执行远程操作";
+            case "memory" -> "正在访问记忆";
+            case "todo", "todo_batch", "checklist" -> "正在更新任务";
+            case "artifact", "draw_diagram" -> "正在生成内容";
+            case "exit_plan_mode" -> "正在提交方案";
+            case "enter_plan_mode" -> "正在进入计划模式";
+            case "subagent", "pi_worker_list_models", "pi_worker_run", "pi_worker_start",
+                    "pi_worker_wait", "pi_worker_status", "pi_worker_message", "pi_worker_abort" -> "正在调度协作任务";
+            default -> "";
+        };
+    }
+
+    /** Concise human-readable label for Antigravity ACP, Codex, Pi, and MCP tool calls. */
     static String toolLabel(String toolName, String title, String kind, String target) {
         String cleanTarget = target == null ? "" : target.replaceAll("\\s+", " ").trim();
         if (cleanTarget.length() > 28) cleanTarget = cleanTarget.substring(0, 27) + "…";
@@ -257,30 +437,42 @@ final class Conversation {
             if (!cleanTarget.isEmpty() && !cleanTitle.contains(cleanTarget)) return cleanTitle + " · " + cleanTarget;
             return cleanTitle;
         }
-        String name = toolName == null ? "" : toolName.toLowerCase(Locale.ROOT).trim();
-        String base = switch (name) {
-            case "swarm" -> "蜂群调度";
-            case "post_message" -> "蜂群发帖";
-            case "read_board" -> "读取蜂群板";
-            case "swarm_wait" -> "等待蜂群回复";
-            case "view_file", "read_file", "view_file_outline", "view_code_item", "read" -> "正在查阅文件";
-            case "grep_search", "find_by_name", "list_dir", "search", "glob", "grep" -> "正在搜索代码";
-            case "write_to_file", "replace_file_content", "multi_replace_file_content", "apply_patch", "edit", "write" -> "正在修改文件";
-            case "run_command", "command_status", "send_command_input", "bash", "shell", "terminal" -> "正在执行命令";
-            case "search_web", "read_url_content", "web_search", "fetch_url" -> "正在检索资料";
-            default -> {
-                if (name.startsWith("browser_")) yield "正在操作浏览器";
-                if (name.startsWith("mcp_")) yield "正在调用工具";
-                yield switch (kind == null ? "" : kind.toLowerCase(Locale.ROOT)) {
-                    case "read" -> "正在查阅文件";
-                    case "search" -> "正在搜索代码";
-                    case "edit" -> "正在修改文件";
-                    case "execute" -> "正在执行命令";
-                    case "fetch" -> "正在检索资料";
-                    default -> "";
-                };
+        String raw = toolName == null ? "" : toolName.trim();
+        String base = baseToolAction(raw);
+        if (base.isEmpty() && !raw.isEmpty()) {
+            McpTool mcp = parseMcpToolName(raw);
+            if (mcp != null) {
+                base = baseToolAction(mcp.tool());
+                if (base.isEmpty()) {
+                    String inner = mcp.tool().toLowerCase(Locale.ROOT);
+                    if (inner.startsWith("browser_")) base = "正在操作浏览器";
+                    else if (inner.startsWith("ssh_")) base = "正在执行远程操作";
+                    else if (inner.startsWith("db_") || inner.contains("sql")) base = "正在查询数据库";
+                    else base = mcp.server().isEmpty() ? "正在调用工具" : "正在调用 " + mcp.server();
+                }
+            } else {
+                String lower = raw.toLowerCase(Locale.ROOT);
+                if (lower.startsWith("browser_")) base = "正在操作浏览器";
+                else if (lower.startsWith("ssh_")) base = "正在执行远程操作";
+                else if (lower.startsWith("db_")) base = "正在查询数据库";
+                else if (lower.startsWith("pi_worker_")) base = "正在调度协作任务";
+                else if (lower.startsWith("mcp_")) base = "正在调用工具";
+                else {
+                    int dot = raw.lastIndexOf('.');
+                    if (dot >= 0 && dot + 1 < raw.length()) base = baseToolAction(raw.substring(dot + 1));
+                }
             }
-        };
+        }
+        if (base.isEmpty()) {
+            base = switch (kind == null ? "" : kind.toLowerCase(Locale.ROOT)) {
+                case "read" -> "正在查阅文件";
+                case "search" -> "正在搜索代码";
+                case "edit" -> "正在修改文件";
+                case "execute" -> "正在执行命令";
+                case "fetch" -> "正在检索资料";
+                default -> "";
+            };
+        }
         if (base.isEmpty()) return cleanTarget;
         return cleanTarget.isEmpty() ? base : base + " · " + cleanTarget;
     }
@@ -364,19 +556,93 @@ final class Conversation {
         JSONObject history = bundle.optJSONObject("history");
         cursor = history != null ? history.optJSONObject("cursor") : null;
         hasMore = history != null && history.optBoolean("hasMore") && cursor != null;
-        partial.clear();
+        clearPartial();
+        activeTools.clear();
         swarmSteps.clear();
+        planStepsList.clear();
         pendingText = false;
         streaming = null;
         started = false;
         ArrayList<Row> nextRows = historyRows(array(bundle, "messages"));
         rows.clear();
         rows.addAll(nextRows);
+        JSONObject liveTurn = bundle.optJSONObject("liveTurn");
+        if (liveTurn != null) {
+            if (!state.has("isStreaming")) running = true;
+            hydrateLiveTurn(liveTurn);
+        } else if (bundle.has("plan")) {
+            applyPlan(bundle.optJSONArray("plan"));
+        }
         historyVersion++;
         syncQueue();
         approvals.clear();
         JSONArray list = array(payload, "interactions");
         for (int i = 0; i < list.length(); i++) approval(list.optJSONObject(i));
+    }
+
+    /** Hydrate mid-stream partial assistant reply, active tools, phase, and plan from liveTurn. */
+    private void hydrateLiveTurn(JSONObject liveTurn) {
+        if (liveTurn == null) return;
+        if (liveTurn.has("plan")) applyPlan(liveTurn.optJSONArray("plan"));
+        else if (liveTurn.has("entries")) applyPlan(liveTurn.optJSONArray("entries"));
+
+        JSONArray tools = liveTurn.optJSONArray("activeTools");
+        if (tools != null) {
+            for (int i = 0; i < tools.length(); i++) {
+                JSONObject t = tools.optJSONObject(i);
+                if (t == null) continue;
+                boolean hasCommand = t.has("command") && t.optJSONObject("command") != null;
+                if (hasCommand) activity(t.optJSONObject("command"));
+                String toolCallId = t.optString("toolCallId");
+                String toolName = t.optString("toolName");
+                String title = firstNonEmpty(t.optString("title"), t.optString("label"));
+                String kind = t.optString("kind");
+                String target = firstNonEmpty(t.optString("target"), toolTargetFromArgs(t.optJSONObject("args"), toolName));
+                String lbl = toolLabel(toolName, title, kind, target);
+                String key = toolCallId.isEmpty() ? ("live:" + i + ":" + toolName) : toolCallId;
+                activeTools.put(key, new ActiveTool(key, toolName, title, kind, target, lbl, hasCommand));
+                if (isSwarmTool(toolName)) {
+                    String swarmLabel = lbl.isEmpty() ? toolLabel(toolName, "", "", "") : lbl;
+                    recordSwarmStepStart(toolCallId, swarmLabel, false, false);
+                }
+            }
+        }
+
+        JSONObject liveMsg = liveTurn.optJSONObject("assistantMessage");
+        if (liveMsg != null) {
+            JSONArray cmds = liveMsg.optJSONArray("commands");
+            if (cmds != null) {
+                for (int i = 0; i < cmds.length(); i++) activity(cmds.optJSONObject(i));
+            }
+            Row liveRow = row(liveMsg);
+            if (liveRow != null && !liveRow.user) {
+                Row last = rows.isEmpty() ? null : rows.get(rows.size() - 1);
+                boolean duplicate = last != null && !last.user && liveRow.text.equals(last.text)
+                        && liveRow.pictures.equals(last.pictures)
+                        && (liveRow.time == 0 || last.time == liveRow.time);
+                if (!duplicate) {
+                    rows.add(liveRow);
+                    streaming = liveRow;
+                } else {
+                    streaming = last;
+                }
+                started = true;
+                if (!liveRow.text.isEmpty()) {
+                    int textIndex = liveTurn.optInt("textIndex", 0);
+                    partial.put(textIndex, new StringBuilder(liveRow.text));
+                    partialFilters.computeIfAbsent(textIndex, k -> new ThinkingFilter.StreamFilter()).process(liveRow.text);
+                }
+            }
+        }
+
+        if (!activeTools.isEmpty()) {
+            refreshActiveToolPhase();
+        } else {
+            String phase = liveTurn.optString("phase");
+            if (!phase.isEmpty() && streaming == null) {
+                applyTurnPhase(Wire.obj("phase", phase, "label", liveTurn.optString("phaseLabel")));
+            }
+        }
     }
 
     /** Protocol v3 two-phase hydration completion: apply settings/capabilities WITHOUT rebuilding transcript history. */
@@ -392,6 +658,17 @@ final class Conversation {
         ready = true;
         JSONObject settings = payload.optJSONObject("settings");
         if (settings != null) applySettings(settings);
+        if (payload.has("isStreaming")) {
+            running = payload.optBoolean("isStreaming");
+            if (!running) {
+                activeTools.clear();
+                clearTurnPhase();
+            }
+        }
+        JSONObject liveTurn = payload.optJSONObject("liveTurn");
+        if (liveTurn != null && running) {
+            hydrateLiveTurn(liveTurn);
+        }
         JSONObject caps = payload.optJSONObject("capabilities");
         if (caps != null) {
             if (caps.has("forkSupported")) forkSupported = caps.optBoolean("forkSupported");
@@ -427,6 +704,13 @@ final class Conversation {
         }
         if (settings.has("backend") && !settings.isNull("backend"))
             backend = settings.optString("backend", model.optString("provider", backend));
+        if (settings.has("isStreaming")) {
+            running = settings.optBoolean("isStreaming");
+            if (!running) {
+                activeTools.clear();
+                clearTurnPhase();
+            }
+        }
         if (settings.has("fastMode")) fastMode = settings.optBoolean("fastMode");
         if (settings.has("swarmMode")) swarmMode = settings.optBoolean("swarmMode");
         if (settings.has("swarmModeSupported")) swarmModeSupported = settings.optBoolean("swarmModeSupported");
@@ -457,9 +741,17 @@ final class Conversation {
         if (settings != null) applySettings(settings);
         else {
             // Also support flat fields from session_meta_update if sent directly.
-            if (payload.has("acpMode") || payload.has("model") || payload.has("thinkingLevel")
-                    || payload.has("swarmMode") || payload.has("swarmModeSupported")) applySettings(payload);
+            if (payload.has("permissionMode") || payload.has("acpMode") || payload.has("acpModes")
+                    || payload.has("model") || payload.has("thinkingLevel")
+                    || payload.has("planMode") || payload.has("fastMode") || payload.has("fullAccess")
+                    || payload.has("swarmMode") || payload.has("swarmModeSupported")
+                    || payload.has("isStreaming")) applySettings(payload);
         }
+    }
+
+    private void clearPartial() {
+        partial.clear();
+        partialFilters.clear();
     }
 
     private void clearTurnPhase() {
@@ -468,43 +760,133 @@ final class Conversation {
         phaseLabel = "";
     }
 
-    private void recordSwarmStepStart(String label, boolean fromTurnPhase, boolean updateOnly) {
+    private static String firstNonEmpty(String a, String b) {
+        if (a != null && !a.trim().isEmpty()) return a.trim();
+        return b == null ? "" : b.trim();
+    }
+
+    private void applyPlan(JSONArray entries) {
+        planStepsList.clear();
+        if (entries == null) return;
+        for (int i = 0; i < entries.length() && planStepsList.size() < MAX_PLAN_STEPS; i++) {
+            JSONObject item = entries.optJSONObject(i);
+            if (item == null) continue;
+            String content = item.optString("content").trim();
+            if (content.isEmpty()) continue;
+            String rawStatus = item.optString("status", "pending").toLowerCase(Locale.ROOT).trim();
+            String status = switch (rawStatus) {
+                case "in_progress", "completed", "pending" -> rawStatus;
+                default -> "pending";
+            };
+            String rawPriority = item.optString("priority", "medium").toLowerCase(Locale.ROOT).trim();
+            String priority = switch (rawPriority) {
+                case "high", "medium", "low" -> rawPriority;
+                default -> "medium";
+            };
+            planStepsList.add(new PlanStep(content, status, priority));
+        }
+    }
+
+    private void refreshActiveToolPhase() {
+        ActiveTool latest = null;
+        for (ActiveTool t : activeTools.values()) latest = t;
+        if (latest == null) {
+            activity = "";
+            if ("tool".equals(turnPhase)) {
+                turnPhase = "";
+                phaseLabel = "";
+            }
+            return;
+        }
+        String lbl = latest.label();
+        if (lbl.isEmpty()) {
+            lbl = activeTools.size() > 1 ? "正在执行 " + activeTools.size() + " 项工具" : "正在执行工具";
+        }
+        turnPhase = "tool";
+        phaseLabel = lbl;
+        activity = latest.hasCommand() ? "" : lbl;
+    }
+
+    private String resolveActiveToolKey(String toolCallId, String toolName, boolean createNew) {
+        if (toolCallId != null && !toolCallId.isEmpty()) return toolCallId;
+        String cleanName = toolName == null ? "" : toolName.trim();
+        if (!createNew) {
+            String matched = null;
+            for (Map.Entry<String, ActiveTool> entry : activeTools.entrySet()) {
+                if (cleanName.isEmpty() || cleanName.equals(entry.getValue().toolName())) {
+                    matched = entry.getKey();
+                }
+            }
+            if (matched != null) return matched;
+        }
+        return "anon:" + (++anonToolSeq) + ":" + cleanName;
+    }
+
+    private void recordSwarmStepStart(String toolCallId, String label, boolean fromTurnPhase, boolean updateOnly) {
         String clean = label == null ? "" : label.trim();
         if (clean.isEmpty()) return;
+        String id = toolCallId == null ? "" : toolCallId.trim();
+        if (!id.isEmpty()) {
+            for (int i = swarmSteps.size() - 1; i >= 0; i--) {
+                SwarmStep existing = swarmSteps.get(i);
+                if (id.equals(existing.toolCallId())) {
+                    if (existing.running()) {
+                        if (existing.label().equals(clean)) return;
+                        if (!fromTurnPhase || clean.length() > existing.label().length()) {
+                            swarmSteps.set(i, new SwarmStep(id, clean, true, false));
+                        }
+                    }
+                    return;
+                }
+            }
+            swarmSteps.add(new SwarmStep(id, clean, true, false));
+            while (swarmSteps.size() > MAX_SWARM_STEPS) swarmSteps.remove(0);
+            return;
+        }
         if (!swarmSteps.isEmpty()) {
             SwarmStep last = swarmSteps.get(swarmSteps.size() - 1);
             if (last.running()) {
                 if (last.label().equals(clean)) return;
                 if (updateOnly) {
-                    swarmSteps.set(swarmSteps.size() - 1, new SwarmStep(clean, true, false));
+                    swarmSteps.set(swarmSteps.size() - 1, new SwarmStep(last.toolCallId(), clean, true, false));
                     return;
                 }
                 if (fromTurnPhase) {
                     if (clean.length() > last.label().length() && clean.startsWith(last.label())) {
-                        swarmSteps.set(swarmSteps.size() - 1, new SwarmStep(clean, true, false));
+                        swarmSteps.set(swarmSteps.size() - 1, new SwarmStep(last.toolCallId(), clean, true, false));
                     }
                     return;
                 }
             }
         }
-        swarmSteps.add(new SwarmStep(clean, true, false));
+        swarmSteps.add(new SwarmStep("", clean, true, false));
         while (swarmSteps.size() > MAX_SWARM_STEPS) swarmSteps.remove(0);
     }
 
-    private void completeSwarmStep(String label, boolean failed) {
+    private void completeSwarmStep(String toolCallId, String label, boolean failed) {
+        String id = toolCallId == null ? "" : toolCallId.trim();
+        if (!id.isEmpty()) {
+            for (int i = swarmSteps.size() - 1; i >= 0; i--) {
+                SwarmStep s = swarmSteps.get(i);
+                if (s.running() && id.equals(s.toolCallId())) {
+                    swarmSteps.set(i, new SwarmStep(id, s.label(), false, failed));
+                    return;
+                }
+            }
+        }
         String clean = label == null ? "" : label.trim();
         for (int i = swarmSteps.size() - 1; i >= 0; i--) {
             SwarmStep s = swarmSteps.get(i);
             if (!s.running()) continue;
             if (clean.isEmpty() || s.label().equals(clean) || s.label().startsWith(clean)) {
-                swarmSteps.set(i, new SwarmStep(s.label(), false, failed));
+                swarmSteps.set(i, new SwarmStep(s.toolCallId(), s.label(), false, failed));
                 return;
             }
         }
         for (int i = swarmSteps.size() - 1; i >= 0; i--) {
             SwarmStep s = swarmSteps.get(i);
             if (s.running()) {
-                swarmSteps.set(i, new SwarmStep(s.label(), false, failed));
+                swarmSteps.set(i, new SwarmStep(s.toolCallId(), s.label(), false, failed));
                 return;
             }
         }
@@ -610,15 +992,23 @@ final class Conversation {
         StringBuilder text = new StringBuilder();
         List<Picture> pictures = Collections.emptyList();
         Object content = m.opt("content");
-        if (content instanceof String s) text.append(s);
+        ThinkingFilter.State filterState = user ? null : new ThinkingFilter.State();
+        if (content instanceof String s) {
+            text.append(user ? ThinkingFilter.stripDcpTags(s) : ThinkingFilter.strip(s, filterState));
+        }
         if (content instanceof JSONArray parts) {
             for (int i = 0; i < parts.length(); i++) {
                 JSONObject part = parts.optJSONObject(i);
                 if (part == null) continue;
                 String partType = part.optString("type");
                 if ("text".equals(partType)) {
-                    if (text.length() > 0) text.append("\n\n");
-                    text.append(part.optString("text"));
+                    String rawPart = part.optString("text");
+                    String cleanedPart = user ? ThinkingFilter.stripDcpTags(rawPart)
+                            : ThinkingFilter.strip(rawPart, filterState);
+                    if (!cleanedPart.isEmpty()) {
+                        if (text.length() > 0) text.append("\n\n");
+                        text.append(cleanedPart);
+                    }
                 } else if ("image".equals(partType) || "remoteImage".equals(partType)) {
                     String data = part.optString("data");
                     String path = part.optString("path");
@@ -634,10 +1024,26 @@ final class Conversation {
         String failure = m.optString("errorMessage");
         if (!failure.isEmpty()) text.append("\n").append(failure);
         String clean = text.toString().trim();
-        if (clean.isEmpty() && pictures.isEmpty()) return null;
+        List<String> extraAttachments = Collections.emptyList();
+        if (user && m.has("attachments")) {
+            JSONArray att = m.optJSONArray("attachments");
+            if (att != null && att.length() > 0) {
+                extraAttachments = new ArrayList<>(att.length());
+                for (int i = 0; i < att.length(); i++) {
+                    String name = att.optString(i).trim();
+                    if (!name.isEmpty()) extraAttachments.add(name);
+                }
+            }
+        }
+        if (clean.isEmpty() && pictures.isEmpty() && extraAttachments.isEmpty()) return null;
         String cid = eventClientMsgId != null && !eventClientMsgId.isEmpty()
                 ? eventClientMsgId : m.optString("clientMsgId");
-        return new Row(user, !failure.isEmpty(), clean, pictures, m.optLong("timestamp"), null, cid);
+        JSONObject selector = m.optJSONObject("remoteSelector");
+        String entryId = firstNonEmpty(m.optString("__historyEntryId"),
+                selector != null ? selector.optString("entryId") : "");
+        String rawText = selector != null ? selector.optString("rawText") : "";
+        return new Row(user, !failure.isEmpty(), clean, pictures, m.optLong("timestamp"), null,
+                cid, entryId, rawText, extraAttachments);
     }
 
     private void approval(JSONObject event) {
@@ -663,16 +1069,18 @@ final class Conversation {
         int index = change.optInt("contentIndex");
         switch (change.optString("type")) {
             case "text_start" -> {
-                clearTurnPhase();
                 partial.put(index, new StringBuilder());
+                partialFilters.put(index, new ThinkingFilter.StreamFilter());
             }
             case "text_delta" -> {
                 String chunk = change.optString("delta");
-                if (!chunk.isEmpty()) clearTurnPhase();
                 partial.computeIfAbsent(index, k -> new StringBuilder()).append(chunk);
             }
             case "text_end" -> {
-                if (change.opt("content") instanceof String content) partial.put(index, new StringBuilder(content));
+                if (change.opt("content") instanceof String content) {
+                    partial.put(index, new StringBuilder(content));
+                    partialFilters.put(index, new ThinkingFilter.StreamFilter());
+                }
             }
             default -> { return; }
         }
@@ -683,11 +1091,13 @@ final class Conversation {
         if (message == null) return true;
         Object content = message.opt("content");
         if (content == null || content == JSONObject.NULL) return true;
-        if (content instanceof String s) return s.trim().isEmpty();
+        if (content instanceof String s) return ThinkingFilter.strip(s).trim().isEmpty();
         if (content instanceof JSONArray parts) {
+            ThinkingFilter.State st = new ThinkingFilter.State();
             for (int i = 0; i < parts.length(); i++) {
                 JSONObject p = parts.optJSONObject(i);
-                if (p != null && "text".equals(p.optString("type")) && !p.optString("text").trim().isEmpty())
+                if (p != null && "text".equals(p.optString("type"))
+                        && !ThinkingFilter.strip(p.optString("text"), st).trim().isEmpty())
                     return false;
             }
             return true;
@@ -697,8 +1107,22 @@ final class Conversation {
 
     private String accumulatedText() {
         if (partial.isEmpty()) return "";
-        return partial.size() == 1 ? partial.firstEntry().getValue().toString()
-                : String.join("\n\n", partial.values());
+        if (partial.size() == 1) {
+            Map.Entry<Integer, StringBuilder> entry = partial.firstEntry();
+            ThinkingFilter.StreamFilter filter = partialFilters.computeIfAbsent(
+                    entry.getKey(), k -> new ThinkingFilter.StreamFilter());
+            return filter.process(entry.getValue().toString());
+        }
+        StringBuilder joined = new StringBuilder();
+        for (Map.Entry<Integer, StringBuilder> entry : partial.entrySet()) {
+            ThinkingFilter.StreamFilter filter = partialFilters.computeIfAbsent(
+                    entry.getKey(), k -> new ThinkingFilter.StreamFilter());
+            String part = filter.process(entry.getValue().toString());
+            if (part.isEmpty()) continue;
+            if (joined.length() > 0) joined.append("\n\n");
+            joined.append(part);
+        }
+        return joined.toString();
     }
 
     // Keep token deltas in their builders until the next paint or message boundary.
@@ -706,13 +1130,18 @@ final class Conversation {
         if (!pendingText) return;
         pendingText = false;
         String text = accumulatedText();
-        if (!text.isEmpty()) {
+        if (!text.trim().isEmpty()) {
+            clearTurnPhase();
             update(new Row(false, false, text, Collections.emptyList(), 0, null, ""));
         }
     }
 
     private void applyTurnPhase(JSONObject e) {
         String phase = e.optString("phase");
+        if ("ready".equals(phase)) {
+            if (activeTools.isEmpty()) clearTurnPhase();
+            return;
+        }
         if ("thinking".equals(phase) || "responding".equals(phase)) {
             turnPhase = phase;
             phaseLabel = "";
@@ -722,6 +1151,7 @@ final class Conversation {
         String label = e.optString("label");
         String toolName = e.optString("toolName");
         String target = e.optString("target");
+        String toolCallId = e.optString("toolCallId");
         int count = e.optInt("count");
         turnPhase = phase;
         String resolved = label;
@@ -733,13 +1163,16 @@ final class Conversation {
                 }
                 case "retrying" -> count > 0 ? "正在重试（第 " + count + " 次）…" : "正在重试…";
                 case "compacting" -> "正在整理上下文…";
+                case "connecting" -> "正在连接 Antigravity…";
+                case "loading_session" -> "正在加载会话…";
+                case "waiting" -> "等待确认…";
                 default -> "";
             };
         }
         phaseLabel = resolved;
         activity = resolved;
         if ("tool".equals(phase) && isSwarmTool(toolName) && !resolved.isEmpty()) {
-            recordSwarmStepStart(resolved, true, false);
+            recordSwarmStepStart(toolCallId, resolved, true, false);
         }
     }
 
@@ -756,8 +1189,14 @@ final class Conversation {
             return;
         }
         flushText();
-        if ("turn_phase".equals(type)) {
+        if ("turn_phase".equals(type) || "acp_phase".equals(type)) {
             applyTurnPhase(e);
+            return;
+        }
+        if ("acp_plan_update".equals(type)) {
+            JSONArray entries = e.optJSONArray("entries");
+            if (entries == null) entries = e.optJSONArray("plan");
+            applyPlan(entries);
             return;
         }
         if ("session_meta_update".equals(type)) {
@@ -765,27 +1204,39 @@ final class Conversation {
             return;
         }
         if (type.startsWith("tool_execution_")) {
-            boolean hasCommand = e.has("command");
+            boolean hasCommand = e.has("command") && e.optJSONObject("command") != null;
             if (hasCommand) activity(e.optJSONObject("command"));
+            String toolCallId = e.optString("toolCallId");
             String toolName = e.optString("toolName");
+            String title = firstNonEmpty(e.optString("title"), e.optString("label"));
+            String kind = e.optString("kind");
+            String target = firstNonEmpty(e.optString("target"), toolTargetFromArgs(e.optJSONObject("args"), toolName));
             if ("tool_execution_end".equals(type)) {
+                String key = resolveActiveToolKey(toolCallId, toolName, false);
+                activeTools.remove(key);
                 if (isSwarmTool(toolName)) {
-                    String endLbl = toolLabel(toolName, e.optString("title"), e.optString("kind"), e.optString("target"));
-                    completeSwarmStep(endLbl, e.optBoolean("isError"));
+                    String endLbl = toolLabel(toolName, title, kind, target);
+                    completeSwarmStep(toolCallId, endLbl, e.optBoolean("isError"));
                 }
-                activity = "";
-                if ("tool".equals(turnPhase)) { turnPhase = ""; phaseLabel = ""; }
+                refreshActiveToolPhase();
             } else {
-                String lbl = toolLabel(toolName, e.optString("title"), e.optString("kind"), e.optString("target"));
-                if (!lbl.isEmpty()) {
+                boolean isUpdate = "tool_execution_update".equals(type);
+                String lbl = toolLabel(toolName, title, kind, target);
+                String key = resolveActiveToolKey(toolCallId, toolName, !isUpdate);
+                ActiveTool prev = activeTools.get(key);
+                String effectiveLabel = !lbl.isEmpty() ? lbl : (prev != null ? prev.label() : "");
+                boolean effectiveHasCmd = hasCommand || (prev != null && prev.hasCommand());
+                activeTools.put(key, new ActiveTool(key, toolName, title, kind, target, effectiveLabel, effectiveHasCmd));
+                if (!effectiveLabel.isEmpty()) {
                     turnPhase = "tool";
-                    phaseLabel = lbl;
+                    phaseLabel = effectiveLabel;
                 }
                 if (isSwarmTool(toolName)) {
-                    recordSwarmStepStart(lbl.isEmpty() ? toolLabel(toolName, "", "", "") : lbl,
-                            false, "tool_execution_update".equals(type));
+                    recordSwarmStepStart(toolCallId,
+                            effectiveLabel.isEmpty() ? toolLabel(toolName, "", "", "") : effectiveLabel,
+                            false, isUpdate);
                 }
-                activity = hasCommand ? "" : lbl;
+                activity = effectiveHasCmd ? "" : effectiveLabel;
             }
             return;
         }
@@ -797,7 +1248,9 @@ final class Conversation {
                 running = true;
                 lastAborted = false;
                 clearTurnPhase();
+                activeTools.clear();
                 swarmSteps.clear();
+                planStepsList.clear();
                 queue.turnStarted();
             }
             case "agent_end", "agent_settled", "__rpc_exit__" -> {
@@ -807,8 +1260,10 @@ final class Conversation {
                 if (!"agent_end".equals(type)) queue.turnEnded();
                 stopActivities();
                 clearTurnPhase();
+                activeTools.clear();
                 swarmSteps.clear();
-                partial.clear();
+                if (!"agent_end".equals(type)) planStepsList.clear();
+                clearPartial();
                 streaming = null;
                 started = false;
             }
@@ -817,14 +1272,16 @@ final class Conversation {
                 if (message == null) return;
                 if ("assistant".equals(message.optString("role"))) {
                     if ("message_start".equals(type) || !started) {
-                        partial.clear();
+                        clearPartial();
                         if ("message_start".equals(type)) streaming = null;
                         started = true;
                     }
                     Row parsed = row(message);
                     boolean deltaComplete = "message_end".equals(type)
                             && (e.optBoolean("deltaComplete") || message.optBoolean("deltaComplete"));
-                    if (deltaComplete && hasEmptyTextContent(message)) {
+                    boolean emptyContent = hasEmptyTextContent(message);
+                    if ("message_end".equals(type) && emptyContent
+                            && (deltaComplete || (streaming != null && !streaming.text.isEmpty() && !message.optString("errorMessage").isEmpty()))) {
                         String text = streaming != null && !streaming.text.isEmpty() ? streaming.text : accumulatedText();
                         String failure = message.optString("errorMessage");
                         if (!failure.isEmpty()) text = text.isEmpty() ? failure : text + "\n" + failure;
@@ -839,7 +1296,7 @@ final class Conversation {
                         update(parsed);
                     }
                     if ("message_end".equals(type)) {
-                        partial.clear();
+                        clearPartial();
                         streaming = null;
                         started = false;
                     }

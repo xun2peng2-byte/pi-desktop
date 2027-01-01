@@ -15,7 +15,13 @@ function createWorkerServices({ app, ipcMain, configStore, resolvePiCli, codexKe
       const isFullAccess = () => !verifier && configStore.getFullAccess();
       if (kernel === "codex") return new (require("./codex-adapter").CodexAdapter)({ sessionsRoot, codexKernel, isFullAccess });
       if (kernel === "antigravity-acp") return new AntigravityAcpAdapter({
-        sessionsRoot, binaryPath: antigravityAcp.resolveBinary(), permissionMode: verifier ? "plan" : "default", isFullAccess,
+        sessionsRoot,
+        binaryPath: antigravityAcp.resolveBinary(),
+        permissionMode: verifier ? "plan" : "default",
+        isFullAccess,
+        acpHost: antigravityAcp.host || null,
+        antigravityAcp,
+        lazyOpen: false,
       });
       return new PiRpcClient();
     },

@@ -150,6 +150,17 @@ function inspectorMergeStatus(previous, next) {
 }
 
 function inspectorTasks() {
+  if (typeof activePlanTasks === "function") {
+    const active = activePlanTasks();
+    if (active && Array.isArray(active.tasks)) return active.tasks;
+  }
+  const acpPlan = state.acpPlan;
+  if (Array.isArray(acpPlan) && acpPlan.length && (!state.acpPlanFile || !state.activeFile || state.acpPlanFile === state.activeFile)) {
+    return typeof normalizeAcpPlanEntries === "function" ? normalizeAcpPlanEntries(acpPlan) : acpPlan;
+  }
+  if (acpPlan && Array.isArray(acpPlan.tasks) && acpPlan.tasks.length && (!acpPlan.file || !state.activeFile || acpPlan.file === state.activeFile)) {
+    return acpPlan.tasks;
+  }
   return state.todo && Array.isArray(state.todo.tasks)
     ? state.todo.tasks.filter((task) => task.status !== "deleted")
     : [];
@@ -473,15 +484,23 @@ function inspectorToolStatus(block) {
 
 function inspectorToolHeadHtml(block) {
   const status = inspectorToolStatus(block);
-  const keyArg = isTodoTool(block.name) ? todoKeyArg(block.args) : toolKeyArg(block.args, block.name);
+  const keyArg = (isTodoTool(block.name) ? todoKeyArg(block.args) : toolKeyArg(block.args, block.name))
+    || block.target
+    || (Array.isArray(block.locations) && block.locations[0]?.path)
+    || "";
   const meta = [keyArg ? clipRowText(keyArg, 72) : "", toolRowMeta(block.name, block)].filter(Boolean);
+  const mcpInfo = typeof parseMcpToolName === "function" ? parseMcpToolName(block.name) : null;
+  const mcpPill = mcpInfo ? `<span class="tool-mcp-pill">${escapeHtml(mcpInfo.server)}</span>` : "";
+  const exitPill = block.exitCode != null && block.exitCode !== 0
+    ? `<span class="tool-exit-pill">exit ${escapeHtml(String(block.exitCode))}</span>`
+    : "";
   return `<div class="session-inspector-tool">` +
     '<button type="button" class="session-inspector-activity-back" data-inspector-action="activity">‹ 返回活动</button>' +
     `<div class="session-inspector-tool-head">` +
     `<span class="session-inspector-tool-icon" aria-hidden="true">${toolIconSvg(toolIconName(block.name))}</span>` +
     `<span class="session-inspector-tool-copy">` +
-    `<span class="session-inspector-tool-title">${escapeHtml(toolRowLabel(block.name))}` +
-    `<span class="session-inspector-tool-status ${status.cls}">${status.glyph}${status.text}</span></span>` +
+    `<span class="session-inspector-tool-title">${escapeHtml(toolRowLabel(block.name))}${mcpPill}` +
+    `<span class="session-inspector-tool-status ${status.cls}">${status.glyph}${status.text}</span>${exitPill}</span>` +
     (meta.length ? `<span class="session-inspector-tool-meta" data-tip="${escapeHtml(meta.join(" · "))}">${escapeHtml(meta.join(" · "))}</span>` : "") +
     `</span>` +
     `<button type="button" class="session-inspector-tool-copy-btn" data-inspector-tool-copy data-tip="复制本次操作详情" aria-label="复制本次操作详情">${INSPECTOR_TOOL_COPY_ICON}</button>` +
@@ -832,6 +851,25 @@ els.sessionInspectorBody.addEventListener("click", async (event) => {
   if (event.target.closest("[data-inspector-tool-copy]")) {
     const body = els.sessionInspectorBody.querySelector(".session-inspector-tool-body");
     if (body) await copyText(body.textContent || "", "详情已复制");
+    return;
+  }
+  const toolCopyBtn = event.target.closest("[data-tool-copy-output]");
+  if (toolCopyBtn) {
+    const out = els.sessionInspectorBody.querySelector(".session-inspector-tool-body .tool-output");
+    if (out && out.textContent) await copyText(out.textContent, "输出已复制");
+    return;
+  }
+  const toolTailBtn = event.target.closest("[data-tool-tail]");
+  if (toolTailBtn) {
+    const out = els.sessionInspectorBody.querySelector(".session-inspector-tool-body .tool-output");
+    if (out) out.scrollTop = out.scrollHeight;
+    return;
+  }
+  const toolFpBtn = event.target.closest("[data-tool-fp-open]");
+  if (toolFpBtn && window.FilePreviewDock) {
+    const target = toolFpBtn.dataset.toolFpOpen;
+    const line = Number(toolFpBtn.dataset.fpLine) || null;
+    if (target) await FilePreviewDock.open({ path: target, cwd: state.cwd || "", line, source: toolFpBtn.hasAttribute("data-fp-source") });
     return;
   }
   const fileButton = event.target.closest("[data-inspector-file], [data-inspector-preview]");

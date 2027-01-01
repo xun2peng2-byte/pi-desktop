@@ -22,9 +22,9 @@ import static cn.pidesktop.remote.Ui.M;
 import static cn.pidesktop.remote.Ui.W;
 import static cn.pidesktop.remote.UsageReport.number;
 
-/** A computer-wide usage sheet. Queries are explicit and scoped to this dialog's lifetime. */
+/** A computer-wide usage sheet styled to the ChatGPT bottom-sheet design system. */
 final class UsagePanel {
-    private static final int BUTTON_HEIGHT = 42, BAR_HEIGHT = 62, BUCKET_WIDTH = 52;
+    private static final int BUTTON_HEIGHT = 38, BAR_HEIGHT = 64, BUCKET_WIDTH = 52;
     private final Ui u;
     private final Ui.Sheet sheet;
     private final String host;
@@ -42,12 +42,12 @@ final class UsagePanel {
         this.query = query;
         sheet = ui.new Sheet("用量统计");
         LinearLayout body = sheet.body;
-        u.pad(body, 8, 0);
         LinearLayout heading = u.add(body, u.row(), M, W);
-        status = u.add(heading, u.label(host, 13, u.muted, false), 0, W, 1);
-        refresh = u.add(heading, u.action("refresh", "刷新用量", () -> load(range)), BUTTON_HEIGHT, BUTTON_HEIGHT);
+        u.pad(heading, 4, 0, 0, 8);
+        status = u.add(heading, u.label(host, 13, u.textSecondary, false), 0, W, 1);
+        refresh = u.add(heading, u.action("refresh", "刷新用量", () -> load(range)), 40, 40);
         ranges = u.add(body, u.row(), M, W);
-        ranges.setBackground(u.shape(u.soft, 16, 0));
+        ranges.setBackground(u.card(u.surface, 19, u.hairline));
         u.pad(ranges, 3, 3);
         content = u.add(body, u.col(), M, W);
         u.margin(content, 0, 14, 0, 0);
@@ -70,14 +70,16 @@ final class UsagePanel {
         ranges.removeAllViews();
         for (UsageReport.Range choice : UsageReport.Range.values()) {
             tab(ranges, choice.label, choice == range).setOnClickListener(v -> {
-                if (choice != range) load(choice);
+                if (choice != range) {
+                    u.hapticTap(v);
+                    load(choice);
+                }
             });
         }
         u.enable(refresh, false);
-        // Keep the time selector under the finger while the new report is loading.
         content.setMinimumHeight(content.getHeight());
         content.removeAllViews();
-        note("正在读取电脑上的用量…", u.muted);
+        note("正在读取电脑上的用量…", u.textSecondary);
         query.accept(range.id, result -> {
             if (!sheet.dialog.isShowing() || request != id) return;
             u.enable(refresh, true);
@@ -100,7 +102,7 @@ final class UsagePanel {
             status.setText(u.a.getString(R.string.usage_updated, host, time));
             if (!report.incomplete.isEmpty()) note("未能读取 " + report.incomplete + "，统计可能不完整。", u.warn);
             if (report.requests == 0) {
-                note("所选时间内没有可显示的请求。", u.muted);
+                note("所选时间内没有可显示的请求。", u.textSecondary);
                 return;
             }
             overview(report);
@@ -112,46 +114,43 @@ final class UsagePanel {
         }
     }
 
-    /** Keep retry beside the error instead of navigating out of the sheet. */
     private void failure(String reason) {
         note(reason, u.danger);
-        u.add(content, u.button("重新读取", false, () -> load(range)), M, BUTTON_HEIGHT);
+        u.add(content, u.button("重新读取", false, () -> load(range)), M, W);
     }
 
-    /** Shared segmented range and breakdown controls, with equal-width hit targets. */
     private TextView tab(LinearLayout parent, String title, boolean active) {
-        TextView view = u.add(parent, u.label(title, 14, active ? u.accent : u.muted, active), 0, BUTTON_HEIGHT, 1);
+        TextView view = u.add(parent, u.label(title, 13.5f, active ? u.ink : u.textSecondary, active), 0, BUTTON_HEIGHT, 1);
         view.setGravity(Gravity.CENTER);
         highlight(view, active);
         return view;
     }
 
-    /** Synchronize selection, color and typography for visual and accessibility feedback. */
     private void highlight(TextView view, boolean active) {
         view.setSelected(active);
-        view.setBackground(u.ripple(active ? u.bg : 0, 13, 0));
-        view.setTextColor(active ? u.accent : u.muted);
+        int activeFill = u.dark ? 0xFF333333 : u.surfaceElevated;
+        view.setBackground(u.ripple(active ? activeFill : 0, 16, active && !u.dark ? u.hairline : 0));
+        view.setTextColor(active ? u.ink : u.textSecondary);
         view.setTypeface(Typeface.create(active ? "sans-serif-medium" : "sans-serif", Typeface.NORMAL));
     }
 
-    /** Lead with the token total, then the request and billing context. */
     private void overview(UsageReport report) {
         LinearLayout box = u.add(content, u.col(), M, W);
-        box.setBackground(u.shape(u.tint, 18, 0));
+        box.setBackground(u.card(u.accentTint, 16, u.accentBorder));
         u.pad(box, 16, 14);
-        u.add(box, u.label("Token 总量", 13, u.accent, true), M, W);
+        u.add(box, u.label("Token 总量", 12.5f, u.accentChipText, true), M, W);
+        u.gap(box, 4);
         u.add(box, u.text(number(report.total), 28, u.ink, true), M, W);
-        u.gap(box, 10);
+        u.gap(box, 12);
         LinearLayout row = u.add(box, u.row(), M, W);
         metric(row, "请求次数", number(report.requests));
         metric(row, "成功率", report.successRate);
         metric(row, "估算费用", report.price);
-        u.gap(content, 14);
+        u.gap(content, 12);
         pair(new Metric("输入", report.input), new Metric("输出", report.output));
         pair(new Metric("缓存读取", report.read), new Metric("缓存写入", report.write));
     }
 
-    /** Show latency separately from throughput and distinguish estimates from measured speeds. */
     private void performance(UsageReport report) {
         title("请求表现");
         pair(new Metric("平均首字", report.first), new Metric("平均耗时", report.duration));
@@ -161,27 +160,24 @@ final class UsagePanel {
 
     private record Metric(String name, String value) {}
 
-    /** Lay out equally sized values without truncating long token or currency totals. */
     private void pair(Metric left, Metric right) {
         LinearLayout row = u.add(content, u.row(), M, W);
-        u.pad(row, 6, 5);
+        u.pad(row, 4, 6);
         metric(row, left.name(), left.value());
         metric(row, right.name(), right.value());
     }
 
-    /** Each value can wrap independently at large system font sizes. */
     private void metric(LinearLayout parent, String name, String value) {
         LinearLayout col = u.add(parent, u.col(), 0, W, 1);
-        u.add(col, u.text(name, 12, u.muted, false), M, W);
+        u.add(col, u.text(name, 12, u.textSecondary, false), M, W);
         u.gap(col, 3);
         u.add(col, u.text(value, 15, u.ink, true), M, W);
     }
 
-    /** Show the latest period first in view. Tapping any bar reads its total. */
     private void chart(List<UsageReport.Bucket> buckets) {
         title("Token 趋势");
-        TextView selected = u.add(content, u.text("", 13, u.accent, true), M, W);
-        u.pad(selected, 6, 0);
+        TextView selected = u.add(content, u.text("", 12.5f, u.accent, true), M, W);
+        u.pad(selected, 4, 0, 4, 6);
         HorizontalScrollView scroll = u.add(content, new HorizontalScrollView(u.a), M, W);
         scroll.setFillViewport(true);
         LinearLayout bars = u.row();
@@ -191,42 +187,42 @@ final class UsagePanel {
         for (UsageReport.Bucket bucket : buckets) {
             int height = max == 0 ? 0 : (int) Math.round((double) BAR_HEIGHT * bucket.tokens() / max);
             LinearLayout column = bar(bars, bucket, height);
-            column.setOnClickListener(v -> selectBar(column, selected, bucket));
+            column.setOnClickListener(v -> {
+                u.hapticTap(v);
+                selectBar(column, selected, bucket);
+            });
         }
         int last = buckets.size() - 1;
         selectBar((LinearLayout) bars.getChildAt(last), selected, buckets.get(last));
         scroll.post(() -> scroll.scrollTo(bars.getWidth(), 0));
     }
 
-    /** Scale each bar against the highest bucket, keeping zero values empty. */
     private LinearLayout bar(LinearLayout bars, UsageReport.Bucket bucket, int height) {
         LinearLayout column = u.add(bars, u.col(), BUCKET_WIDTH, W, 1);
         column.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         column.setMinimumHeight(u.dp(BAR_HEIGHT + 28));
         column.setContentDescription(bucket.label() + "，" + number(bucket.tokens()) + " Token");
-        int size = bucket.tokens() > 0 ? Math.max(1, height) : 0;
+        int size = bucket.tokens() > 0 ? Math.max(2, height) : 0;
         View fill = u.add(column, new View(u.a), 20, size);
-        fill.setBackground(u.shape(u.accent, 5, 0));
-        fill.setAlpha(.42f);
+        fill.setBackground(u.topRounded(u.ok, 6));
+        fill.setAlpha(.4f);
         u.gap(column, 5);
         u.add(column, u.label(bucket.label(), 11, u.muted, false), W, W);
         return column;
     }
 
-    /** Update the highlight and accessible value without rebuilding the chart. */
     private void selectBar(LinearLayout column, TextView selected, UsageReport.Bucket bucket) {
-        if (selected.getTag() instanceof View old) old.setAlpha(.42f);
+        if (selected.getTag() instanceof View old) old.setAlpha(.4f);
         View fill = column.getChildAt(0);
         selected.setTag(fill);
         fill.setAlpha(1f);
         selected.setText(u.a.getString(R.string.usage_bucket, bucket.label(), number(bucket.tokens())));
     }
 
-    /** Reuse the same report when switching grouping dimensions. */
     private void breakdown(UsageReport report) {
         title("用量明细");
         LinearLayout tabs = u.add(content, u.row(), M, W);
-        tabs.setBackground(u.shape(u.soft, 16, 0));
+        tabs.setBackground(u.card(u.surface, 19, u.hairline));
         u.pad(tabs, 3, 3);
         LinearLayout rows = u.add(content, u.col(), M, W);
         List<List<UsageReport.Row>> groups = java.util.Arrays.asList(report.models, report.providers, report.agents);
@@ -235,6 +231,7 @@ final class UsagePanel {
             List<UsageReport.Row> group = groups.get(i);
             TextView button = tab(tabs, titles[i], i == 0);
             button.setOnClickListener(v -> {
+                u.hapticTap(v);
                 for (int n = 0; n < tabs.getChildCount(); n++) {
                     TextView child = (TextView) tabs.getChildAt(n);
                     highlight(child, child == button);
@@ -246,28 +243,29 @@ final class UsagePanel {
         note("按电脑当地时间统计。费用按电脑默认价格估算，不含用量面板的自定义单价。", u.muted);
     }
 
-    /** Render all groups in the same order as the host dashboard. */
     private void groupRows(LinearLayout rows, List<UsageReport.Row> groups) {
         rows.removeAllViews();
-        for (UsageReport.Row group : groups) {
+        for (int i = 0; i < groups.size(); i++) {
+            if (i > 0) u.add(rows, u.dividerView(), M, 1);
+            UsageReport.Row group = groups.get(i);
             LinearLayout row = u.add(rows, u.row(), M, W);
-            u.pad(row, 6, 12);
+            u.pad(row, 4, 12);
             LinearLayout info = u.add(row, u.col(), 0, W, 1);
-            u.add(info, u.text(group.name(), 14, u.ink, true), M, W);
+            u.add(info, u.text(group.name(), 14.5f, u.ink, true), M, W);
             u.gap(info, 3);
-            u.add(info, u.text(group.detail(), 12, u.muted, false), M, W);
-            u.gap(row, 6);
-            u.add(row, u.text(number(group.tokens()), 14, u.ink, true), W, W);
+            u.add(info, u.text(group.detail(), 12.5f, u.textSecondary, false), M, W);
+            u.gap(row, 8);
+            u.add(row, u.text(number(group.tokens()), 14.5f, u.ink, true), W, W);
         }
     }
 
     private void title(String value) {
-        TextView label = u.add(content, u.text(value, 16, u.ink, true), M, W);
-        u.pad(label, 6, 18, 0, 8);
+        TextView label = u.add(content, u.text(value, 15.5f, u.ink, true), M, W);
+        u.pad(label, 4, 18, 0, 8);
     }
 
     private void note(String value, int color) {
         TextView text = u.add(content, u.text(value, 13, color, false), M, W);
-        u.pad(text, 6, 10);
+        u.pad(text, 4, 10);
     }
 }

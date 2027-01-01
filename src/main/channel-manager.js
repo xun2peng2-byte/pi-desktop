@@ -37,6 +37,7 @@ function createChannelManager(deps) {
     antigravityAcp = null,
     getAcpSessionConfig = null,
     onAcpChannelActive = null,
+    onActiveSessionChanged = null,
     AsyncRevisionCache,
     isChannelBusy,
     isChannelIdle,
@@ -461,6 +462,7 @@ function createChannelManager(deps) {
         desktop, getSessionConfig: getAcpSessionConfig, permissionStore: deps.permissionStore,
         acpHost: antigravityAcp?.host || null,
         antigravityAcp,
+        detachIdleOnCrash: true,
       })
       : isCodex ? new CodexAdapter({ sessionsRoot: getSessionsRoot(), codexKernel, artifactBridge, desktop }) : new PiRpcClient();
     const channel = {
@@ -569,7 +571,7 @@ function createChannelManager(deps) {
       }
       const stateRes = await client.sendCommand({ type: "get_state" }, { timeoutMs: 30000 });
       if (!stateRes.success) throw new Error(stateRes.error || (isAcp ? "Antigravity ACP 启动失败" : "pi 启动失败"));
-      if (isAcp && antigravityAcp && typeof antigravityAcp.recordRuntimeSnapshot === "function") {
+      if (isAcp && client.remoteSessionReady && antigravityAcp && typeof antigravityAcp.recordRuntimeSnapshot === "function") {
         let models = Array.isArray(client.acpState?.models) && client.acpState.models.length
           ? client.acpState.models
           : null;
@@ -579,16 +581,14 @@ function createChannelManager(deps) {
             models = modelsRes.data.models;
           }
         }
-        if (models || client.remoteSessionReady) {
-          antigravityAcp.recordRuntimeSnapshot({
-            version: stateRes.data && stateRes.data.agentVersion ? stateRes.data.agentVersion : null,
-            models,
-            modes: Array.isArray(stateRes.data?.acpModes) ? stateRes.data.acpModes : null,
-            thinkingLevels: Array.isArray(client.acpState?.thinkingLevels) && client.acpState.thinkingLevels.length
-              ? client.acpState.thinkingLevels
-              : null,
-          });
-        }
+        antigravityAcp.recordRuntimeSnapshot({
+          version: stateRes.data && stateRes.data.agentVersion ? stateRes.data.agentVersion : null,
+          models,
+          modes: Array.isArray(stateRes.data?.acpModes) ? stateRes.data.acpModes : null,
+          thinkingLevels: Array.isArray(client.acpState?.thinkingLevels) && client.acpState.thinkingLevels.length
+            ? client.acpState.thinkingLevels
+            : null,
+        });
       }
       channel.sessionFile = stateRes.data.sessionFile || `ephemeral-${channel.id}`;
       channel.sessionId = stateRes.data.sessionId;
@@ -642,8 +642,16 @@ function createChannelManager(deps) {
     lastByProject.set(channel.cwd, channel.sessionFile);
     if (previous && previous !== channel) spares.releaseSpareIfRedundant(previous.cwd);
     spares.releaseSpareIfRedundant(channel.cwd);
-    if (channel.backend === "antigravity-acp" && typeof onAcpChannelActive === "function") {
-      try { onAcpChannelActive(channel.cwd); } catch { /* ignore prewarm hook error */ }
+    if (channel.backend === "antigravity-acp") {
+      if (typeof channel.client?.prepareServer === "function") {
+        Promise.resolve(channel.client.prepareServer({ eagerSession: true })).catch(() => { /* surfaced on next RPC if fatal */ });
+      }
+      if (typeof onAcpChannelActive === "function") {
+        try { onAcpChannelActive(channel.cwd); } catch { /* ignore prewarm hook error */ }
+      }
+    }
+    if (previous?.sessionFile !== channel.sessionFile && typeof onActiveSessionChanged === "function") {
+      try { onActiveSessionChanged(channel.sessionFile, previous?.sessionFile || ""); } catch { /* ignore remote sync hook error */ }
     }
   }
 
@@ -739,8 +747,20 @@ function createChannelManager(deps) {
   }
 
   function decorateChannelBundle(channel, bundle) {
+    const history = bundle.history
+      ? (bundle.history.revision
+        ? bundle.history
+        : { ...bundle.history, revision: `mem:${channel.sessionFile || channel.id}:${bundle.history.total ?? 0}` })
+      : bundle.history;
+    const livePlan = bundle.liveTurn && !Array.isArray(bundle.liveTurn.plan)
+      ? (Array.isArray(channel.client?.activeTurn?.plan)
+        ? channel.client.activeTurn.plan
+        : (Array.isArray(channel.client?.currentPlan) ? channel.client.currentPlan : null))
+      : null;
     return {
       ...bundle,
+      ...(history ? { history } : {}),
+      ...(livePlan ? { liveTurn: { ...bundle.liveTurn, plan: livePlan } } : {}),
       // RPC 快照不包含桌面端自动续跑的等待期，重挂时以频道的实时状态为准。
       state: bundle.state && { ...bundle.state, planMode: !!deps.planModeStore?.isOn(channel.sessionFile), backend: channel.backend, isStreaming: channel.streaming,
         fullAccess: isFullAccess(),
@@ -754,14 +774,23 @@ function createChannelManager(deps) {
     };
   }
 
-  function channelBundle(channel, { stateResponse = null, remote = false } = {}) {
+  function channelBundle(channel, { stateResponse = null, remote = false, background = false } = {}) {
+    if (background && (channel.operationTail || isChannelBusy(channel))) {
+      return Promise.resolve(null);
+    }
     const cached = channel.bundleCache.hasValue();
     const startedAt = Date.now();
+    const syncState = () => {
+      if (stateResponse) return Promise.resolve({ stateResponse });
+      // For background prewarm on ACP, get_state is pure in-memory: skip operationTail so user prompts never queue behind it.
+      if (background && channel.backend === GOOGLE) {
+        return sessionSettingsApi.syncSessionSettings(channel, { invalidateBundle: false });
+      }
+      return runChannelOperation(channel, () => sessionSettingsApi.syncSessionSettings(channel, { invalidateBundle: false }));
+    };
     if (remote && !cached) {
       return (async () => {
-        const synced = stateResponse
-          ? { stateResponse }
-          : await runChannelOperation(channel, () => sessionSettingsApi.syncSessionSettings(channel, { invalidateBundle: false }));
+        const synced = await syncState();
         if (!stateResponse && !synced.ok) {
           stopUnusableChannel(channel);
           const error = new Error("会话状态同步失败");
@@ -774,9 +803,7 @@ function createChannelManager(deps) {
       })();
     }
     return channel.bundleCache.get(async () => {
-      const synced = stateResponse
-        ? { stateResponse }
-        : await runChannelOperation(channel, () => sessionSettingsApi.syncSessionSettings(channel, { invalidateBundle: false }));
+      const synced = await syncState();
       if (!stateResponse && !synced.ok) {
         stopUnusableChannel(channel);
         const error = new Error("会话状态同步失败");
@@ -835,17 +862,23 @@ function createChannelManager(deps) {
       nextChannel.spare = false;
       assertCurrentNavigation(requestSeq, "模型后端切换请求已过期");
       const currentModel = nextChannel.settings && nextChannel.settings.model;
+      const modelAlreadyMatched = !!(currentModel && currentModel.provider === provider && currentModel.id === modelId);
       let setRes = null;
-      if (currentModel && currentModel.provider === provider && currentModel.id === modelId) {
+      if (modelAlreadyMatched) {
         setRes = { type: "response", command: "set_model", success: true, data: currentModel };
       } else {
         setRes = await runChannelOperation(nextChannel, () =>
           nextChannel.client.sendCommand({ type: "set_model", provider, modelId }, { timeoutMs: 30000 }));
       }
       if (!setRes?.success) throw new Error(setRes?.error || "切换模型失败");
-      nextChannel.thinkingLevelsPromise = nextChannel.extrasPromise = null;
-      const synced = await runChannelOperation(nextChannel, () =>
-        sessionSettingsApi.syncSessionSettings(nextChannel, { clearOnFailure: false }));
+      let synced;
+      if (modelAlreadyMatched && nextChannel.initialStateResponse && nextChannel.settings) {
+        synced = { ok: true, settings: nextChannel.settings, stateResponse: nextChannel.initialStateResponse };
+      } else {
+        nextChannel.thinkingLevelsPromise = nextChannel.extrasPromise = null;
+        synced = await runChannelOperation(nextChannel, () =>
+          sessionSettingsApi.syncSessionSettings(nextChannel, { clearOnFailure: false }));
+      }
       if (!synced.ok) throw new Error("切换后会话状态同步失败");
       const effective = synced.settings?.model;
       if (effective?.provider !== provider || effective?.id !== modelId) throw new Error("新内核未能启用所选模型，已保留原会话。");

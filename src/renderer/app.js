@@ -231,6 +231,8 @@ const state = {
   toolBlocks: new Map(), // toolCallId -> activityGroup 内的工具块
   currentActivityGroup: null, // 当前相邻工具批次的执行记录组；可见助手文本会切段
   currentAssistant: null, // 正在流式的助手块
+  pendingAssistantBlock: null, // 发送瞬间预挂载的等待中助手占位壳（message_start 原位升级）
+  acpPlan: [], // Antigravity ACP 实时计划条目
   retryArtifact: null, // 已隐藏但在恢复 prompt 失败时需要重新显示的助手块
   isStreaming: false,
   request: { status: "idle", runId: null, clientMessageId: null, error: null, updatedAt: 0 }, // 统一请求状态：idle | sending | streaming | completed | aborted | error
@@ -528,17 +530,26 @@ let chatScrollBtnVisible = false;
 let chatScrollBtnLive = false;
 let chatScrollBtnLabel = "";
 
-function updateChatScrollButton(measuredScrollHeight, measuredClientHeight) {
+function updateChatScrollButton(measuredScrollHeight, measuredClientHeight, options = {}) {
   if (!els.chatScrollBottom) return;
-  let visible = false;
-  if (!stickToBottom) {
-    const sh = measuredScrollHeight !== undefined ? measuredScrollHeight : els.chat.scrollHeight;
-    const ch = measuredClientHeight !== undefined ? measuredClientHeight : els.chat.clientHeight;
-    visible = sh - ch - els.chat.scrollTop > 1;
+  let visible = chatScrollBtnVisible;
+  if (!options.phaseOnly) {
+    visible = false;
+    if (!stickToBottom) {
+      // 上翻阅读期间流式追加底部内容只会保持偏离底部：按钮已显示时跳过 scrollHeight 强制布局读取。
+      if (options.fromStream && chatScrollBtnVisible && measuredScrollHeight === undefined) {
+        visible = true;
+      } else {
+        const sh = measuredScrollHeight !== undefined ? measuredScrollHeight : els.chat.scrollHeight;
+        const ch = measuredClientHeight !== undefined ? measuredClientHeight : els.chat.clientHeight;
+        visible = sh - ch - els.chat.scrollTop > 1;
+      }
+    }
   }
   const live = visible && !!state.isStreaming;
   if (visible !== chatScrollBtnVisible) {
     chatScrollBtnVisible = visible;
+    els.chatScrollBottom.classList.toggle("is-visible", visible);
     els.chatScrollBottom.classList.toggle("hidden", !visible);
   }
   if (live !== chatScrollBtnLive) {
@@ -546,7 +557,10 @@ function updateChatScrollButton(measuredScrollHeight, measuredClientHeight) {
     els.chatScrollBottom.classList.toggle("has-live", live);
   }
   if (!visible) return;
-  const label = state.isStreaming ? "回到最新 · 生成中" : "回到最新";
+  const phaseText = state.isStreaming && typeof runPhaseLabel === "function" && state.runPhase
+    ? runPhaseLabel(state.runPhase)
+    : "生成中";
+  const label = state.isStreaming ? `${phaseText} · 回到最新` : "回到最新";
   if (label !== chatScrollBtnLabel) {
     chatScrollBtnLabel = label;
     els.chatScrollBottom.setAttribute("aria-label", label);
@@ -608,6 +622,9 @@ for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) {
 els.chat.addEventListener("wheel", (event) => {
   if (event.deltaY < 0) releaseBottomStick();
 }, { passive: true });
+els.chat.addEventListener("pointerdown", (event) => {
+  if (event.offsetX >= els.chat.clientWidth) releaseBottomStick();
+}, { passive: true });
 els.chat.addEventListener("keydown", (event) => {
   if (["ArrowUp", "PageUp", "Home"].includes(event.key)) releaseBottomStick();
 }, { passive: true });
@@ -620,7 +637,8 @@ els.chatScrollBottom.addEventListener("click", () => {
   cancelBottomSettle();
   stickToBottom = true;
   updateChatScrollButton();
-  if ("onscrollend" in els.chat && !prefersReducedMotion() && chatBottomDistance() > 1) {
+  // 流式输出中直接瞬间回底，避免 smooth 动画追不上持续增长的 scrollHeight 而卡停。
+  if (!state.isStreaming && "onscrollend" in els.chat && !prefersReducedMotion() && chatBottomDistance() > 1) {
     returningToLatest = true;
     els.chat.scrollTo({ top: els.chat.scrollHeight, behavior: "smooth" });
   } else {
@@ -701,8 +719,8 @@ function followChatGrowth() {
     previous = now;
     const distance = target - position;
     position = distance > 140 || distance <= 1 || dt > 100 || prefersReducedMotion()
-      ? target : target - distance * Math.exp(-dt / 24);
-    programmaticScrollUntil = now + 80;
+      ? target : target - distance * Math.exp(-dt / 12);
+    programmaticScrollUntil = now + 24;
     el.scrollTop = position;
     lastChatScrollTop = el.scrollTop;
     if (target - position > 0) bottomMotionFrame = requestAnimationFrame(step);
@@ -724,7 +742,7 @@ function snapChatToBottomIfNeeded() {
     return true;
   }
   if (distance <= 1) return false;
-  programmaticScrollUntil = performance.now() + 80;
+  programmaticScrollUntil = performance.now() + 24;
   els.chat.scrollTop = height;
   lastChatScrollTop = els.chat.scrollTop;
   updateChatScrollButton();
@@ -768,7 +786,7 @@ function settleScrollToBottom() {
       };
       bottomSettleTimer = setTimeout(scheduleStop, CHAT_BOTTOM_SETTLE_MS);
     }
-    if (!bottomSettleRaf && !bottomMotionFrame) {
+    if ((!alreadyObserving || instantBottom) && !bottomSettleRaf && !bottomMotionFrame) {
       bottomSettleRaf = requestAnimationFrame(() => {
         bottomSettleRaf = 0;
         if (!stickToBottom || hasChatTextSelection()) return;
@@ -798,6 +816,7 @@ function settleScrollToBottom() {
 }
 
 function scrollToBottom(force) {
+  const options = arguments.length > 1 ? arguments[1] : null;
   if (returningToLatest && !force) return;
   returningToLatest = false;
   if (force) {
@@ -809,7 +828,7 @@ function scrollToBottom(force) {
   // 读 scrollHeight 会强制布局刚插入的消息。多次分片和预览在下一帧只对齐一次，
   // 被遮挡的窗口等恢复显示再定位。用户滚动可在该帧之前取消跟随。
   if (stickToBottom && !document.hidden) settleScrollToBottom();
-  updateChatScrollButton();
+  updateChatScrollButton(undefined, undefined, !force && options?.fromStream ? { fromStream: true } : undefined);
 }
 
 document.addEventListener("visibilitychange", () => {

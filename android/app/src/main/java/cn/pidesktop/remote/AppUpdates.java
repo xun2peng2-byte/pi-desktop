@@ -3,11 +3,14 @@ package cn.pidesktop.remote;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import java.io.File;
@@ -115,23 +118,25 @@ final class AppUpdates {
         if (release != null && canInstallInBackground(a, release)) UpdateJob.schedule(a, true);
     }
 
-    boolean announced() { return banner != null && banner.getVisibility() == View.VISIBLE; }
+    boolean hasUpdate() { return ready(a) != null; }
 
-    void addBanner(android.widget.LinearLayout root, int index) {
-        banner = a.ui.label("", 14, a.ui.accent, true);
-        root.addView(banner, index, new android.widget.LinearLayout.LayoutParams(M, a.ui.dp(44)));
+    boolean announced() { return hasUpdate() || (banner != null && banner.getVisibility() == View.VISIBLE); }
+
+    void addBanner(LinearLayout root, int index) {
+        banner = a.ui.label("", 13.5f, a.ui.accentChipText, true);
+        root.addView(banner, index, new LinearLayout.LayoutParams(M, a.ui.dp(40)));
         banner.setGravity(Gravity.CENTER);
-        banner.setBackground(a.ui.ripple(a.ui.tint, 14, 0));
-        a.ui.margin(banner, 14, 4, 14, 2);
+        banner.setBackground(a.ui.ripple(a.ui.accentTint, 14, a.ui.accentBorder));
+        a.ui.margin(banner, 16, 6, 16, 4);
         banner.setOnClickListener(v -> show());
         refresh();
     }
 
-    /** Opens the update sheet and lets the user start installation after granting permission. */
+    /** Opens the ChatGPT-styled update sheet and lets the user check or install updates. */
     void show() {
         Ui ui = a.ui;
         Ui.Sheet sheet = ui.new Sheet("应用更新");
-        sheet.detail("PI Remote   ·   当前版本 " + BuildConfig.VERSION_NAME);
+        sheet.detail("PI Remote · 当前版本 " + BuildConfig.VERSION_NAME);
         if (PREVIEW) {
             sheet.detail("预览版与正式版可以同时安装，配对数据相互独立。此版本请手动安装新预览包。");
             sheet.show();
@@ -143,19 +148,45 @@ final class AppUpdates {
             else if (!a.getPackageManager().canRequestPackageInstalls()) settings(true);
             else run(false, true);
         }), M, W);
-        ui.gap(sheet.body, 12);
-        android.widget.Switch toggle = ui.add(sheet.body, new android.widget.Switch(a), M, 52);
-        toggle.setText("自动更新");
-        toggle.setTextColor(ui.ink);
-        toggle.setTextSize(16);
-        ui.pad(toggle, 14, 0);
-        toggle.setChecked(automatic(a));
-        toggle.setOnCheckedChangeListener((v, enabled) -> {
-            prefs(a).edit().putBoolean("automatic", enabled).apply();
+        ui.gap(sheet.body, 14);
+
+        // Styled pill toggle row matching the ChatGPT bottom-sheet toggle pattern
+        boolean[] enabledState = {automatic(a)};
+        LinearLayout toggleRow = ui.add(sheet.body, ui.row(), M, W);
+        toggleRow.setMinimumHeight(ui.dp(52));
+        toggleRow.setBackground(ui.ripple(0, 14, 0));
+        ui.pad(toggleRow, 12, 8);
+        LinearLayout textCol = ui.add(toggleRow, ui.col(), 0, W, 1);
+        ui.add(textCol, ui.text("自动更新", 15, ui.ink, true), M, W);
+        ui.gap(textCol, 2);
+        ui.add(textCol, ui.text("后台自动检查并预下载新版本", 12.5f, ui.textSecondary, false), M, W);
+        ui.gap(toggleRow, 12);
+
+        FrameLayout track = new FrameLayout(a);
+        View thumb = new View(a);
+        thumb.setBackground(ui.circle(Color.WHITE, 0));
+        thumb.setElevation(ui.dp(1));
+        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(ui.dp(20), ui.dp(20), Gravity.CENTER_VERTICAL | Gravity.START);
+        track.addView(thumb, tlp);
+        toggleRow.addView(track, new LinearLayout.LayoutParams(ui.dp(44), ui.dp(24)));
+
+        Runnable syncToggle = () -> {
+            boolean on = enabledState[0];
+            track.setBackground(ui.pill(on ? ui.ok : (ui.dark ? 0xFF4A4A4A : 0xFFD4D4D4), 0));
+            thumb.animate().translationX(on ? ui.dp(22) : ui.dp(2)).setDuration(150).start();
+        };
+        track.setBackground(ui.pill(enabledState[0] ? ui.ok : (ui.dark ? 0xFF4A4A4A : 0xFFD4D4D4), 0));
+        thumb.setTranslationX(enabledState[0] ? ui.dp(22) : ui.dp(2));
+        toggleRow.setOnClickListener(v -> {
+            ui.hapticTap(v);
+            enabledState[0] = !enabledState[0];
+            syncToggle.run();
+            prefs(a).edit().putBoolean("automatic", enabledState[0]).apply();
             UpdateJob.schedule(a, false);
-            if (enabled) run(true, false);
+            if (enabledState[0]) run(true, false);
             refresh();
         });
+
         permission = sheet.item("允许 PI Remote 安装更新", false, () -> settings(false));
         sheet.detail(Build.VERSION.SDK_INT >= 31
                 ? "自动检查并下载新版本。允许安装后，应用会在退到后台、没有草稿和同步任务时尝试更新。部分系统仍需确认。"
@@ -228,11 +259,12 @@ final class AppUpdates {
             banner.setVisibility(release == null ? View.GONE : View.VISIBLE);
             if (release != null) banner.setText(a.getString(R.string.update_ready, release.version()));
         }
+        a.onUpdateStateChanged();
         if (status == null) return;
         boolean allowed = a.getPackageManager().canRequestPackageInstalls();
         boolean auto = automatic(a);
         String detail = release == null ? (message.isEmpty() ? "可随时检查新版本" : message)
-                : "新版本 " + release.version() + "  ·  " + (release.size() + 1023) / 1024 + " KB  ·  已验证\n"
+                : "新版本 " + release.version() + " · " + (release.size() + 1023) / 1024 + " KB · 已验证\n"
                 + release.notes() + "\n安装会关闭应用，未发送的内容会丢失，已有配对会保留。";
         status.setText(busy ? message : detail);
         primary.setText(release == null ? "检查更新" : allowed ? "立即更新" : "允许安装并更新");

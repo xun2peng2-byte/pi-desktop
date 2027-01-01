@@ -638,6 +638,56 @@ function handleChatClick(e) {
     if (e.currentTarget === els.chat && stickToBottom) scrollToBottom();
     return;
   }
+  const collapseBtn = e.target.closest("[data-collapse-code]");
+  if (collapseBtn) {
+    const pre = collapseBtn.closest("pre.code-block");
+    if (!pre) return;
+    preserveChatScroll(pre, () => {
+      const collapsed = pre.classList.toggle("is-collapsed");
+      const lines = Number(collapseBtn.dataset.lineCount) || 0;
+      collapseBtn.setAttribute("aria-expanded", String(!collapsed));
+      const labelEl = collapseBtn.querySelector("span");
+      if (labelEl) labelEl.textContent = collapsed ? `展开全部 ${lines} 行` : "收起代码";
+    });
+    return;
+  }
+  const toolCopyBtn = e.target.closest("[data-tool-copy-output]");
+  if (toolCopyBtn) {
+    const body = toolCopyBtn.closest(".tool-inline-body, .session-inspector-tool-body");
+    const out = body?.querySelector(".tool-output");
+    const text = out ? out.textContent : "";
+    if (!text) return;
+    copyText(text, "").then((ok) => {
+      if (!toolCopyBtn.isConnected) return;
+      clearTimeout(toolCopyBtn.__copyTimer);
+      toolCopyBtn.__idleText ||= toolCopyBtn.textContent;
+      toolCopyBtn.classList.toggle("copied", !!ok);
+      toolCopyBtn.textContent = ok ? "已复制" : "复制失败";
+      toolCopyBtn.__copyTimer = setTimeout(() => {
+        if (!toolCopyBtn.isConnected) return;
+        toolCopyBtn.classList.remove("copied");
+        toolCopyBtn.textContent = toolCopyBtn.__idleText;
+      }, 1400);
+    });
+    return;
+  }
+  const toolTailBtn = e.target.closest("[data-tool-tail]");
+  if (toolTailBtn) {
+    const body = toolTailBtn.closest(".tool-inline-body, .session-inspector-tool-body");
+    const out = body?.querySelector(".tool-output");
+    if (out) out.scrollTop = out.scrollHeight;
+    return;
+  }
+  const toolFileAnchor = e.target.closest("[data-tool-fp-open]");
+  if (toolFileAnchor && window.FilePreviewDock) {
+    e.stopPropagation();
+    const target = toolFileAnchor.dataset.toolFpOpen;
+    const line = Number(toolFileAnchor.dataset.fpLine) || null;
+    if (target) {
+      FilePreviewDock.open({ path: target, cwd: state.cwd || "", line, source: toolFileAnchor.hasAttribute("data-fp-source") });
+    }
+    return;
+  }
   const runBtn = e.target.closest("[data-run-code]");
   if (runBtn) {
     runCodeBlock(runBtn);

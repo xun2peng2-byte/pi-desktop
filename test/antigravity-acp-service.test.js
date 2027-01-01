@@ -11,6 +11,7 @@ const vm = require("node:vm");
 
 const {
   createAntigravityAcpService,
+  readAntigravityPermissionSummary,
   runAgyUsage,
 } = require("../src/main/antigravity-acp-service");
 const { AppConfigStore } = require("../src/main/app-config-store");
@@ -710,6 +711,70 @@ test("antigravity service reuses warm shared host for refresh status and gates b
     assert.equal(service.scheduleUsageRefresh(), true);
     await new Promise((r) => setImmediate(r));
     assert.equal(usageSpawns, 1);
+  } finally {
+    service.dispose();
+  }
+});
+
+test("antigravity service caches binary lookup (60s TTL), caches permission summary by mtime, and keeps warm host on idle grace", async () => {
+  let currentNow = 10_000;
+  let existsChecks = 0;
+  let acpSpawns = 0;
+
+  const service = createAntigravityAcpService({
+    binaryPath: "/fake/agy",
+    existsSync: (p) => {
+      if (p === "/fake/agy") existsChecks += 1;
+      return true;
+    },
+    now: () => currentNow,
+    hostIdleGraceMs: 60_000,
+    spawnFn: (_bin, args) => {
+      assert.deepEqual(args, ["acp"]);
+      acpSpawns += 1;
+      const proc = createFakeProc();
+      wireFakeAcpProbe(proc, { version: "1.6.7", modelId: "gemini-4-neon" });
+      return proc;
+    },
+  });
+
+  try {
+    // 1. Binary lookup cached within 60s TTL.
+    assert.equal(service.resolveBinary(), "/fake/agy");
+    assert.equal(service.resolveBinary(), "/fake/agy");
+    assert.equal(service.cachedSnapshot().installed, true);
+    assert.equal(existsChecks, 1, "repeated resolveBinary/cachedSnapshot hits 60s cache");
+
+    currentNow += 61_000;
+    assert.equal(service.resolveBinary(), "/fake/agy");
+    assert.equal(existsChecks, 2, "refreshes after 60s TTL");
+    service.invalidateBinaryCache();
+    assert.equal(service.resolveBinary(), "/fake/agy");
+    assert.equal(existsChecks, 3, "invalidateBinaryCache forces refresh");
+
+    // 2. Successful status probe keeps shared host warm during idle grace TTL so next refresh reuses it!
+    const snap1 = await service.status({ refresh: true });
+    assert.equal(snap1.connected, true);
+    assert.equal(acpSpawns, 1);
+    assert.equal(service.host.isRunning(), true, "host remains warm after successful connected probe");
+    const snap2 = await service.status({ refresh: true });
+    assert.equal(snap2.connected, true);
+    assert.equal(acpSpawns, 1, "second probe reuses idle-grace warm host with zero extra spawn");
+
+    // 3. Permission summary reads real settings.json and caches cleanly.
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-agy-perm-cache-"));
+    try {
+      const settingsFile = path.join(tmpDir, "settings.json");
+      fs.writeFileSync(settingsFile, JSON.stringify({ toolPermission: "default", sandbox: true, permissions: { allow: ["a"], deny: [] } }));
+      const p1 = readAntigravityPermissionSummary({ settingsPath: settingsFile });
+      const p2 = readAntigravityPermissionSummary({ settingsPath: settingsFile });
+      assert.equal(p1.exists, true);
+      assert.equal(p1.toolPermission, "default");
+      assert.equal(p1.allowCount, 1);
+      assert.deepEqual(p1, p2);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   } finally {
     service.dispose();
   }

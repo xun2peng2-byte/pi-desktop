@@ -2,7 +2,8 @@ package cn.pidesktop.remote;
 
 import android.content.Intent;
 import android.content.res.Configuration;
-import android.graphics.drawable.GradientDrawable;
+import android.graphics.Color;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.SystemClock;
@@ -15,6 +16,7 @@ import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.animation.DecelerateInterpolator;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
@@ -23,6 +25,8 @@ import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
+import androidx.recyclerview.widget.RecyclerView;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -40,29 +44,55 @@ import java.util.function.Consumer;
 import static cn.pidesktop.remote.Ui.*;
 import static cn.pidesktop.remote.Wire.obj;
 
-/** Owns one conversation page, including optimistic outbox, frame-aligned streaming, and remote actions. */
+/** Owns one conversation page: minimalist ChatGPT top bar, start screen, transcript, and floating pill composer. */
 final class Chat {
-    private static final int HEADER_FADE = 16, LOAD_TIMEOUT_MS = 20000, STREAM_FRAME_MS = 32;
+    private static final int LOAD_TIMEOUT_MS = 20000, STREAM_FRAME_MS = 32;
+
     final LinearLayout layout;
     final Conversation data;
     final RemoteFiles files;
+    final Drafts.Draft draftState;
+
     private final Ui u;
     private final MainActivity a;
     private final Transcript transcript;
-    private final LinearLayout header, composer, composeLine, tools;
-    private final TextView title, project, host, placeholder, progress, action, model, effort, older, transfer;
-    final Drafts.Draft draftState;
-    private ComposerMenu composerMenu;
-    private final HorizontalScrollView flagsScroll;
-    private final TextView planChip, swarmChip, toolChip, projectChip;
-    private final List<Attachment> attachments;
+    private RecyclerView transcriptList;
+
+    // Top App Bar
+    private final FrameLayout header;
+    private final FrameLayout side;
+    private final View badge, connection, headerDivider;
+    private final LinearLayout modelPill;
+    private final TextView modelTitle;
+    private final ImageView overflowBtn;
+
+    // Start / Empty Screen
+    private final LinearLayout startScreen;
+    private final TextView startGreeting, startContextText;
+    private final View startContextDot;
+    private final LinearLayout startContextChip;
+    private final HorizontalScrollView startersScroll;
+
+    // Status & Approval
+    private final TextView older, progress, transfer;
+    private final LinearLayout approvalCard;
+    private final TextView approvalTitle;
+
+    // Floating Pill Composer
+    private final LinearLayout composer, tools;
     private final HorizontalScrollView tray;
     private final LinearLayout cards;
-    private AttachmentUpload upload;
-    private final View connection, badge;
-    private final FrameLayout side;
     private final EditText input;
-    private final ImageView send, stop, attach, shield, fast, swarm;
+    private final ImageView plusBtn, steerBtn;
+    private final LinearLayout modePill, secondaryPill;
+    private final ImageView modeIcon, secondaryIcon;
+    private final TextView modeText, secondaryText;
+    private final FrameLayout primaryBtn;
+    private final ImageView sendIcon, stopIcon;
+
+    private final List<Attachment> attachments;
+    private ComposerMenu composerMenu;
+    private AttachmentUpload upload;
     private final Runnable repaint = this::paintEvents;
     private final Runnable frameTrigger = this::postFrame;
     private final Runnable loadTimeout = this::loadTimeout;
@@ -90,7 +120,16 @@ final class Chat {
     private PendingSubmission activeStartSubmission, uploadingSub;
     private long lastPaintMs;
     private boolean processing, changing, aborting, scheduled, fetching, wasReady, statusChanged;
-    private Boolean cachedConnUsable, cachedShieldElevated, cachedFastEnabled, cachedSwarmEnabled, cachedComposerSwarm, cachedSwarmChipRunning;
+    private boolean headerDividerVisible;
+    private Boolean lastBlank;
+
+    // Equality guards for high-frequency streaming renders
+    private Integer cachedConnState;
+    private String cachedModelText, cachedTip, cachedApprovalText, cachedStartGreeting, cachedStartContext;
+    private String cachedModeLabel, cachedModeIcon, cachedSecondaryKey, cachedOlderText;
+    private Boolean cachedTipWarn, cachedModeActive, cachedBadgeVisible, cachedSteerVisible;
+    private ComposerActions.PrimaryAction cachedPrimaryAction;
+
     private Ui.Sheet activePrompt;
     private String promptId = "";
 
@@ -106,128 +145,243 @@ final class Chat {
         data.queue = draft.queue;
         files = new RemoteFiles(a, data);
         layout = u.col();
-        FrameLayout messages = u.add(layout, new FrameLayout(a), M, 0, 1);
-        header = u.row();
-        u.pad(header, 16, 0, 16, HEADER_FADE);
-        header.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{u.bg, u.bg & 0xebffffff, u.bg & 0xddffffff, u.bg & 0xbbffffff, u.bg & 0x00ffffff}));
-        side = u.add(header, new FrameLayout(a), 56, 48);
-        ImageView open = u.action("sidebar", "打开会话列表", a::openSidebar);
-        side.addView(open, new FrameLayout.LayoutParams(u.dp(48), M));
-        pill(open);
+        layout.setBackgroundColor(u.bg);
+
+        // ---------------------------------------------------------------------
+        // 1. Minimalist ChatGPT Top App Bar (56dp + dynamic 1dp scroll divider)
+        // ---------------------------------------------------------------------
+        header = u.add(layout, new FrameLayout(a), M, 56);
+        header.setBackgroundColor(u.bg);
+
+        FrameLayout bar = new FrameLayout(a);
+        u.pad(bar, 8, 0, 8, 0);
+        header.addView(bar, new FrameLayout.LayoutParams(M, M));
+
+        // Left: 44dp staggered 2-line sidebar icon + subtle 6dp emerald badge
+        side = new FrameLayout(a);
+        ImageView openSidebar = u.action("sidebar", "打开会话列表", a::openSidebar);
+        openSidebar.setImageDrawable(u.glyph("sidebar", u.ink, 22));
+        side.addView(openSidebar, new FrameLayout.LayoutParams(u.dp(44), u.dp(44), Gravity.CENTER));
         badge = new View(a);
-        badge.setBackground(u.shape(u.warn, 5, 0));
-        badge.setElevation(u.dp(3));
-        FrameLayout.LayoutParams corner = new FrameLayout.LayoutParams(u.dp(9), u.dp(9), Gravity.TOP | Gravity.START);
-        corner.setMarginStart(u.dp(35));
-        corner.topMargin = u.dp(5);
-        side.addView(badge, corner);
-        LinearLayout info = u.add(header, u.col(), 0, 48, 1);
-        pill(info);
-        info.setGravity(Gravity.CENTER_VERTICAL);
-        u.pad(info, 16, 0);
-        title = u.add(info, u.label("", 14, u.ink, true), M, W);
-        u.gap(info, 2);
-        LinearLayout line = u.add(info, u.row(), M, W);
-        project = u.add(line, u.label("", 12, u.muted, false), W, W);
-        project.setCompoundDrawablesRelativeWithIntrinsicBounds(u.glyph("folder", u.muted, 13), null, null, null);
-        project.setCompoundDrawablePadding(u.dp(3));
-        u.gap(line, 5);
-        FrameLayout computer = u.add(line, new FrameLayout(a), 15, 14);
-        computer.addView(u.icon("computer", u.muted, 13), new FrameLayout.LayoutParams(M, M));
-        connection = new View(a);
-        computer.addView(connection, new FrameLayout.LayoutParams(u.dp(6), u.dp(6), Gravity.END | Gravity.BOTTOM));
-        host = u.add(line, u.label("", 12, u.muted, false), 0, W, 1);
-        u.pad(host, 3, 0, 0, 0);
-        host.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, u.glyph("down", u.muted, 14), null);
-        info.setContentDescription("选择或管理电脑");
-        info.setOnClickListener(v -> a.devices());
-        u.gap(header, 8);
-        LinearLayout actions = u.add(header, u.row(), W, 48);
-        pill(actions);
-        u.add(actions, u.action("new", "新建会话", a::newChatFromHere), 48, 48);
-        u.add(actions, u.action("menu", "会话选项", this::options), 48, 48);
-        older = u.label("加载更早的消息", 13, u.muted, false);
+        badge.setBackground(u.circle(u.ok, 0));
+        FrameLayout.LayoutParams badgeLp = new FrameLayout.LayoutParams(u.dp(6), u.dp(6), Gravity.TOP | Gravity.END);
+        badgeLp.topMargin = u.dp(9);
+        badgeLp.setMarginEnd(u.dp(7));
+        side.addView(badge, badgeLp);
+        bar.addView(side, new FrameLayout.LayoutParams(u.dp(44), u.dp(44), Gravity.START | Gravity.CENTER_VERTICAL));
+
+        // Center: 36dp interactive Model Selector Pill (dot + model + chevron)
+        modelPill = u.row();
+        modelPill.setGravity(Gravity.CENTER);
+        u.pad(modelPill, 12, 0, 10, 0);
+        modelPill.setBackground(u.dark ? u.ripple(0, 18, 0) : u.ripple(u.bg, 18, u.hairline));
+        connection = u.add(modelPill, new View(a), 6, 6);
+        u.gap(modelPill, 6);
+        modelTitle = u.add(modelPill, u.label("", 15.5f, u.ink, true), W, W);
+        u.gap(modelPill, 4);
+        u.add(modelPill, u.icon("down", u.textSecondary, 14), 14, 14);
+        modelPill.setContentDescription("切换模型与模式，长按管理电脑");
+        modelPill.setOnClickListener(v -> {
+            u.hapticTap(v);
+            openModelSheet();
+        });
+        modelPill.setOnLongClickListener(v -> {
+            u.haptic(v, HapticFeedbackConstants.LONG_PRESS);
+            a.devices();
+            return true;
+        });
+        bar.addView(modelPill, new FrameLayout.LayoutParams(W, u.dp(36), Gravity.CENTER));
+
+        // Right: 44dp square-pen New Chat icon + subtle overflow on active chats
+        LinearLayout rightActions = u.row();
+        ImageView newChatBtn = u.add(rightActions, u.action("new", "新建会话", a::newChatFromHere), 44, 44);
+        newChatBtn.setImageDrawable(u.glyph("new", u.ink, 21));
+        overflowBtn = u.add(rightActions, u.action("menu", "会话选项", this::options), 36, 44);
+        overflowBtn.setImageDrawable(u.glyph("menu", u.textSecondary, 18));
+        overflowBtn.setVisibility(View.GONE);
+        bar.addView(rightActions, new FrameLayout.LayoutParams(W, u.dp(44), Gravity.END | Gravity.CENTER_VERTICAL));
+
+        // 1dp bottom hairline divider that fades in ONLY when transcript is scrolled
+        headerDivider = u.dividerView();
+        headerDivider.setAlpha(0f);
+        header.addView(headerDivider, new FrameLayout.LayoutParams(M, Math.max(1, u.dp(1)), Gravity.BOTTOM));
+
+        // ---------------------------------------------------------------------
+        // 2. Messages Container (Start Screen <-> Transcript 180ms Crossfade)
+        // ---------------------------------------------------------------------
+        FrameLayout messages = u.add(layout, new FrameLayout(a), M, 0, 1);
+
+        older = u.label("加载更早的消息", 13f, u.muted, false);
         older.setGravity(Gravity.CENTER);
         older.setMinHeight(u.dp(44));
         older.setBackground(u.ripple(0, 16, 0));
         older.setOnClickListener(v -> older());
-        placeholder = u.text("", 16, u.muted, false);
-        messages.addView(placeholder, new FrameLayout.LayoutParams(M, M));
-        placeholder.setGravity(Gravity.CENTER);
-        placeholder.setDefaultFocusHighlightEnabled(false);
-        placeholder.setLineSpacing(u.dp(6), 1);
-        u.pad(placeholder, 24, 0);
-        placeholder.setOnClickListener(v -> {
+
+        // Serene ChatGPT Start / Empty Screen
+        startScreen = u.col();
+        startScreen.setGravity(Gravity.CENTER);
+        u.pad(startScreen, 0, 12, 0, 24);
+        startScreen.setOnClickListener(v -> {
             if (!a.usable()) a.connect();
             else if (data.start != null && !data.issue.isEmpty()) a.startup.retry(this);
             else if (!data.ready && !data.isPending()) a.refresh();
             else inputFocus();
         });
+
+        // 52dp PI Brand Mark circle with stylized π glyph + emerald dot
+        FrameLayout brandCircle = u.add(startScreen, new FrameLayout(a), 52, 52);
+        brandCircle.setBackground(u.circle(u.dark ? 0xFF262626 : 0xFFF5F5F5, 0));
+        ImageView piGlyph = u.icon("pi", u.ink, 26);
+        brandCircle.addView(piGlyph, new FrameLayout.LayoutParams(u.dp(28), u.dp(28), Gravity.CENTER));
+        View piDot = new View(a);
+        piDot.setBackground(u.circle(u.ok, 0));
+        FrameLayout.LayoutParams piDotLp = new FrameLayout.LayoutParams(u.dp(5), u.dp(5), Gravity.BOTTOM | Gravity.END);
+        piDotLp.setMarginEnd(u.dp(11));
+        piDotLp.bottomMargin = u.dp(13);
+        brandCircle.addView(piDot, piDotLp);
+
+        u.gap(startScreen, 16);
+
+        // 24sp SemiBold Greeting
+        startGreeting = u.add(startScreen, u.text("有什么可以帮您？", 24f, u.ink, true), W, W);
+        startGreeting.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        startGreeting.setLetterSpacing(-0.02f);
+        startGreeting.setGravity(Gravity.CENTER);
+        u.pad(startGreeting, 24, 0);
+
+        // Subtle active host & project subtitle chip
+        startContextChip = u.add(startScreen, u.row(), W, 30);
+        startContextChip.setGravity(Gravity.CENTER);
+        startContextChip.setBackground(u.ripplePill(u.surface, u.hairline));
+        u.pad(startContextChip, 12, 0, 10, 0);
+        u.margin(startContextChip, 24, 10, 24, 0);
+        startContextDot = u.add(startContextChip, new View(a), 6, 6);
+        u.gap(startContextChip, 6);
+        startContextText = u.add(startContextChip, u.label("", 12.5f, u.textSecondary, false), W, W);
+        startContextText.setMaxWidth(u.dp(240));
+        u.gap(startContextChip, 4);
+        u.add(startContextChip, u.icon("down", u.muted, 12), 12, 12);
+        startContextChip.setOnClickListener(v -> {
+            u.hapticTap(v);
+            if (unstarted() && a.projects().size() > 1) ComposerMenu.openProjectSheet(a, this);
+            else a.devices();
+        });
+        startContextChip.setOnLongClickListener(v -> {
+            u.haptic(v, HapticFeedbackConstants.LONG_PRESS);
+            a.devices();
+            return true;
+        });
+
+        u.gap(startScreen, 18);
+
+        // Horizontally scrollable rounded 38dp Quick-Action Prompt Starter Chips
+        startersScroll = u.add(startScreen, new HorizontalScrollView(a), W, W);
+        startersScroll.setHorizontalScrollBarEnabled(false);
+        startersScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        startersScroll.setClipToPadding(false);
+        u.pad(startersScroll, 16, 4, 16, 4);
+        LinearLayout starterRow = u.row();
+        for (StartPage.Starter starter : StartPage.starters()) {
+            LinearLayout chip = u.add(starterRow, u.row(), W, 38);
+            chip.setBackground(u.ripple(u.composerBg, 20, u.hairline));
+            u.pad(chip, 14, 0);
+            u.margin(chip, 0, 0, 8, 0);
+            u.add(chip, u.icon(starter.icon(), u.textSecondary, 15), 16, 16);
+            u.gap(chip, 6);
+            u.add(chip, u.label(starter.label(), 13.5f, u.ink, false), W, W);
+            chip.setContentDescription(starter.label());
+            chip.setOnClickListener(v -> {
+                u.hapticTap(v);
+                applyStarter(starter);
+            });
+        }
+        startersScroll.addView(starterRow, new FrameLayout.LayoutParams(W, W));
+
+        messages.addView(startScreen, new FrameLayout.LayoutParams(M, M));
+
         transcript = new Transcript(this, u, older, sharedCommandDetails);
         messages.addView(transcript.panel, new FrameLayout.LayoutParams(M, M));
-        messages.addView(header, new FrameLayout.LayoutParams(M, W));
+        attachTranscriptScrollListener();
 
-        progress = u.add(layout, u.label("", 13, u.muted, false), M, 32);
-        u.pad(progress, 21, 0);
+        // ---------------------------------------------------------------------
+        // 3. Status Tip & Floating Elevated Approval Card
+        // ---------------------------------------------------------------------
+        progress = u.add(layout, u.label("", 12.5f, u.muted, false), M, 28);
+        u.pad(progress, 20, 0);
         progress.setOnClickListener(v -> {
             if (!a.usable()) a.connect();
-            else if (!data.selectionError.isEmpty()) toggleMenu(ComposerMenu.Kind.MODEL);
+            else if (!data.selectionError.isEmpty()) openModelSheet();
             else a.refresh();
         });
-        action = u.add(layout, u.text("", 14, u.warn, true), M, W);
-        action.setBackground(u.ripple(u.warningSurface, 17, 0));
-        action.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, u.glyph("right", u.warn, 17), null);
-        u.pad(action, 15, 14);
-        u.margin(action, 14, 4, 14, 6);
-        action.setOnClickListener(v -> approve());
 
+        approvalCard = u.add(layout, u.row(), M, W);
+        approvalCard.setBackground(u.ripple(u.warningSurface, 16, u.dark ? 0xFF5A4018 : 0xFFF3D5A5));
+        approvalCard.setElevation(u.dp(2));
+        u.pad(approvalCard, 14, 11);
+        u.margin(approvalCard, 12, 4, 12, 6);
+        u.add(approvalCard, u.icon("shield", u.warn, 19), 22, 22);
+        u.gap(approvalCard, 10);
+        approvalTitle = u.add(approvalCard, u.text("", 14f, u.ink, true), 0, W, 1);
+        approvalTitle.setMaxLines(2);
+        approvalTitle.setEllipsize(TextUtils.TruncateAt.END);
+        u.gap(approvalCard, 10);
+        TextView approveCta = u.add(approvalCard, u.label("处理", 13f, u.dark ? 0xFF171717 : Color.WHITE, true), W, 30);
+        approveCta.setGravity(Gravity.CENTER);
+        approveCta.setBackground(u.pill(u.warn, 0));
+        u.pad(approveCta, 12, 0);
+        approvalCard.setOnClickListener(v -> {
+            u.hapticTap(v);
+            approve();
+        });
+        approvalCard.setVisibility(View.GONE);
+
+        // ---------------------------------------------------------------------
+        // 4. ChatGPT Floating Pill Composer (28dp radius, 12dp H / 8dp B margin)
+        // ---------------------------------------------------------------------
         composer = u.add(layout, u.col(), M, W);
-        u.margin(composer, 12, 5, 12, 12);
-        u.pad(composer, 6, 5, 6, 5);
-        composer.setBackground(u.shape(u.bg, 25, u.line));
+        u.margin(composer, 12, 4, 12, 8);
+        u.pad(composer, 10, 6, 10, 8);
+        composer.setBackground(u.shape(u.composerBg, 28, u.elevatedBorder));
         composer.setElevation(u.dp(2));
+        if (!u.dark && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            composer.setOutlineAmbientShadowColor(0x14000000);
+            composer.setOutlineSpotShadowColor(0x22000000);
+        }
+
         attachments = draft.attachments;
-        flagsScroll = u.add(composer, new HorizontalScrollView(a), M, W);
-        flagsScroll.setHorizontalScrollBarEnabled(false);
-        flagsScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        flagsScroll.setVisibility(View.GONE);
-        LinearLayout flags = u.row();
-        flagsScroll.addView(flags, new FrameLayout.LayoutParams(W, W));
-        projectChip = flag(flags, "folder", "", () -> toggleMenu(ComposerMenu.Kind.PROJECT));
-        projectChip.setTextColor(u.muted);
-        projectChip.setBackground(u.ripple(u.soft, 17, 0));
-        projectChip.setCompoundDrawablesRelativeWithIntrinsicBounds(u.glyph("folder", u.muted, 15), null, u.glyph("down", u.muted, 13), null);
-        projectChip.setMaxWidth(u.dp(240));
-        planChip = flag(flags, "plan", "计划模式", this::togglePlan);
-        swarmChip = flag(flags, "swarm", "蜂群模式", this::onSwarmChipTap);
-        swarmChip.setBackground(u.ripple(u.tint, 17, u.accentLine));
-        toolChip = flag(flags, "plugin", "", () -> setTool(null));
-        tray = u.add(composer, new HorizontalScrollView(a), M, 62);
+
+        // Attachment & tool chip tray (inside top of pill)
+        tray = u.add(composer, new HorizontalScrollView(a), M, W);
         tray.setHorizontalScrollBarEnabled(false);
+        tray.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        tray.setClipToPadding(false);
+        u.pad(tray, 4, 4, 4, 4);
         cards = u.row();
-        tray.addView(cards, new FrameLayout.LayoutParams(W, M));
-        transfer = u.add(composer, u.label("", 13, u.accent, false), M, 38);
-        u.pad(transfer, 14, 0);
+        tray.addView(cards, new FrameLayout.LayoutParams(W, W));
+
+        transfer = u.add(composer, u.label("", 12.5f, u.accent, false), M, 30);
+        u.pad(transfer, 8, 0);
         transfer.setOnClickListener(v -> cancelUpload());
-        refreshCards();
-        composeLine = u.add(composer, u.col(), M, W);
-        composeLine.setGravity(Gravity.CENTER_VERTICAL);
-        input = u.add(composeLine, u.input(new EditText(a) {
+
+        // Borderless auto-growing EditText (15.5sp, max 6 lines)
+        input = u.add(composer, u.input(new EditText(a) {
             @Override public boolean onKeyPreIme(int key, KeyEvent event) {
                 if (ComposerMenu.BACK_CALLBACK || key != KeyEvent.KEYCODE_BACK || composerMenu == null || !composerMenu.showing())
                     return super.onKeyPreIme(key, event);
                 if (event.getAction() == KeyEvent.ACTION_UP) menuBack();
                 return true;
             }
-        }, "发送消息"), M, W);
+        }, "给 PI Remote 发消息"), M, W);
         input.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI);
-        input.setMinHeight(u.dp(45));
+        input.setMinHeight(u.dp(40));
+        input.setMaxLines(6);
+        input.setVerticalScrollBarEnabled(true);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
                 | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(65536)});
         input.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        u.pad(input, 12, 9);
+        input.setLineSpacing(u.dp(2), 1.12f);
+        u.pad(input, 8, 8, 8, 6);
         input.setText(draft.text);
         input.setSelection(input.length());
         input.setOnKeyListener((view, key, event) -> {
@@ -236,30 +390,125 @@ final class Chat {
             if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) submit();
             return true;
         });
-        tools = u.add(composeLine, u.row(), M, 44);
-        attach = u.add(tools, u.action("add", "添加附件、计划模式与插件", () -> toggleMenu(ComposerMenu.Kind.ADD)), 48, 44);
-        shield = u.add(tools, u.action("shield", "权限", () -> toggleMenu(ComposerMenu.Kind.PERMISSION)), 40, 40);
-        model = chip(tools, "切换模型", () -> toggleMenu(ComposerMenu.Kind.MODEL), true);
-        effort = chip(tools, "思考强度", () -> toggleMenu(ComposerMenu.Kind.EFFORT), false);
-        fast = u.add(tools, u.action("fast", "Fast 模式", () -> setFast(!data.fastMode)), 40, 40);
-        swarm = u.add(tools, u.action("swarm", "蜂群模式", this::onSwarmButtonTap), 40, 40);
-        u.margin(swarm, 2, 0, 2, 0);
-        swarm.setVisibility(View.GONE);
-        stop = u.add(tools, u.action("stop", "停止任务", this::abort), 39, 39);
-        stop.setImageDrawable(u.glyph("stop", u.bg, 20));
-        stop.setBackground(u.ripple(u.ink, 24, 0));
-        u.margin(stop, 4, 0, 2, 0);
-        send = u.add(tools, u.action("arrow", "发送", this::submit), 39, 39);
-        send.setImageDrawable(u.glyph("arrow", u.bg, 22));
-        send.setBackground(u.ripple(u.ink, 24, 0));
-        u.margin(send, 4, 0, 2, 0);
+
+        // De-cluttered Bottom Action Row: [+] [Active Mode Pill (max 1-2)] ... [Steer?] [Send <-> Stop]
+        tools = u.add(composer, u.row(), M, 40);
+        u.pad(tools, 2, 0, 2, 0);
+
+        plusBtn = u.add(tools, u.action("add", "添加附件、命令与工作区", this::openPlusSheet), 34, 34);
+        plusBtn.setImageDrawable(u.glyph("add", u.ink, 18));
+        plusBtn.setBackground(u.rippleCircle(u.dark ? 0xFF333333 : u.surface, 0));
+
+        u.gap(tools, 8);
+
+        // Middle container holding at most 1-2 concise mode pills
+        LinearLayout modeRow = u.add(tools, u.row(), 0, W, 1);
+
+        modePill = u.add(modeRow, u.row(), W, 30);
+        modePill.setGravity(Gravity.CENTER_VERTICAL);
+        u.pad(modePill, 10, 0);
+        modeIcon = u.add(modePill, u.icon("swarm", u.accentChipText, 14), 15, 15);
+        modeText = u.add(modePill, u.label("自动", 12.5f, u.textSecondary, true), W, W);
+        modePill.setContentDescription("模型与模式设置");
+        modePill.setOnClickListener(v -> {
+            u.hapticTap(v);
+            if (data.running && data.swarmMode && isAcp() && a.usable() && data.ready) agents();
+            else openModelSheet();
+        });
+
+        secondaryPill = u.add(modeRow, u.row(), W, 30);
+        secondaryPill.setGravity(Gravity.CENTER_VERTICAL);
+        u.pad(secondaryPill, 9, 0);
+        u.margin(secondaryPill, 6, 0, 0, 0);
+        secondaryIcon = u.add(secondaryPill, u.icon("plan", u.accentChipText, 13), 14, 14);
+        u.gap(secondaryPill, 4);
+        secondaryText = u.add(secondaryPill, u.label("", 12f, u.accentChipText, true), W, W);
+        secondaryPill.setVisibility(View.GONE);
+
+        // Secondary mid-turn steer/queue button (only visible when typing while running)
+        steerBtn = u.add(tools, u.action("arrow", "发送补充指令", this::submit), 34, 34);
+        steerBtn.setImageDrawable(u.glyph("arrow", u.ink, 16));
+        steerBtn.setBackground(u.rippleCircle(u.dark ? 0xFF333333 : u.surface, u.hairline));
+        u.margin(steerBtn, 6, 0, 6, 0);
+        steerBtn.setVisibility(View.GONE);
+
+        // Primary 36dp circular Send <-> Stop morph button
+        primaryBtn = u.add(tools, new FrameLayout(a), 36, 36);
+        u.margin(primaryBtn, 4, 0, 0, 0);
+        sendIcon = u.icon("arrow", u.sendBtnDisabledFg, 18);
+        stopIcon = u.icon("stop", u.sendBtnFg, 14);
+        stopIcon.setAlpha(0f);
+        stopIcon.setScaleX(0.72f);
+        stopIcon.setScaleY(0.72f);
+        primaryBtn.addView(sendIcon, new FrameLayout.LayoutParams(M, M, Gravity.CENTER));
+        primaryBtn.addView(stopIcon, new FrameLayout.LayoutParams(M, M, Gravity.CENTER));
+        primaryBtn.setOnClickListener(v -> onPrimaryActionTap());
+
         input.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            @Override public void afterTextChanged(Editable s) { draftState.text = s.toString(); updateSend(); }
+            @Override public void afterTextChanged(Editable s) {
+                draftState.text = s.toString();
+                updatePrimaryControls();
+            }
         });
+
+        refreshCards();
         resize(a.getResources().getConfiguration());
         watchLoad();
+    }
+
+    private void attachTranscriptScrollListener() {
+        for (int i = 0; i < transcript.panel.getChildCount(); i++) {
+            View child = transcript.panel.getChildAt(i);
+            if (child instanceof RecyclerView rv) {
+                transcriptList = rv;
+                rv.addOnScrollListener(new RecyclerView.OnScrollListener() {
+                    @Override public void onScrolled(RecyclerView view, int dx, int dy) {
+                        setHeaderDividerVisible(view.canScrollVertically(-1));
+                    }
+                });
+                break;
+            }
+        }
+    }
+
+    private void setHeaderDividerVisible(boolean visible) {
+        if (headerDividerVisible == visible) return;
+        headerDividerVisible = visible;
+        headerDivider.animate().alpha(visible ? 1f : 0f).setDuration(140).start();
+    }
+
+    private void applyStarter(StartPage.Starter starter) {
+        input.setText(starter.prompt());
+        input.setSelection(input.length());
+        inputFocus();
+        updatePrimaryControls();
+    }
+
+    void insertSlashCommand(String command) {
+        String existing = input.getText().toString();
+        String next = existing.trim().isEmpty() ? command + " " : command + " " + existing;
+        input.setText(next);
+        input.setSelection(input.length());
+        inputFocus();
+        updatePrimaryControls();
+    }
+
+    /** Programmatic helper for top bar tap & PreviewDemo visual verification. */
+    Ui.Sheet openModelSheet() {
+        if (composerMenu != null) composerMenu.close();
+        composerMenu = new ComposerMenu(a, this, ComposerMenu.Kind.MODEL);
+        composerMenu.open();
+        return composerMenu.sheet();
+    }
+
+    /** Programmatic helper for "+" tap & PreviewDemo visual verification. */
+    Ui.Sheet openPlusSheet() {
+        if (composerMenu != null) composerMenu.close();
+        composerMenu = new ComposerMenu(a, this, ComposerMenu.Kind.ADD);
+        composerMenu.open();
+        return composerMenu.sheet();
     }
 
     LinkedHashMap<String, JSONObject> commandDetailsCache() { return transcript.commandDetailsCache(); }
@@ -269,55 +518,22 @@ final class Chat {
         if (!data.isPending() && !data.ready) a.main.postDelayed(loadTimeout, LOAD_TIMEOUT_MS);
     }
 
-    private void pill(View v) {
-        v.setElevation(u.dp(2));
-        v.setBackground(u.ripple(u.dark ? u.soft : u.bg, 26, u.dark ? u.line : 0x0c000000));
-    }
-
     void resize(Configuration config) {
         if (composerMenu != null) composerMenu.close();
         side.setVisibility(a.pinnedSidebar() ? View.GONE : View.VISIBLE);
         boolean wide = config.screenWidthDp >= 600 && config.screenHeightDp < 520;
-        int height = wide ? 54 : 68;
-        project.setMaxWidth(u.dp(Math.max(42, Math.min(190, (config.screenWidthDp - 246) / 2))));
-        header.setLayoutParams(new FrameLayout.LayoutParams(M, u.dp(height + HEADER_FADE)));
-        transcript.headerHeight(height + HEADER_FADE / 2);
+        int barHeight = wide ? 50 : 56;
+        header.setLayoutParams(new LinearLayout.LayoutParams(M, u.dp(barHeight)));
+        modelTitle.setMaxWidth(u.dp(Math.max(88, Math.min(200, config.screenWidthDp - 240))));
+        transcript.headerHeight(4);
         files.resize();
-        composeLine.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-        input.setLayoutParams(new LinearLayout.LayoutParams(wide ? 0 : M, W, wide ? 1 : 0));
-        input.setMaxLines(wide ? 2 : 5);
-        tools.setLayoutParams(new LinearLayout.LayoutParams(wide ? u.dp(338) : M, u.dp(44)));
+        input.setMaxLines(wide ? 2 : 6);
     }
 
     void inputFocus() {
         input.requestFocus();
         a.getSystemService(android.view.inputmethod.InputMethodManager.class)
                 .showSoftInput(input, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
-    }
-
-    private TextView chip(LinearLayout tools, String hint, Runnable press, boolean stretch) {
-        TextView v = u.add(tools, u.label("", 13, u.muted, true), stretch ? 0 : W, 40, stretch ? 1 : 0);
-        v.setBackground(u.ripple(0, 18, 0));
-        v.setContentDescription(hint);
-        v.setCompoundDrawablePadding(u.dp(2));
-        v.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, u.glyph("down", u.muted, 13), null);
-        v.setGravity(Gravity.CENTER);
-        u.pad(v, 6, 0);
-        if (!stretch) v.setMaxWidth(u.dp(92));
-        v.setOnClickListener(x -> press.run());
-        return v;
-    }
-
-    private TextView flag(LinearLayout flags, String icon, String text, Runnable tap) {
-        TextView v = u.add(flags, u.label(text, 12.5f, u.accent, true), W, 34);
-        v.setBackground(u.ripple(u.tint, 17, 0));
-        v.setCompoundDrawablesRelativeWithIntrinsicBounds(u.glyph(icon, u.accent, 15), null, u.glyph("close", u.accent, 13), null);
-        v.setCompoundDrawablePadding(u.dp(5));
-        u.pad(v, 10, 0);
-        u.margin(v, 3, 2, 3, 2);
-        v.setOnClickListener(view -> tap.run());
-        v.setVisibility(View.GONE);
-        return v;
     }
 
     void dispose() {
@@ -369,7 +585,13 @@ final class Chat {
         else data.start.catalog(done -> a.composerTools(data.file, done), callback);
     }
 
-    void badge() { badge.setVisibility(a.badge() ? View.VISIBLE : View.GONE); }
+    void badge() {
+        boolean show = a.badge();
+        if (cachedBadgeVisible == null || cachedBadgeVisible != show) {
+            cachedBadgeVisible = show;
+            badge.setVisibility(show ? View.VISIBLE : View.GONE);
+        }
+    }
 
     boolean menuBack() {
         if (composerMenu == null || !composerMenu.showing()) return false;
@@ -392,6 +614,7 @@ final class Chat {
     void setTool(Drafts.Tool tool) {
         if (busy()) return;
         draftState.tool = tool;
+        refreshCards();
         controls();
     }
 
@@ -448,7 +671,7 @@ final class Chat {
             if (type.equals("agent_end")) aborting = false;
             if (type.startsWith("extension_ui") || type.equals("codex_ui_resolved")) urgent = true;
         }
-        if (approvalArrived) action.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        if (approvalArrived) approvalCard.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
         else if (turnSettled) {
             layout.performHapticFeedback(Build.VERSION.SDK_INT >= 30
                     ? HapticFeedbackConstants.CONFIRM : HapticFeedbackConstants.VIRTUAL_KEY);
@@ -472,88 +695,217 @@ final class Chat {
         else transcript.update(false);
     }
 
+    private boolean hasTextContent() { return TextUtils.getTrimmedLength(input.getText()) > 0; }
+    private boolean toolBlocked() { return draftState.tool != null && (!data.composerTools || data.running); }
+
     private boolean canSend() {
-        if (data.start != null && !data.ready) return a.usable() && unstarted()
-                && (TextUtils.getTrimmedLength(input.getText()) > 0 || !attachments.isEmpty());
-        if (!a.usable() || upload != null || processing) return false;
-        if (draftState.tool != null && (!data.composerTools || data.running)) return false;
-        return ComposerActions.canSend(data, TextUtils.getTrimmedLength(input.getText()) > 0, !attachments.isEmpty());
+        if (data.start != null && !data.ready) {
+            return a.usable() && unstarted() && (hasTextContent() || !attachments.isEmpty());
+        }
+        if (!a.usable() || upload != null || processing || toolBlocked()) return false;
+        return ComposerActions.canSend(data, hasTextContent(), !attachments.isEmpty());
     }
 
-    private void updateSend() {
-        u.enable(send, canSend());
-        boolean empty = input.length() == 0 && attachments.isEmpty();
-        send.setVisibility((data.running || data.queue.hasActive()) && empty ? View.GONE : View.VISIBLE);
+    private void onPrimaryActionTap() {
+        ComposerActions.PrimaryAction state = cachedPrimaryAction;
+        if (state == ComposerActions.PrimaryAction.STOP) {
+            abort();
+        } else if (state == ComposerActions.PrimaryAction.SEND_READY) {
+            submit();
+        }
+    }
+
+    /** Updates the Send <-> Stop morph button and secondary mid-turn steer button without churn. */
+    private void updatePrimaryControls() {
+        boolean hasText = hasTextContent();
+        boolean hasAtt = !attachments.isEmpty();
+        boolean blocked = toolBlocked();
+        ComposerActions.PrimaryAction next = ComposerActions.primaryAction(
+                data, a.usable(), unstarted(), upload != null || processing, aborting, hasText, hasAtt, blocked);
+        boolean animate = cachedPrimaryAction != null;
+        if (cachedPrimaryAction != next) {
+            boolean wasStop = cachedPrimaryAction == ComposerActions.PrimaryAction.STOP
+                    || cachedPrimaryAction == ComposerActions.PrimaryAction.STOPPING;
+            boolean isStop = next == ComposerActions.PrimaryAction.STOP
+                    || next == ComposerActions.PrimaryAction.STOPPING;
+            cachedPrimaryAction = next;
+            applyPrimaryVisual(next, animate && wasStop != isStop);
+        }
+
+        boolean showSteer = ComposerActions.canSteer(
+                data, a.usable(), upload != null || processing, hasText, hasAtt, blocked);
+        if (cachedSteerVisible == null || cachedSteerVisible != showSteer) {
+            boolean shouldAnimate = cachedSteerVisible != null;
+            cachedSteerVisible = showSteer;
+            if (showSteer) {
+                steerBtn.setVisibility(View.VISIBLE);
+                if (shouldAnimate) {
+                    steerBtn.setAlpha(0f);
+                    steerBtn.setScaleX(0.8f);
+                    steerBtn.setScaleY(0.8f);
+                    steerBtn.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(140)
+                            .setInterpolator(new DecelerateInterpolator()).start();
+                } else {
+                    steerBtn.setAlpha(1f);
+                    steerBtn.setScaleX(1f);
+                    steerBtn.setScaleY(1f);
+                }
+            } else {
+                if (shouldAnimate && steerBtn.getVisibility() == View.VISIBLE) {
+                    steerBtn.animate().alpha(0f).scaleX(0.8f).scaleY(0.8f).setDuration(120)
+                            .withEndAction(() -> { if (Boolean.FALSE.equals(cachedSteerVisible)) steerBtn.setVisibility(View.GONE); })
+                            .start();
+                } else {
+                    steerBtn.setVisibility(View.GONE);
+                }
+            }
+        }
+    }
+
+    private void applyPrimaryVisual(ComposerActions.PrimaryAction state, boolean morph) {
+        boolean isStop = state == ComposerActions.PrimaryAction.STOP || state == ComposerActions.PrimaryAction.STOPPING;
+        boolean enabled = state == ComposerActions.PrimaryAction.SEND_READY || state == ComposerActions.PrimaryAction.STOP;
+        primaryBtn.setEnabled(enabled);
+        primaryBtn.setAlpha(state == ComposerActions.PrimaryAction.STOPPING ? 0.65f : 1f);
+        primaryBtn.setBackground(enabled ? u.rippleCircle(u.sendBtnBg, 0) : u.circle(u.sendBtnDisabledBg, 0));
+        primaryBtn.setContentDescription(isStop ? "停止任务" : "发送");
+        sendIcon.setImageDrawable(u.glyph("arrow", enabled ? u.sendBtnFg : u.sendBtnDisabledFg, 18));
+        stopIcon.setImageDrawable(u.glyph("stop", enabled ? u.sendBtnFg : u.sendBtnDisabledFg, 13));
+
+        ImageView inIcon = isStop ? stopIcon : sendIcon;
+        ImageView outIcon = isStop ? sendIcon : stopIcon;
+        inIcon.animate().cancel();
+        outIcon.animate().cancel();
+        if (morph) {
+            outIcon.animate().alpha(0f).scaleX(0.72f).scaleY(0.72f).setDuration(160)
+                    .setInterpolator(new DecelerateInterpolator()).start();
+            inIcon.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(160)
+                    .setInterpolator(new DecelerateInterpolator()).start();
+        } else {
+            outIcon.setAlpha(0f);
+            outIcon.setScaleX(0.72f);
+            outIcon.setScaleY(0.72f);
+            inIcon.setAlpha(1f);
+            inIcon.setScaleX(1f);
+            inIcon.setScaleY(1f);
+        }
     }
 
     private void controls() {
-        boolean allow = a.usable() && data.ready && !changing;
-        updateSend();
-        boolean idle = allow && !busy() && !data.running;
-        boolean fresh = unstarted();
-        u.enable(attach, !busy());
-        projectChip.setVisibility(data.start != null ? View.VISIBLE : View.GONE);
-        projectChip.setText(projectLabel());
-        projectChip.setContentDescription("项目 " + projectLabel());
-        u.enable(projectChip, unstarted());
-        shield.setVisibility(data.isPending() || isCodex() || isAcp() || data.fullAccess || data.fullAccessSupported ? View.VISIBLE : View.GONE);
-        boolean elevated = data.elevated();
-        if (cachedShieldElevated == null || cachedShieldElevated != elevated) {
-            cachedShieldElevated = elevated;
-            shield.setImageDrawable(u.glyph("shield", elevated ? u.danger : u.muted, 20));
-        }
-        shield.setContentDescription("权限 " + data.permissionLabel());
-        u.enable(shield, fresh || permissionAvailable());
-        planChip.setVisibility(data.planMode ? View.VISIBLE : View.GONE);
-        u.enable(planChip, available() && data.planSupported);
-        boolean swarmEnabled = data.swarmMode && data.swarmModeSupported && isAcp();
-        swarmChip.setVisibility(swarmEnabled ? View.VISIBLE : View.GONE);
-        if (swarmEnabled) {
-            boolean swarmRunning = data.running;
-            if (cachedSwarmChipRunning == null || cachedSwarmChipRunning != swarmRunning) {
-                cachedSwarmChipRunning = swarmRunning;
-                swarmChip.setText(swarmRunning ? "蜂群协作中" : "蜂群模式");
-                swarmChip.setCompoundDrawablesRelativeWithIntrinsicBounds(
-                        u.glyph("swarm", u.accent, 15), null,
-                        swarmRunning ? null : u.glyph("close", u.accent, 13), null);
-                swarmChip.setContentDescription(swarmRunning ? "蜂群协作中，轻触查看协作任务" : "蜂群模式已开启，轻触关闭");
+        updatePrimaryControls();
+        u.enable(plusBtn, !busy());
+
+        // Concise primary active mode pill
+        boolean acp = isAcp(), codex = isCodex();
+        String label = ComposerActions.primaryModeLabel(data, acp, codex);
+        boolean active = ComposerActions.isPrimaryModeActive(data, acp, codex);
+        String iconKey = ComposerActions.primaryModeIcon(data, acp, codex);
+
+        if (!label.equals(cachedModeLabel) || cachedModeActive == null || cachedModeActive != active
+                || !iconKey.equals(cachedModeIcon)) {
+            cachedModeLabel = label;
+            cachedModeActive = active;
+            cachedModeIcon = iconKey;
+            modeText.setText(label);
+            if (active) {
+                modePill.setBackground(u.ripplePill(u.accentTint, u.accentBorder));
+                modeText.setTextColor(u.accentChipText);
+            } else {
+                modePill.setBackground(u.ripplePill(u.pillBg, u.hairline));
+                modeText.setTextColor(u.textSecondary);
             }
-            u.enable(swarmChip, swarmRunning ? (a.usable() && data.ready) : (available() || fresh));
+            if (iconKey.isEmpty()) {
+                modeIcon.setVisibility(View.GONE);
+                u.margin(modeText, 0, 0, 0, 0);
+            } else {
+                modeIcon.setVisibility(View.VISIBLE);
+                modeIcon.setImageDrawable(u.glyph(iconKey, active ? u.accentChipText : u.textSecondary, 14));
+                u.margin(modeText, 5, 0, 0, 0);
+            }
         }
-        Drafts.Tool tool = draftState.tool;
-        toolChip.setVisibility(tool == null ? View.GONE : View.VISIBLE);
-        if (tool != null) {
-            toolChip.setText(tool.name());
-            toolChip.setContentDescription("移除 " + tool.name());
-            toolChip.setMaxWidth(u.dp(Math.max(120, Math.min(260, a.getResources().getConfiguration().screenWidthDp - 140))));
-            u.enable(toolChip, !busy());
+
+        // At most one secondary pill: elevated permission warning OR Plan alongside Swarm
+        boolean swarmOn = acp && data.swarmMode && data.swarmModeSupported;
+        String secondaryKey = data.elevated() ? "perm:" + data.permissionLabel()
+                : (swarmOn && data.planMode) ? "plan" : "";
+        if (!secondaryKey.equals(cachedSecondaryKey)) {
+            cachedSecondaryKey = secondaryKey;
+            if (secondaryKey.isEmpty()) {
+                secondaryPill.setVisibility(View.GONE);
+            } else if (secondaryKey.startsWith("perm:")) {
+                secondaryPill.setVisibility(View.VISIBLE);
+                secondaryPill.setBackground(u.ripplePill(u.errorSurface, 0));
+                secondaryIcon.setImageDrawable(u.glyph("shield", u.danger, 13));
+                secondaryText.setTextColor(u.danger);
+                secondaryText.setText(data.fullAccess ? "完全权限" : data.permissionLabel());
+                secondaryPill.setOnClickListener(v -> {
+                    u.hapticTap(v);
+                    ComposerMenu.openPermissionSheet(a, this);
+                });
+            } else {
+                secondaryPill.setVisibility(View.VISIBLE);
+                secondaryPill.setBackground(u.ripplePill(u.accentTint, u.accentBorder));
+                secondaryIcon.setImageDrawable(u.glyph("plan", u.accentChipText, 13));
+                secondaryText.setTextColor(u.accentChipText);
+                secondaryText.setText("计划");
+                secondaryPill.setOnClickListener(v -> {
+                    u.hapticTap(v);
+                    openModelSheet();
+                });
+            }
         }
-        boolean anyFlag = data.start != null || data.planMode || swarmEnabled || tool != null;
-        flagsScroll.setVisibility(anyFlag ? View.VISIBLE : View.GONE);
-        u.enable(model, fresh || (idle && data.models.length() > 0));
-        u.enable(effort, idle || fresh);
-        u.enable(fast, idle || fresh);
-        u.enable(swarm, (available() || fresh) && data.swarmModeSupported && isAcp());
-        boolean showStop = (data.running || data.queue.hasActive()) && a.usable() && data.ready;
-        stop.setVisibility(showStop ? View.VISIBLE : View.GONE);
-        u.enable(stop, showStop && !aborting);
-        send.setContentDescription(data.running ? "补充指令" : "发送");
-        String hint = !a.usable() && !connecting() ? "等待电脑连接…" : !data.approvals.isEmpty() ? "请先处理上方的请求"
-                : data.running ? (isAcp() ? "中断生成并补充指令" : "补充指令") : "发送消息";
+
+        String hint = !a.usable() && !connecting() ? "等待电脑连接…"
+                : !data.approvals.isEmpty() ? "请先处理上方的请求"
+                : data.running ? (isAcp() ? "输入补充指令（将中断当前回复）" : "输入补充指令…")
+                : "给 PI Remote 发消息";
         if (!TextUtils.equals(input.getHint(), hint)) input.setHint(hint);
     }
 
     private boolean connecting() { return data.start != null && a.connecting(); }
 
-    private String projectLabel() {
+    String projectLabel() {
         return !data.cwd.isEmpty() ? MainActivity.basename(data.cwd) : data.start != null ? "选择项目" : "无项目";
+    }
+
+    private void updateBlankTransition(boolean blank) {
+        if (lastBlank != null && lastBlank == blank) return;
+        boolean animate = lastBlank != null;
+        lastBlank = blank;
+        overflowBtn.setVisibility(blank ? View.GONE : View.VISIBLE);
+        if (blank) setHeaderDividerVisible(false);
+
+        View enter = blank ? startScreen : transcript.panel;
+        View exit = blank ? transcript.panel : startScreen;
+        enter.animate().cancel();
+        exit.animate().cancel();
+        if (!animate) {
+            enter.setVisibility(View.VISIBLE);
+            enter.setAlpha(1f);
+            enter.setTranslationY(0f);
+            exit.setVisibility(View.GONE);
+            exit.setAlpha(1f);
+            exit.setTranslationY(0f);
+            return;
+        }
+        enter.setVisibility(View.VISIBLE);
+        enter.setAlpha(0f);
+        enter.setTranslationY(u.dp(8));
+        enter.animate().alpha(1f).translationY(0f).setDuration(180)
+                .setInterpolator(new DecelerateInterpolator()).start();
+        exit.animate().alpha(0f).setDuration(140)
+                .withEndAction(() -> {
+                    if ((exit == startScreen && Boolean.FALSE.equals(lastBlank))
+                            || (exit == transcript.panel && Boolean.TRUE.equals(lastBlank))) {
+                        exit.setVisibility(View.GONE);
+                        exit.setAlpha(1f);
+                    }
+                }).start();
     }
 
     void render(boolean latest) {
         if (composerMenu != null && !unstarted() && composerMenu.showing()) {
-            if (composerMenu.kind == ComposerMenu.Kind.PERMISSION) {
-                if (!permissionAvailable()) composerMenu.close();
-            } else composerMenu.sync();
+            composerMenu.sync();
         }
         scheduled = false;
         statusChanged = false;
@@ -561,26 +913,60 @@ final class Chat {
         layout.removeCallbacks(repaint);
         lastPaintMs = SystemClock.uptimeMillis();
         data.flushText();
-        title.setText(data.title.isEmpty() ? "新会话" : data.title);
-        project.setText(projectLabel());
-        host.setText(a.selected.name);
+
         boolean usable = a.usable();
-        if (cachedConnUsable == null || cachedConnUsable != usable) {
-            cachedConnUsable = usable;
-            connection.setBackground(u.shape(usable ? 0xff24ad68 : u.muted, 4, 0));
+        int connState = usable ? 2 : connecting() ? 1 : 0;
+        if (cachedConnState == null || cachedConnState != connState) {
+            cachedConnState = connState;
+            int dotColor = connState == 2 ? u.ok : connState == 1 ? u.warn : u.danger;
+            connection.setBackground(u.circle(dotColor, 0));
+            startContextDot.setBackground(u.circle(dotColor, 0));
         }
-        connection.setContentDescription(a.connectionLabel());
+
+        String modelText = ComposerActions.compactModelLabel(data);
+        if (!modelText.equals(cachedModelText)) {
+            cachedModelText = modelText;
+            modelTitle.setText(modelText);
+        }
+
         boolean blank = data.rows.isEmpty() && !data.hasMore && data.queue.isEmpty();
-        placeholder.setVisibility(blank ? View.VISIBLE : View.GONE);
-        placeholder.setText(!usable && !connecting() ? a.connectionLabel() + "\n轻触重新连接"
-                : !data.issue.isEmpty() ? data.issue
-                : data.start != null ? "想让电脑做些什么？"
-                : !data.ready ? "正在同步会话…"
-                : data.running ? "正在处理…" : "想让电脑做些什么？");
-        transcript.panel.setVisibility(blank ? View.GONE : View.VISIBLE);
+        updateBlankTransition(blank);
+
+        if (blank) {
+            String greeting = !usable && !connecting() ? a.connectionLabel()
+                    : !data.issue.isEmpty() ? data.issue
+                    : !data.ready && data.start == null ? "正在同步会话…"
+                    : data.running ? "正在处理…" : "有什么可以帮您？";
+            if (!greeting.equals(cachedStartGreeting)) {
+                cachedStartGreeting = greeting;
+                startGreeting.setText(greeting);
+            }
+            String hostName = a.selected != null ? a.selected.name : "";
+            String ctxText = hostName.isEmpty() ? projectLabel() : hostName + " · " + projectLabel();
+            if (!ctxText.equals(cachedStartContext)) {
+                cachedStartContext = ctxText;
+                startContextText.setText(ctxText);
+            }
+            boolean showStarters = usable && data.issue.isEmpty() && !data.running;
+            startersScroll.setVisibility(showStarters ? View.VISIBLE : View.GONE);
+        }
+
         transcript.update(latest);
+        if (!blank && transcriptList != null) {
+            transcriptList.post(() -> {
+                if (Boolean.FALSE.equals(lastBlank) && transcriptList != null) {
+                    setHeaderDividerVisible(transcriptList.canScrollVertically(-1));
+                }
+            });
+        }
+
+        String olderLabel = fetching ? "正在加载…" : "加载更早的消息";
+        if (!olderLabel.equals(cachedOlderText)) {
+            cachedOlderText = olderLabel;
+            older.setText(olderLabel);
+        }
         u.enable(older, data.ready && !fetching);
-        older.setText(fetching ? "正在加载…" : "加载更早的消息");
+
         boolean hasSelectionWarn = !data.selectionError.isEmpty() && usable;
         String tip = !usable ? a.connectionLabel()
                 : !data.issue.isEmpty() ? data.issue
@@ -591,45 +977,35 @@ final class Chat {
                 : changing ? "正在切换…"
                 : data.previewOnly ? "正在预热会话…"
                 : "";
-        progress.setText(tip);
-        progress.setTextColor(hasSelectionWarn ? u.warn : u.muted);
-        progress.setVisibility(tip.isEmpty() || (blank && attachments.isEmpty() && !hasSelectionWarn) ? View.GONE : View.VISIBLE);
+        boolean showTip = !tip.isEmpty() && (!blank || !attachments.isEmpty() || hasSelectionWarn);
+        String effectiveTip = showTip ? tip : "";
+        if (!effectiveTip.equals(cachedTip) || cachedTipWarn == null || cachedTipWarn != hasSelectionWarn) {
+            cachedTip = effectiveTip;
+            cachedTipWarn = hasSelectionWarn;
+            progress.setText(effectiveTip);
+            progress.setTextColor(hasSelectionWarn ? u.warn : u.muted);
+            progress.setVisibility(effectiveTip.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+
         if (activePrompt != null && (!data.approvals.containsKey(promptId) || !usable)) activePrompt.dialog.dismiss();
-        if (data.approvals.isEmpty()) action.setVisibility(View.GONE);
-        else {
-            action.setVisibility(View.VISIBLE);
-            action.setText(a.getString(R.string.pending_approval,
-                    data.approvals.values().iterator().next().optString("title", "需要你的回复")));
-            u.enable(action, usable && data.ready);
+        if (data.approvals.isEmpty()) {
+            if (cachedApprovalText != null) {
+                cachedApprovalText = null;
+                approvalCard.setVisibility(View.GONE);
+            }
+        } else {
+            String nextApproval = a.getString(R.string.pending_approval,
+                    data.approvals.values().iterator().next().optString("title", "需要你的回复"));
+            if (!nextApproval.equals(cachedApprovalText)) {
+                cachedApprovalText = nextApproval;
+                approvalTitle.setText(nextApproval);
+                approvalCard.setVisibility(View.VISIBLE);
+            }
+            u.enable(approvalCard, usable && data.ready);
         }
+
         badge();
-        model.setText(data.modelLabel());
-        effort.setText(levelLabel(data.effort));
-        effort.setVisibility(data.levels.length() > 1 ? View.VISIBLE : View.GONE);
-        fast.setVisibility(isCodex() && !data.running ? View.VISIBLE : View.GONE);
-        boolean fastEnabled = data.fastMode && data.model.optBoolean("fastAvailable");
-        if (cachedFastEnabled == null || cachedFastEnabled != fastEnabled) {
-            cachedFastEnabled = fastEnabled;
-            fast.setImageDrawable(u.glyph("fast", fastEnabled ? u.accent : u.muted, 20));
-            fast.setBackground(u.ripple(fastEnabled ? u.tint : 0, 20, 0));
-        }
-        fast.setContentDescription(fastEnabled ? "Fast 已开启，切换到标准速度" : "开启 Fast 模式");
-        fast.setTooltipText(fastEnabled ? "Fast 已开启" : "Fast 模式");
-        boolean showSwarm = data.swarmModeSupported && isAcp() && !data.running;
-        swarm.setVisibility(showSwarm ? View.VISIBLE : View.GONE);
-        boolean swarmEnabled = data.swarmMode && data.swarmModeSupported && isAcp();
-        if (cachedSwarmEnabled == null || cachedSwarmEnabled != swarmEnabled) {
-            cachedSwarmEnabled = swarmEnabled;
-            swarm.setImageDrawable(u.glyph("swarm", swarmEnabled ? u.accent : u.muted, 20));
-            swarm.setBackground(u.ripple(swarmEnabled ? u.tint : 0, 20, swarmEnabled ? u.accentLine : 0));
-        }
-        if (cachedComposerSwarm == null || cachedComposerSwarm != swarmEnabled) {
-            cachedComposerSwarm = swarmEnabled;
-            composer.setBackground(u.shape(u.bg, 25, swarmEnabled ? u.accentLine : u.line));
-        }
-        swarm.setSelected(swarmEnabled);
-        swarm.setContentDescription(swarmEnabled ? "蜂群模式已开启，轻触关闭" : "开启蜂群模式");
-        swarm.setTooltipText(swarmEnabled ? "蜂群模式已开启" : "蜂群模式");
+
         transfer.setVisibility(processing || upload != null ? View.VISIBLE : View.GONE);
         if (processing) transfer.setText("正在准备附件…");
         controls();
@@ -639,7 +1015,7 @@ final class Chat {
     private void submit() {
         if (!canSend()) return;
         String text = draft().trim();
-        send.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        primaryBtn.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
         if (draftState.tool == null && attachments.isEmpty() && isCodex() && text.matches("(?i)/fast( +(on|off|status))?")) {
             String op = text.toLowerCase(java.util.Locale.ROOT);
             if (op.endsWith("status")) u.toast(speedLabel());
@@ -716,7 +1092,7 @@ final class Chat {
         a.command(data.file, prompt, result -> {
             if (result != null) {
                 pendingSubmissions.remove(sub.row);
-                data.queue.accept(sub.row, data.running);
+                data.queue.acceptDisposition(sub.row, MessageQueue.dispositionOf(result), data.running);
                 sub.attachments.forEach(Attachment::discard);
             } else {
                 if (uploadId != null && a.current(this) && a.usable())
@@ -774,7 +1150,69 @@ final class Chat {
         render(false);
     }
 
-    /** Retry the most recent user message after an assistant error row. */
+    /** Re-populate the composer with text from an existing message (e.g., Transcript Reuse action). */
+    void reuseDraft(String text) { reuseInComposer(text); }
+
+    void reuseInComposer(String text) {
+        if (text == null || text.isEmpty()) return;
+        FirstMessage.restore(input, text);
+        input.setSelection(input.length());
+        inputFocus();
+        updatePrimaryControls();
+    }
+
+    /** Clean callback for Transcript's Regenerate action button. */
+    void regenerateLast() {
+        layout.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        retryLast();
+    }
+
+    /** Opens an edit-and-resend / fork sheet for a user message (callable from Transcript). */
+    void editUserMessage(Conversation.Row row) {
+        if (row == null || !row.user || row.text.isEmpty()) return;
+        editUserMessage(row.text, row.entryId, row.rawText);
+    }
+
+    void editUserMessage(String originalText, long timestamp) {
+        editUserMessage(originalText, "", originalText);
+    }
+
+    private void editUserMessage(String originalText, String entryId, String rawText) {
+        if (originalText == null || originalText.isEmpty()) return;
+        Ui.Sheet sheet = u.new Sheet("编辑并重新发送");
+        EditText editor = u.add(sheet.body, u.input("修改消息内容"), M, W);
+        editor.setMinLines(2);
+        editor.setMaxLines(8);
+        editor.setBackground(u.shape(u.surface, 14, u.hairline));
+        u.pad(editor, 12, 10);
+        editor.setText(originalText);
+        editor.setSelection(editor.length());
+        boolean hasIdentity = (entryId != null && !entryId.isEmpty()) || (rawText != null && !rawText.isEmpty());
+        boolean canFork = data.forkSupported && !isAcp() && !isCodex() && a.usable() && data.ready && !data.running && hasIdentity;
+        uiResponse(sheet, canFork ? "分支重发" : "放入输入框并重发", true, () -> {
+            String edited = editor.getText().toString().trim();
+            if (edited.isEmpty()) return;
+            sheet.dismiss();
+            if (canFork) {
+                JSONObject cmd = Relay.editMessageCommand(data.file, entryId, rawText, edited);
+                a.command(data.file, cmd, result -> {
+                    if (result != null && a.current(this)) {
+                        JSONObject applied = result.optJSONObject("data");
+                        if (applied != null && !applied.optString("file").isEmpty() && !data.file.equals(applied.optString("file"))) {
+                            a.open(applied);
+                        } else {
+                            render(true);
+                        }
+                    }
+                });
+            } else {
+                reuseInComposer(edited);
+            }
+        });
+        sheet.show();
+    }
+
+    /** Retry the most recent user message after an assistant reply or error row. */
     void retryLast() {
         if (!a.usable() || data.running) return;
         for (int i = data.rows.size() - 1; i >= 0; i--) {
@@ -796,7 +1234,7 @@ final class Chat {
     String speedLabel() {
         if (!data.model.has("fastAvailable")) return "请更新 PI Desktop 后切换速度";
         if (!data.model.optBoolean("fastAvailable")) return "当前模型不支持 Fast";
-        return data.fastMode ? "速度   ·   Fast" : "速度   ·   标准";
+        return data.fastMode ? "速度 · Fast" : "速度 · 标准";
     }
 
     void setFast(boolean enabled) {
@@ -806,23 +1244,7 @@ final class Chat {
         change(obj("type", "set_fast_mode", "enabled", enabled, "modelId", data.model.optString("id")));
     }
 
-    private void onSwarmButtonTap() {
-        swarm.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-        toggleSwarm();
-    }
-
-    private void onSwarmChipTap() {
-        if (data.running) {
-            if (a.usable() && data.ready) agents();
-            return;
-        }
-        swarmChip.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-        toggleSwarm();
-    }
-
-    void toggleSwarm() {
-        setSwarm(!data.swarmMode);
-    }
+    void toggleSwarm() { setSwarm(!data.swarmMode); }
 
     void setSwarm(boolean enabled) {
         if (!isAcp() || !data.swarmModeSupported) { u.toast("当前会话不支持蜂群模式"); return; }
@@ -861,26 +1283,24 @@ final class Chat {
 
     private void options() {
         Ui.Sheet sheet = u.new Sheet(data.title.isEmpty() ? "会话选项" : data.title);
-        sheet.detail(a.selected.name + "  ·  " + a.connectionLabel() + "\n" + data.cwd + "\n"
-                + Conversation.kernel(data.backend) + "  ·  " + data.modelLabel());
-        sheet.item("重新同步", false, () -> { if (a.usable()) a.refresh(); else a.connect(); });
-        sheet.item("用量统计", false, a.tools::usage);
-        sheet.item(a.tools.powerLabel(), false, a.tools::power);
+        sheet.detail(a.selected.name + " · " + a.connectionLabel() + "\n" + data.cwd + "\n"
+                + Conversation.kernel(data.backend) + " · " + data.modelLabel());
+        sheet.item("refresh", "重新同步", "从电脑端拉取最新会话状态", false, () -> { if (a.usable()) a.refresh(); else a.connect(); });
+        sheet.item("usage", "用量统计", "查看当前电脑的额度与 Token 消耗", false, a.tools::usage);
+        sheet.item("settings", a.tools.powerLabel(), "防休眠与屏幕保活设置", false, a.tools::power);
         if (a.usable() && data.ready) {
-            sheet.item("协作任务与蜂群", false, this::agents);
-            sheet.item("预览项目文件", false, this::pickFile);
+            sheet.item("swarm", "协作任务与蜂群", "查看并行代理任务与进度", false, this::agents);
+            sheet.item("document", "预览项目文件", "查看当前工作区内的代码或日志", false, this::pickFile);
             if (data.fullAccess || !data.running) {
                 String label = data.permissionLabel();
-                sheet.item(label.isEmpty() ? "权限" : "权限   ·   " + label, false, () -> toggleMenu(ComposerMenu.Kind.PERMISSION));
+                sheet.item("shield", "权限模式", label.isEmpty() ? "查看当前权限" : label, false,
+                        () -> ComposerMenu.openPermissionSheet(a, this));
             }
             if (!data.running) {
-                if (data.planSupported) sheet.item(data.planMode ? "关闭计划模式" : "开启计划模式", false, this::togglePlan);
-                if (data.swarmModeSupported && isAcp()) sheet.item(data.swarmMode ? "关闭蜂群模式" : "开启蜂群模式", false, this::toggleSwarm);
-                sheet.item("切换模型与内核", false, () -> toggleMenu(ComposerMenu.Kind.MODEL));
-                if (data.levels.length() > 1) sheet.item("思考强度", false, () -> toggleMenu(ComposerMenu.Kind.EFFORT));
+                sheet.item("sliders", "模型与模式", data.modelLabel(), false, this::openModelSheet);
             }
         }
-        sheet.item("管理电脑", false, a::devices);
+        sheet.item("laptop", "管理电脑", "切换配对电脑或扫码配对新设备", false, a::devices);
         sheet.show();
     }
 
@@ -919,12 +1339,12 @@ final class Chat {
             if (!summary.isEmpty()) {
                 boolean activeCapsule = (acpSwarm && data.swarmMode) || !data.swarmSteps.isEmpty() || tasks.length() > 0;
                 LinearLayout capsule = u.add(sheet.body, u.row(), W, W);
-                capsule.setBackground(u.shape(activeCapsule ? u.tint : u.soft, 14, activeCapsule ? u.accentLine : 0));
+                capsule.setBackground(u.shape(activeCapsule ? u.accentTint : u.surface, 14, activeCapsule ? u.accentBorder : 0));
                 u.pad(capsule, 12, 8);
-                u.margin(capsule, 6, 2, 6, 12);
-                u.add(capsule, u.icon("swarm", activeCapsule ? u.accent : u.muted, 16), 18, 18);
+                u.margin(capsule, 0, 2, 0, 12);
+                u.add(capsule, u.icon("swarm", activeCapsule ? u.accentChipText : u.muted, 16), 18, 18);
                 u.gap(capsule, 7);
-                u.add(capsule, u.text(summary, 13, activeCapsule ? u.accent : u.muted, true), W, W);
+                u.add(capsule, u.text(summary, 13f, activeCapsule ? u.accentChipText : u.textSecondary, true), W, W);
             }
             for (int i = 0; i < tasks.length(); i++) {
                 JSONObject task = tasks.optJSONObject(i);
@@ -943,36 +1363,36 @@ final class Chat {
                 boolean done = "completed".equals(st) || "done".equals(st);
                 boolean failed = "failed".equals(st) || "error".equals(st) || "killed".equals(st);
                 int dotColor = hasAlert ? (dangerAlert ? u.danger : u.warn)
-                        : active ? u.accent : failed ? u.danger : u.muted;
+                        : active ? u.ok : failed ? u.danger : u.muted;
                 String pillText = hasAlert ? alert : agentStatusLabel(rawStatus);
-                int pillBg = hasAlert ? (dangerAlert ? u.dangerSurface : u.warningSurface)
-                        : (active || done) ? u.tint : failed ? u.dangerSurface : u.neutralPill;
+                int pillBg = hasAlert ? (dangerAlert ? u.errorSurface : u.warningSurface)
+                        : (active || done) ? u.accentTint : failed ? u.errorSurface : u.pillBg;
                 int pillFg = hasAlert ? (dangerAlert ? u.danger : u.warn)
-                        : (active || done) ? u.accent : failed ? u.danger : u.muted;
+                        : (active || done) ? u.accentChipText : failed ? u.danger : u.textSecondary;
 
                 LinearLayout card = u.add(sheet.body, u.row(), M, W);
                 card.setMinimumHeight(u.dp(58));
-                card.setBackground(u.ripple(u.soft, 16, 0));
+                card.setBackground(u.ripple(u.surface, 16, u.hairline));
                 u.pad(card, 14, 12);
-                u.margin(card, 6, 0, 6, 8);
+                u.margin(card, 0, 0, 0, 8);
                 View dot = u.add(card, new View(a), 8, 8);
-                dot.setBackground(u.shape(dotColor, 4, 0));
+                dot.setBackground(u.circle(dotColor, 0));
                 u.gap(card, 12);
                 LinearLayout meta = u.add(card, u.col(), 0, W, 1);
-                u.add(meta, u.label(name, 15, u.ink, true), M, W);
+                u.add(meta, u.label(name, 15f, u.ink, true), M, W);
                 String sub = agentSubtitle(modelName, kernelName);
                 if (!sub.isEmpty()) {
                     u.gap(meta, 2);
-                    u.add(meta, u.label(sub, 12.5f, u.muted, false), M, W);
+                    u.add(meta, u.label(sub, 12.5f, u.textSecondary, false), M, W);
                 }
                 if (!pillText.isEmpty()) {
                     u.gap(card, 10);
                     TextView pill = u.add(card, u.label(pillText, 11.5f, pillFg, true), W, W);
-                    pill.setBackground(u.shape(pillBg, 10, 0));
-                    u.pad(pill, 8, 3);
+                    pill.setBackground(u.pill(pillBg, 0));
+                    u.pad(pill, 9, 4);
                 }
                 card.setOnClickListener(v -> {
-                    sheet.dialog.dismiss();
+                    sheet.dismiss();
                     Ui.Sheet actions = u.new Sheet(name);
                     String detail = !sub.isEmpty() && hasAlert ? sub + "\n" + alert
                             : !sub.isEmpty() ? sub : alert;
@@ -992,19 +1412,19 @@ final class Chat {
                 });
             }
             if (tasks.length() == 0 && !data.swarmSteps.isEmpty()) {
-                TextView sec = u.add(sheet.body, u.label("本轮蜂群动态", 12.5f, u.muted, true), M, W);
-                u.pad(sec, 8, 4, 8, 6);
+                TextView sec = u.add(sheet.body, u.label("本轮蜂群动态", 12.5f, u.textSecondary, true), M, W);
+                u.pad(sec, 4, 4, 4, 6);
                 LinearLayout stepBox = u.add(sheet.body, u.col(), M, W);
-                stepBox.setBackground(u.shape(u.soft, 16, u.line));
+                stepBox.setBackground(u.shape(u.surface, 16, u.hairline));
                 u.pad(stepBox, 14, 10);
-                u.margin(stepBox, 6, 0, 6, 8);
+                u.margin(stepBox, 0, 0, 0, 8);
                 for (Conversation.SwarmStep step : data.swarmSteps) {
                     LinearLayout item = u.add(stepBox, u.row(), M, W);
                     u.pad(item, 0, 4);
                     FrameLayout slot = u.add(item, new FrameLayout(a), 14, 14);
                     if (step.running()) {
                         View runningDot = new View(a);
-                        runningDot.setBackground(u.shape(u.accent, 4, 0));
+                        runningDot.setBackground(u.circle(u.ok, 0));
                         slot.addView(runningDot, new FrameLayout.LayoutParams(u.dp(7), u.dp(7), Gravity.CENTER));
                     } else if (step.failed()) {
                         slot.addView(u.icon("close", u.danger, 11),
@@ -1014,8 +1434,8 @@ final class Chat {
                                 new FrameLayout.LayoutParams(M, M, Gravity.CENTER));
                     }
                     u.gap(item, 8);
-                    int color = step.failed() ? u.danger : step.running() ? u.ink : u.muted;
-                    u.add(item, u.label(step.label(), 13, color, step.running()), 0, W, 1);
+                    int color = step.failed() ? u.danger : step.running() ? u.ink : u.textSecondary;
+                    u.add(item, u.label(step.label(), 13f, color, step.running()), 0, W, 1);
                 }
             } else if (tasks.length() == 0) {
                 LinearLayout emptyBox = u.add(sheet.body, u.col(), M, W);
@@ -1023,14 +1443,14 @@ final class Chat {
                 u.pad(emptyBox, 16, 20);
                 u.add(emptyBox, u.icon("swarm", u.muted, 28), 32, 32);
                 u.gap(emptyBox, 8);
-                TextView emptyText = u.add(emptyBox, u.text("当前会话暂无协作任务", 14, u.muted, false), W, W);
+                TextView emptyText = u.add(emptyBox, u.text("当前会话暂无协作任务", 14f, u.textSecondary, false), W, W);
                 emptyText.setGravity(Gravity.CENTER);
                 if (acpSwarm && !data.swarmMode && (available() || unstarted())) {
-                    TextView enableBtn = u.add(sheet.body, u.button("开启蜂群模式", false, () -> {
-                        sheet.dialog.dismiss();
+                    TextView enableBtn = u.add(sheet.body, u.button("开启蜂群模式", true, () -> {
+                        sheet.dismiss();
                         setSwarm(true);
                     }), M, W);
-                    u.margin(enableBtn, 6, 4, 6, 4);
+                    u.margin(enableBtn, 0, 8, 0, 4);
                 }
             }
             sheet.show();
@@ -1051,13 +1471,11 @@ final class Chat {
         if (!available()) { u.toast("会话状态已变化，设置未修改"); return; }
         boolean first = data.start != null;
         boolean empty = first || (data.rows.isEmpty() && !data.hasMore && data.queue.isEmpty());
-        // Capture rollback state
         JSONObject prevModel = data.model;
         String prevBackend = data.backend, prevEffort = data.effort, prevPerm = data.permission;
         JSONArray prevLevels = data.levels;
         boolean prevPlan = data.planMode, prevFast = data.fastMode, prevSwarm = data.swarmMode, prevSwarmSupported = data.swarmModeSupported;
 
-        // Apply optimistic local update immediately so the chip flips in 0ms.
         String cmdType = cmd.optString("type");
         String reqProvider = cmd.optString("provider");
         String reqModelId = cmd.optString("modelId");
@@ -1096,7 +1514,6 @@ final class Chat {
                 return;
             }
             if (result == null) {
-                // Rollback optimistic change on rejection/timeout.
                 data.model = prevModel;
                 data.backend = prevBackend;
                 data.effort = prevEffort;
@@ -1118,12 +1535,10 @@ final class Chat {
                         ? snapModel.optString("provider") : reqProvider;
                 String effModelId = snapModel != null && !snapModel.optString("id").isEmpty()
                         ? snapModel.optString("id") : reqModelId;
-                String effEffort = snapState != null ? snapState.optString("thinkingLevel") : "";
                 if (empty) {
                     a.retarget(data, applied);
                     if ("set_model".equals(cmdType)) a.rememberModelPreference(effProvider, effModelId, "", data);
                 } else {
-                    // Roll back optimistic model/settings on old session before open() caches it in sessionLru.
                     data.model = prevModel;
                     data.backend = prevBackend;
                     data.effort = prevEffort;
@@ -1187,7 +1602,7 @@ final class Chat {
         String body = ask.optString("message");
         if (!body.isEmpty()) sheet.detail(body).setTextIsSelectable(true);
         Consumer<JSONObject> answer = cmd -> {
-            sheet.dialog.dismiss();
+            sheet.dismiss();
             if (!data.approvals.containsKey(id)) { u.toast("这个请求已经处理"); return; }
             a.command(data.file, cmd, response -> {
                 if (!a.current(this)) return;
@@ -1216,7 +1631,7 @@ final class Chat {
                 value.setMaxLines(8);
                 value.setMinLines("editor".equals(method) ? 4 : 2);
                 value.setText(ask.optString("prefill", ask.optString("defaultValue")));
-                value.setBackground(u.shape(u.soft, 14, 0));
+                value.setBackground(u.shape(u.surface, 14, u.hairline));
                 u.pad(value, 12, 8);
                 uiResponse(sheet, "提交回复", true, () -> answer.accept(
                         obj("type", "extension_ui_response", "id", id, "value", value.getText().toString())));
@@ -1232,54 +1647,89 @@ final class Chat {
         u.add(sheet.body, u.button(label, primary, tap), M, W);
     }
 
-    private boolean permissionAvailable() {
+    boolean permissionAvailable() {
         return a.usable() && data.ready && (data.fullAccess || !data.running && !busy());
     }
 
     void toggleMenu(ComposerMenu.Kind kind) {
-        if (kind == ComposerMenu.Kind.MODEL) {
-            if (composerMenu != null) composerMenu.close();
-            ComposerMenu.openModelSheet(a, this);
-            return;
-        }
         if (composerMenu != null) {
             boolean same = composerMenu.kind == kind && (composerMenu.showing() || composerMenu.justClosed());
             composerMenu.close();
             if (same) return;
         }
-        composerMenu = new ComposerMenu(a, this, (View) composeLine.getParent(), kind);
+        composerMenu = new ComposerMenu(a, this, kind);
         composerMenu.open();
     }
 
+    /** Crisp 56x56dp photo thumbnails with floating 18dp dark × badge + 34dp rounded file & tool chips. */
     private void refreshCards() {
-        tray.setVisibility(attachments.isEmpty() ? View.GONE : View.VISIBLE);
+        boolean hasItems = !attachments.isEmpty() || draftState.tool != null;
+        tray.setVisibility(hasItems ? View.VISIBLE : View.GONE);
         cards.removeAllViews();
+        if (!hasItems) return;
+
+        // Selected plugin/skill chip if present
+        if (draftState.tool != null) {
+            Drafts.Tool tool = draftState.tool;
+            LinearLayout chip = u.add(cards, u.row(), W, 34);
+            chip.setBackground(u.ripple(u.accentTint, 10, u.accentBorder));
+            u.pad(chip, 10, 0, 4, 0);
+            u.margin(chip, 0, 0, 8, 0);
+            u.add(chip, u.icon("plugin", u.accentChipText, 14), 16, 16);
+            u.gap(chip, 6);
+            TextView label = u.add(chip, u.label(tool.name(), 13f, u.accentChipText, true), W, W);
+            label.setMaxWidth(u.dp(156));
+            ImageView remove = u.add(chip, u.action("close", "移除 " + tool.name(), () -> setTool(null)), 28, 28);
+            remove.setImageDrawable(u.glyph("close", u.accentChipText, 12));
+        }
+
         for (Attachment item : attachments) {
-            LinearLayout card = u.add(cards, u.row(), W, 54);
-            card.setBackground(u.shape(u.soft, 16, 0));
-            u.pad(card, 10, 0, 0, 0);
-            ImageView icon = u.add(card, u.icon("document", u.accent, 23), 34, 36);
             if (item.thumbnail() != null) {
-                icon.setImageBitmap(item.thumbnail());
-                icon.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                icon.setBackground(u.shape(u.tint, 8, 0));
-                icon.setClipToOutline(true);
+                // 56x56dp photo thumbnail (12dp radius) with floating 18dp dark circular × remove badge
+                FrameLayout holder = u.add(cards, new FrameLayout(a), 62, 62);
+                u.margin(holder, 0, 0, 8, 0);
+
+                ImageView thumb = new ImageView(a);
+                thumb.setImageBitmap(item.thumbnail());
+                thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                thumb.setBackground(u.shape(u.surface, 12, u.hairline));
+                thumb.setClipToOutline(true);
+                thumb.setContentDescription(item.name());
+                holder.addView(thumb, new FrameLayout.LayoutParams(u.dp(56), u.dp(56), Gravity.BOTTOM | Gravity.START));
+
+                ImageView removeBadge = u.icon("close", Color.WHITE, 10);
+                removeBadge.setBackground(u.circle(0xD91A1A1A, 0));
+                removeBadge.setElevation(u.dp(2));
+                removeBadge.setContentDescription("移除 " + item.name());
+                removeBadge.setOnClickListener(v -> {
+                    if (busy()) return;
+                    u.hapticTap(v);
+                    attachments.remove(item);
+                    item.discard();
+                    refreshCards();
+                    render(false);
+                });
+                holder.addView(removeBadge, new FrameLayout.LayoutParams(u.dp(18), u.dp(18), Gravity.TOP | Gravity.END));
+            } else {
+                // Clean 34dp rounded file chip (10dp radius)
+                LinearLayout chip = u.add(cards, u.row(), W, 34);
+                chip.setBackground(u.shape(u.pillBg, 10, u.hairline));
+                u.pad(chip, 10, 0, 4, 0);
+                u.margin(chip, 0, 0, 8, 0);
+                u.add(chip, u.icon("document", u.textSecondary, 14), 16, 16);
+                u.gap(chip, 6);
+                TextView label = u.add(chip, u.label(item.name(), 13f, u.ink, false), W, W);
+                label.setMaxWidth(u.dp(156));
+                label.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+                ImageView remove = u.add(chip, u.action("close", "移除 " + item.name(), () -> {
+                    if (busy()) return;
+                    attachments.remove(item);
+                    item.discard();
+                    refreshCards();
+                    render(false);
+                }), 28, 28);
+                remove.setImageDrawable(u.glyph("close", u.muted, 12));
             }
-            u.gap(card, 7);
-            LinearLayout meta = u.add(card, u.col(), W, W);
-            TextView label = u.add(meta, u.label(item.name(), 13, u.ink, true), W, W);
-            label.setMaxWidth(u.dp(148));
-            label.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-            u.add(meta, u.label(RemoteFile.sizeLabel(item.size()), 12, u.muted, false), W, W);
-            ImageView remove = u.add(card, u.action("close", "移除 " + item.name(), () -> {
-                if (busy()) return;
-                attachments.remove(item);
-                item.discard();
-                refreshCards();
-                render(false);
-            }), 40, 44);
-            remove.setImageDrawable(u.glyph("close", u.muted, 16));
-            u.gap(cards, 7);
         }
     }
 
@@ -1330,16 +1780,17 @@ final class Chat {
         });
     }
 
-    private void pickFile() {
+    void pickFile() {
         Ui.Sheet sheet = u.new Sheet("预览项目文件");
         sheet.detail("输入相对于 " + MainActivity.basename(data.cwd) + " 的文件路径。");
         EditText path = u.add(sheet.body, u.input("例如 README.md"), M, 48);
         path.setSingleLine();
+        path.setBackground(u.shape(u.surface, 14, u.hairline));
         u.pad(path, 14, 0);
         uiResponse(sheet, "打开", true, () -> {
             String name = path.getText().toString().trim();
             if (name.isEmpty()) { path.setError("请输入文件路径"); return; }
-            sheet.dialog.dismiss();
+            sheet.dismiss();
             files.open(name);
         });
         sheet.show();
@@ -1351,7 +1802,7 @@ final class Chat {
             Ui.Sheet sheet = u.new Sheet("打开外部网页？");
             sheet.detail(raw);
             uiResponse(sheet, "在浏览器中打开", true, () -> {
-                sheet.dialog.dismiss();
+                sheet.dismiss();
                 try { a.startActivity(new Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)); }
                 catch (RuntimeException e) { u.toast("没有可用的浏览器"); }
             });
@@ -1366,7 +1817,7 @@ final class Chat {
     /** Immediate haptic + disabled stopping state; let desktop agent_settled settle cleanly without forcing full refresh. */
     private void abort() {
         if (aborting) return;
-        stop.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        primaryBtn.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
         aborting = true;
         render(false);
         a.command(data.file, obj("type", "abort"), result -> {

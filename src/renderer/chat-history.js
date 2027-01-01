@@ -1,9 +1,157 @@
 "use strict";
 
+// --- 批量文件引用校验：把同一帧内所有消息块的候选文件合并为 1 次 resolvePaths IPC ---
+let batchedFileChipRefs = [];
+let batchedFileChipFrame = 0;
+
+function flushBatchedFileChips() {
+  batchedFileChipFrame = 0;
+  if (!batchedFileChipRefs.length) return;
+  const refs = batchedFileChipRefs;
+  batchedFileChipRefs = [];
+  if (typeof resolveFileRefs === "function") resolveFileRefs(refs);
+}
+
+function scheduleBatchedFileChips(container, fileContext = "") {
+  if (!container || typeof container.querySelectorAll !== "function") return;
+  const found = container.querySelectorAll("[data-file-path].file-ref-candidate, .file-chip[data-file-path]");
+  if (!found.length) return;
+  const sourceText = typeof fileContext === "string" ? fileContext : "";
+  const sourceKey = typeof PiMemoryCache !== "undefined" && typeof PiMemoryCache.textFingerprint === "function"
+    ? PiMemoryCache.textFingerprint(sourceText)
+    : sourceText.slice(0, 64);
+  for (let i = 0; i < found.length; i++) {
+    const ref = found[i];
+    ref.__fileContext = sourceText;
+    ref.__fileContextKey = sourceKey;
+    batchedFileChipRefs.push(ref);
+  }
+  if (!batchedFileChipFrame) {
+    if (typeof requestAnimationFrame === "function") {
+      batchedFileChipFrame = requestAnimationFrame(flushBatchedFileChips);
+    } else {
+      flushBatchedFileChips();
+    }
+  }
+}
+if (typeof window !== "undefined") window.scheduleBatchedFileChips = scheduleBatchedFileChips;
+
+// --- 渐进式历史挂载 & 热会话 DOM LRU 缓存 ---
+const INITIAL_FAST_WINDOW = 12;
+const PROGRESSIVE_MOUNT_CHUNK = 10;
+const HOT_SESSION_CACHE_LIMIT = 4;
+const hotSessionCache = new Map();
+let progressiveMountRaf = 0;
+let progressiveMountJob = null;
+
+function cancelProgressiveMount() {
+  if (progressiveMountRaf && typeof cancelAnimationFrame === "function") {
+    cancelAnimationFrame(progressiveMountRaf);
+  }
+  progressiveMountRaf = 0;
+  progressiveMountJob = null;
+}
+
+function invalidateHotSessionCache(file) {
+  if (!file) {
+    hotSessionCache.clear();
+    return;
+  }
+  hotSessionCache.delete(file);
+}
+
+function currentTranscriptViewMode() {
+  return typeof transcriptPolicy === "function" ? (transcriptPolicy().mode || "standard") : "standard";
+}
+
+function tryCacheCurrentChat() {
+  if (!displayedChatFile || state.isStreaming || !state.history?.revision) return false;
+  if (!els.chat || typeof els.chat.querySelector !== "function") return false;
+  if (window.GenUI && window.GenUI.viewCount > 0) return false;
+  if ((state.pendingUserBlocks && state.pendingUserBlocks.length) ||
+      (state.pendingVisionBlocks && state.pendingVisionBlocks.length) ||
+      state.pendingAssistantBlock) return false;
+  if (state.blocks.some((b) => b && (b.kind === "interactive" || b.streaming))) return false;
+  const inner = els.chat.querySelector(".chat-inner");
+  if (!inner || !inner.childElementCount || inner.childElementCount > 128) return false;
+  cancelProgressiveMount();
+  if (sentinelObserver) sentinelObserver.disconnect();
+  inner.remove();
+  hotSessionCache.delete(displayedChatFile);
+  hotSessionCache.set(displayedChatFile, {
+    file: displayedChatFile,
+    revision: state.history.revision,
+    transcriptMode: currentTranscriptViewMode(),
+    blocks: state.blocks,
+    toolBlocks: state.toolBlocks,
+    currentActivityGroup: state.currentActivityGroup,
+    renderStart: state.renderStart,
+    history: { ...state.history },
+    todo: state.todo,
+    todoCollapsed: state.todoCollapsed,
+    innerEl: inner,
+    sentinelEl,
+  });
+  while (hotSessionCache.size > HOT_SESSION_CACHE_LIMIT) {
+    const oldestKey = hotSessionCache.keys().next().value;
+    hotSessionCache.delete(oldestKey);
+  }
+  return true;
+}
+
+function tryRestoreHotSession(file, history) {
+  if (!file || !history || !history.revision || state.isStreaming) return false;
+  const cached = hotSessionCache.get(file);
+  if (!cached || cached.revision !== history.revision || cached.transcriptMode !== currentTranscriptViewMode()) {
+    return false;
+  }
+  hotSessionCache.delete(file);
+  clearChat();
+  state.blocks = cached.blocks;
+  state.toolBlocks = cached.toolBlocks;
+  state.currentActivityGroup = cached.currentActivityGroup;
+  state.renderStart = cached.renderStart;
+  state.history = { ...cached.history, ...history, loading: false };
+  state.todo = cached.todo;
+  state.todoCollapsed = cached.todoCollapsed;
+  if (typeof renderTodoPanel === "function") renderTodoPanel();
+  if (window.FilePreviewDock) FilePreviewDock.syncSession(file);
+  if (window.ArtifactDock) ArtifactDock.syncSession(file);
+  state.currentAssistant = null;
+  displayedChatFile = file;
+  els.chat.replaceChildren(cached.innerEl);
+  sentinelEl = cached.sentinelEl || cached.innerEl.querySelector(".chat-sentinel");
+  if (sentinelEl) {
+    sentinelObserver.disconnect();
+    sentinelObserver.observe(sentinelEl);
+    updateSentinel();
+  }
+  const surface = els.chat && els.chat.closest ? els.chat.closest(".chat-surface") : null;
+  if (surface) surface.classList.remove("is-empty");
+  const saved = chatReadingPositions.get(displayedChatFile);
+  if (saved) {
+    readingRestore = { saved, frame: 0, started: false };
+    stickToBottom = false;
+  }
+  syncTurnNavigation({ revealActive: true });
+  scheduleSessionInspectorRender();
+  if (readingRestore) restoreChatPosition(readingRestore);
+  else scrollToBottom(true);
+  return true;
+}
+
 // Chat history pagination, block mounting, and message replay.
 function clearChat() {
   rememberChatPosition();
   cancelReadingRestore();
+  cancelProgressiveMount();
+  batchedFileChipRefs = [];
+  if (batchedFileChipFrame && typeof cancelAnimationFrame === "function") {
+    cancelAnimationFrame(batchedFileChipFrame);
+    batchedFileChipFrame = 0;
+  }
+  if (typeof clearPendingToolOutputs === "function") clearPendingToolOutputs();
+  const cachedDetached = tryCacheCurrentChat();
   displayedChatFile = null;
   cancelBottomSettle();
   if (window.IntelligentUI) IntelligentUI.reset();
@@ -22,9 +170,10 @@ function clearChat() {
   }
   nextRenderAt = 0;
   state.blocks = [];
-  state.toolBlocks.clear();
+  state.toolBlocks = new Map();
   state.turnSources = [];
   state.pendingUserBlocks = [];
+  state.pendingAssistantBlock = null;
   state.currentActivityGroup = null;
   state.currentAssistant = null;
   state.retryArtifact = null;
@@ -34,7 +183,7 @@ function clearChat() {
   syncRunUiTimer(); // 切换会话：旧会话的统计块随 DOM 一起卸载
   sentinelObserver.disconnect();
   sentinelEl = null;
-  els.chat.innerHTML = "";
+  if (!cachedDetached) els.chat.innerHTML = "";
   const surface = els.chat && els.chat.closest ? els.chat.closest(".chat-surface") : null;
   if (surface) surface.classList.remove("is-empty");
   stickToBottom = true;
@@ -160,6 +309,7 @@ function ensureSentinel(inner) {
 }
 
 function insertEarlierBlocks(throughIndex = state.renderStart) {
+  cancelProgressiveMount();
   if (state.renderStart <= 0) return;
   const inner = chatInner();
   const heightBefore = els.chat.scrollHeight;
@@ -444,13 +594,19 @@ function flushPendingRenderBatch() {
   const batch = [...pendingRenders];
   pendingRenders.clear();
   for (const b of batch) rerenderBlock(b, { scroll: false });
-  scrollToBottom();
+  scrollToBottom(false, { fromStream: true });
   const end = performance.now();
   const cost = end - start;
-  nextRenderAt = cost > 3 ? end + Math.min(24, cost * 1.5) : 0;
+  nextRenderAt = cost > 6 ? end + Math.min(20, cost * 1.2) : 0;
 }
 
-function scheduleRender(block, { immediate = false } = {}) {
+function scheduleRender(block, { immediate = false, sync = false } = {}) {
+  if (sync) {
+    pendingRenders.delete(block);
+    rerenderBlock(block, { scroll: false });
+    scrollToBottom(false, { fromStream: true });
+    return;
+  }
   pendingRenders.add(block);
   if (immediate) nextRenderAt = 0;
   if (!renderRaf) renderRaf = requestAnimationFrame(flushPendingRenderBatch);
@@ -462,6 +618,7 @@ function flushScheduledRender(block) {
 }
 
 function rebuildChat() {
+  cancelProgressiveMount();
   // clearChat 已释放旧界面，不再次清空回放过程中登记的组件状态。
   if (window.FilePreviewDock) FilePreviewDock.syncSession(state.activeFile);
   if (window.ArtifactDock) ArtifactDock.syncSession(state.activeFile);
@@ -474,13 +631,20 @@ function rebuildChat() {
     return;
   }
   // 只渲染最后一段，更早的消息滚动到顶部时按需加载
-  state.renderStart = Math.max(0, state.blocks.length - INITIAL_RENDER);
+  const targetRenderStart = Math.max(0, state.blocks.length - INITIAL_RENDER);
   const saved = chatReadingPositions.get(displayedChatFile);
   if (saved) {
     const index = readingTurnIndex(saved);
-    if (index >= 0) state.renderStart = Math.min(state.renderStart, Math.max(0, index - 4));
+    state.renderStart = index >= 0 ? Math.min(targetRenderStart, Math.max(0, index - 4)) : targetRenderStart;
     readingRestore = { saved, frame: 0, started: false };
     stickToBottom = false;
+  } else {
+    const useProgressive = typeof requestAnimationFrame === "function"
+      && (typeof document === "undefined" || !document.hidden)
+      && (state.blocks.length - targetRenderStart) > INITIAL_FAST_WINDOW;
+    state.renderStart = useProgressive
+      ? Math.max(targetRenderStart, state.blocks.length - INITIAL_FAST_WINDOW)
+      : targetRenderStart;
   }
   const inner = chatInner();
   ensureSentinel(inner);
@@ -494,8 +658,48 @@ function rebuildChat() {
   inner.appendChild(frag);
   syncTurnNavigation({ revealActive: true });
   scheduleSessionInspectorRender();
-  if (readingRestore) restoreChatPosition(readingRestore);
-  else scrollToBottom(true);
+  if (readingRestore) {
+    restoreChatPosition(readingRestore);
+  } else {
+    scrollToBottom(true);
+    if (state.renderStart > targetRenderStart) {
+      const job = { file: displayedChatFile, targetStart: targetRenderStart };
+      progressiveMountJob = job;
+      const step = () => {
+        progressiveMountRaf = 0;
+        if (progressiveMountJob !== job || displayedChatFile !== job.file || state.renderStart <= job.targetStart) {
+          progressiveMountJob = null;
+          return;
+        }
+        const from = Math.max(job.targetStart, state.renderStart - PROGRESSIVE_MOUNT_CHUNK);
+        const keepOffset = !stickToBottom;
+        const heightBefore = keepOffset ? els.chat.scrollHeight : 0;
+        const topBefore = keepOffset ? els.chat.scrollTop : 0;
+        const chunkFrag = document.createDocumentFragment();
+        for (let i = from; i < state.renderStart; i++) {
+          const block = state.blocks[i];
+          block.el = buildBlockEl(block);
+          block.el.classList.add("chat-block-static");
+          chunkFrag.appendChild(block.el);
+        }
+        state.renderStart = from;
+        inner.insertBefore(chunkFrag, sentinelEl ? sentinelEl.nextSibling : inner.firstChild);
+        updateSentinel();
+        syncTurnNavigation();
+        if (keepOffset) {
+          els.chat.scrollTop = topBefore + els.chat.scrollHeight - heightBefore;
+        } else {
+          scrollToBottom(true);
+        }
+        if (state.renderStart > job.targetStart) {
+          progressiveMountRaf = requestAnimationFrame(step);
+        } else {
+          progressiveMountJob = null;
+        }
+      };
+      progressiveMountRaf = requestAnimationFrame(step);
+    }
+  }
 }
 
 // --- 历史消息 → 块 ------------------------------------------------------------
@@ -945,6 +1149,12 @@ function hydrateLiveTurn(liveTurn, { runId = null } = {}) {
     if (typeof liveToolCalls !== "undefined" && liveToolCalls?.add) liveToolCalls.add(toolCallId);
   }
 
+  if (Array.isArray(liveTurn.plan)) {
+    state.acpPlan = liveTurn.plan;
+    if (typeof window !== "undefined" && typeof window.applyAcpPlanUpdate === "function") {
+      window.applyAcpPlanUpdate(liveTurn.plan);
+    }
+  }
   if (hydratedAny) {
     state.activeMsgCount = Math.max(state.activeMsgCount || 0, 1);
     if (typeof updateRunIndicator === "function") updateRunIndicator();

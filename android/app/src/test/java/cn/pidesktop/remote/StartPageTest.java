@@ -214,4 +214,18 @@ public class StartPageTest {
         assertFalse(empty.recoveredMissing);
         assertFalse(empty.isEmptyDraft());
     }
+
+    @Test public void promptStartersProvideLocalizedQuickActions() {
+        List<StartPage.Starter> starters = StartPage.starters();
+        assertEquals(4, starters.size());
+        for (StartPage.Starter starter : starters) {
+            assertFalse(starter.icon().isEmpty());
+            assertFalse(starter.label().isEmpty());
+            assertFalse(starter.prompt().isEmpty());
+        }
+        assertEquals("排查代码", starters.get(0).label());
+        assertEquals("运行测试", starters.get(1).label());
+        assertEquals("总结变更", starters.get(2).label());
+        assertEquals("检查服务器", starters.get(3).label());
+    }
 }

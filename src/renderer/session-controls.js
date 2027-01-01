@@ -38,6 +38,7 @@ function closeAllPopovers({ restoreFocus = false } = {}) {
     UiMenu.close(els.topbarMoreMenu);
     UiMenu.close(els.composeAddMenu);
     UiMenu.close(els.permissionMenu);
+    UiMenu.close(document.getElementById("acp-mode-menu"));
   }
   openPopoverEl = null;
   openPopoverTrigger = null;
@@ -257,11 +258,15 @@ function updatePickerLabels() {
   window.SideChat?.sync();
   syncModelSetup();
   const modelLabel = currentModelLabel();
+  const kernel = activeKernel();
+  if (typeof document !== "undefined" && document.documentElement) {
+    document.documentElement.dataset.chatKernel = kernel;
+  }
   const badge = document.getElementById("model-picker-kernel");
   if (badge) {
     badge.hidden = !state.session?.model;
-    badge.textContent = CHAT_KERNEL_LABELS[activeKernel()];
-    badge.dataset.kernel = activeKernel();
+    badge.textContent = kernel === "antigravity-acp" ? "Antigravity" : CHAT_KERNEL_LABELS[kernel];
+    badge.dataset.kernel = kernel;
   }
   const routed = state.session?.integration?.routedModel;
   const collab = window.AcpOrchestrator && typeof AcpOrchestrator.getToolbarState === "function"
@@ -304,6 +309,7 @@ function updatePickerLabels() {
   syncEffortSegment();
   updateChatGPTFastToggle();
   updateAcpSwarmToggle();
+  updateAcpModePicker();
   updateCodexPermissions();
   if (window.PlanMode) PlanMode.sync();
   if (window.Worktrees) Worktrees.refresh();
@@ -1071,6 +1077,7 @@ function updateCodexPermissions() {
   const menu = els.permissionMenu;
   const session = state.session;
   fullAccessSettings.classList.toggle("hidden", !state.fullAccess);
+  if (typeof updateAcpModePicker === "function") updateAcpModePicker();
   const visible = !state.fullAccess && session?.backend === "codex" && session.model?.provider === "codex-app-server"
     && !!session.sessionId && session.sessionFile === state.activeFile;
   els.codexPermissions.classList.toggle("hidden", !visible);
@@ -1308,11 +1315,244 @@ els.acpSwarmToggle?.addEventListener("click", (e) => {
 
 const acpSwarmComposerEl = typeof document !== "undefined" ? document.getElementById("composer") : null;
 if (acpSwarmComposerEl && typeof MutationObserver === "function") {
-  new MutationObserver(() => updateAcpSwarmToggle()).observe(acpSwarmComposerEl, {
+  new MutationObserver(() => {
+    updateAcpSwarmToggle();
+    updateAcpModePicker();
+  }).observe(acpSwarmComposerEl, {
     attributes: true,
     attributeFilter: ["class", "data-request-status"],
   });
 }
 
+// ---------------------------------------------------------------------------
+// Antigravity ACP 执行模式选择器（与 Codex 权限选择器并列，仅 ACP 会话展示）
+// ---------------------------------------------------------------------------
+
+const ACP_MODE_META = Object.freeze({
+  default: {
+    label: "默认模式",
+    desc: "操作前按安全策略确认，适合日常开发",
+    icon: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5 13.5 4v3.5c0 3.2-2.8 5.6-5.5 7-2.7-1.4-5.5-3.8-5.5-7V4Z"/><path d="m5.7 7.8 1.5 1.5 3.2-3.2"/></svg>',
+  },
+  "accept-edits": {
+    label: "自动编辑",
+    desc: "自动批准文件修改，终端命令仍需确认",
+    icon: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 2.5l3 3-8 8H2.5v-3z" stroke-linejoin="round"/></svg>',
+  },
+  auto: {
+    label: "自动执行",
+    desc: "自动批准文件修改与命令执行，需谨慎开启",
+    icon: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.4 1.8L3.7 8.2h3.5l-.6 6 5.7-7.4H8.8l.6-5z" stroke-linejoin="round"/></svg>',
+  },
+  plan: {
+    label: "计划模式",
+    desc: "仅只读调研并制定方案，不修改文件",
+    icon: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 2.6h6.2a1.2 1.2 0 011.2 1.2v9.4a1.2 1.2 0 01-1.2 1.2H4.8a1.2 1.2 0 01-1.2-1.2V4" stroke-linecap="round" stroke-linejoin="round"/><path d="M6.2 6.2h4M6.2 8.7h4M6.2 11.2h2.4" stroke-linecap="round"/></svg>',
+  },
+});
+
+const ACP_DEFAULT_MODES = Object.freeze(["default", "accept-edits", "auto", "plan"].map((id) => ({
+  id,
+  name: ACP_MODE_META[id].label,
+  description: ACP_MODE_META[id].desc,
+})));
+
+let acpModePending = false;
+
+function acpAvailableModes() {
+  const listed = Array.isArray(state.session?.acpModes) && state.session.acpModes.length
+    ? state.session.acpModes
+    : ACP_DEFAULT_MODES;
+  const normalized = listed
+    .map((item) => {
+      if (typeof item === "string") {
+        const id = item.trim();
+        if (!id) return null;
+        const preset = ACP_MODE_META[id];
+        return {
+          id,
+          label: preset ? preset.label : id,
+          desc: preset ? preset.desc : "",
+          icon: preset ? preset.icon : ACP_MODE_META.default.icon,
+        };
+      }
+      if (!item || typeof item !== "object") return null;
+      const id = String(item.id || item.value || "").trim();
+      if (!id) return null;
+      const preset = ACP_MODE_META[id];
+      return {
+        id,
+        label: preset ? preset.label : String(item.name || item.label || id),
+        desc: preset ? preset.desc : String(item.description || item.desc || ""),
+        icon: preset ? preset.icon : ACP_MODE_META.default.icon,
+      };
+    })
+    .filter(Boolean);
+  if (normalized.length) return normalized;
+  return ACP_DEFAULT_MODES.map((item) => ({
+    id: item.id,
+    label: ACP_MODE_META[item.id].label,
+    desc: ACP_MODE_META[item.id].desc,
+    icon: ACP_MODE_META[item.id].icon,
+  }));
+}
+
+function updateAcpModePicker() {
+  const wrap = typeof document !== "undefined" ? document.getElementById("acp-mode-picker-wrap") : null;
+  const trigger = typeof document !== "undefined" ? document.getElementById("acp-mode-picker") : null;
+  const menu = typeof document !== "undefined" ? document.getElementById("acp-mode-menu") : null;
+  if (!wrap || !trigger || !menu) return;
+
+  const visible = !state.fullAccess && activeKernel() === "antigravity-acp" && !!state.activeFile;
+  wrap.classList.toggle("hidden", !visible);
+  if (!visible) {
+    if (window.UiMenu) UiMenu.close(menu);
+    return;
+  }
+  const modes = acpAvailableModes();
+  const planOn = !!(window.PlanMode && typeof PlanMode.isOn === "function" && PlanMode.isOn());
+  const current = String(state.session?.acpMode || (planOn ? "plan" : "default"));
+  const busy = isAcpSwarmBusy() || acpModePending;
+  const currentPreset = ACP_MODE_META[current];
+  const currentMeta = modes.find((m) => m.id === current)
+    || (currentPreset ? { id: current, label: currentPreset.label, desc: currentPreset.desc } : null)
+    || modes[0]
+    || { id: current, label: current, desc: "" };
+
+  trigger.dataset.mode = current;
+  trigger.disabled = acpModePending;
+  const labelEl = trigger.querySelector(".picker-label");
+  if (labelEl && labelEl.textContent !== currentMeta.label) labelEl.textContent = currentMeta.label;
+  const tip = busy
+    ? `Antigravity 模式：${currentMeta.label}（本轮结束后可切换）`
+    : `Antigravity 模式：${currentMeta.label}${currentMeta.desc ? ` · ${currentMeta.desc}` : ""}`;
+  trigger.setAttribute("aria-label", `Antigravity 模式，${currentMeta.label}`);
+  if (typeof PiTooltip !== "undefined" && typeof PiTooltip.setText === "function") PiTooltip.setText(trigger, tip);
+  else trigger.setAttribute("data-tip", tip);
+
+  const menuSig = `${busy ? 1 : 0}|${current}|${modes.map((m) => m.id).join(",")}`;
+  if (menu.dataset.sig !== menuSig) {
+    menu.dataset.sig = menuSig;
+    menu.innerHTML =
+      `<div class="ui-menu-label">${busy ? "本轮结束后可切换模式" : "Antigravity 执行模式"}</div>` +
+      modes.map((mode) => {
+        const selected = mode.id === current;
+        return `<button type="button" class="ui-menu-item" role="menuitemradio" data-act="${escapeHtml(mode.id)}" aria-checked="${selected}"${busy ? " disabled" : ""}>` +
+          mode.icon +
+          `<span class="ui-menu-text"><span>${escapeHtml(mode.label)}</span>` +
+          (mode.desc ? `<small>${escapeHtml(mode.desc)}</small>` : "") +
+          "</span></button>";
+      }).join("");
+  }
+}
+
+async function selectAcpMode(mode) {
+  const file = state.activeFile;
+  if (!file || activeKernel() !== "antigravity-acp" || acpModePending || state.switchingKernel) return;
+  if (isAcpSwarmBusy()) {
+    toast("请等本轮完成后再切换执行模式", "info");
+    return;
+  }
+  const prev = String(state.session?.acpMode || "default");
+  if (mode === prev) return;
+  const high = mode === "auto";
+  if (high && typeof confirmDialog === "function") {
+    const ok = await confirmDialog({
+      title: "允许 Antigravity 自动执行？",
+      message: "自动执行模式将自动批准绝大多数文件修改与命令执行，无需逐次确认。确定在当前会话开启？",
+      okText: "开启自动执行",
+      danger: true,
+    });
+    if (!ok || file !== state.activeFile || activeKernel() !== "antigravity-acp") return;
+  }
+  acpModePending = true;
+  state.session = { ...(state.session || {}), acpMode: mode };
+  updateAcpModePicker();
+  try {
+    const result = await api.command({ type: "set_acp_mode", mode, confirmed: high, __sessionFile: file });
+    if (file !== state.activeFile) return;
+    if (!result?.success) {
+      if (result && (result.cancelled || result.stale)) {
+        state.session = { ...(state.session || {}), acpMode: prev };
+        return;
+      }
+      throw new Error((result && result.error) || "切换模式失败");
+    }
+    const effective = result.data?.effectiveMode || result.data?.mode || mode;
+    state.session = { ...(state.session || {}), acpMode: effective };
+    if (window.PlanMode && typeof PlanMode.toggle === "function" && (effective === "plan" || prev === "plan")) {
+      const wantPlan = effective === "plan";
+      if (PlanMode.isOn() !== wantPlan) void PlanMode.toggle(wantPlan);
+    }
+    const meta = acpAvailableModes().find((m) => m.id === effective);
+    toast(`已切换为 ${meta ? meta.label : effective}`, "info", 2000);
+  } catch (error) {
+    if (file === state.activeFile) {
+      state.session = { ...(state.session || {}), acpMode: prev };
+      showErrorToast("切换 Antigravity 模式失败", errorText(error));
+    }
+  } finally {
+    acpModePending = false;
+    updateAcpModePicker();
+    if (file === state.activeFile) els.input?.focus({ preventScroll: true });
+  }
+}
+
+if (typeof document !== "undefined" && window.UiMenu) {
+  const acpModePickerEl = document.getElementById("acp-mode-picker");
+  const acpModeMenuEl = document.getElementById("acp-mode-menu");
+  if (acpModePickerEl && acpModeMenuEl) {
+    UiMenu.bind(acpModePickerEl, acpModeMenuEl, {
+      onOpen() {
+        closeAllPopovers();
+        updateAcpModePicker();
+      },
+      onSelect(mode) {
+        void selectAcpMode(mode);
+      },
+    });
+  }
+}
+
+/** 实时通道：ACP available_commands_update 推送斜杠命令（含参数提示）时更新自动补全。 */
+function updateAcpCommands(commands) {
+  if (!Array.isArray(commands)) return;
+  const incoming = commands
+    .filter((item) => item && typeof item.name === "string" && item.name.trim())
+    .map((item) => {
+      const name = item.name.trim().replace(/^\/+/, "");
+      const hint = typeof item.inputHint === "string" && item.inputHint.trim() ? item.inputHint.trim() : "";
+      const baseDesc = typeof item.description === "string" ? item.description.trim() : "";
+      const description = hint && !baseDesc.includes(hint)
+        ? (baseDesc ? `${baseDesc} · ${hint}` : hint)
+        : baseDesc;
+      return {
+        name,
+        description,
+        inputHint: hint,
+        source: item.source || "acp",
+      };
+    });
+  const preserved = (Array.isArray(state.commands) ? state.commands : [])
+    .filter((cmd) => cmd && cmd.source === "skill");
+  const seen = new Set(preserved.map((c) => c.name));
+  const merged = [...preserved];
+  for (const cmd of incoming) {
+    if (seen.has(cmd.name)) continue;
+    seen.add(cmd.name);
+    merged.push(cmd);
+  }
+  state.commands = merged;
+  if (typeof slashVisible === "function" && slashVisible() && typeof updateSlashPopup === "function") {
+    updateSlashPopup();
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.updateAcpModePicker = updateAcpModePicker;
+  window.updateAcpCommands = updateAcpCommands;
+}
+
 updateAcpSwarmToggle();
+updateAcpModePicker();
 
