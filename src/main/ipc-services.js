@@ -61,6 +61,7 @@ function registerUpdater(deps) {
     openInstaller: file => deps.shell.openPath(file),
     sendToRenderer: deps.sendToRenderer,
     killAllChannels: deps.channelManager.killAllChannels,
+    beforeExit: deps.beforeRelaunchExit,
     saveRestartRecovery: () => deps.restartRecoveryStore.save(deps.channelManager.runningSessions()),
     // 窗口不在前台时用系统通知提醒有新版本，无人看着应用也能收到更新推送
     notifyDesktop: (payload) => showSystemNotification({

@@ -4,6 +4,7 @@ const fs = require("node:fs");
 
 const DEFAULT_DEBOUNCE_MS = 200;
 const DEFAULT_POLL_MS = 250;
+const RELAUNCH_CLEANUP_TIMEOUT_MS = 800;
 
 class DevReloadController {
   constructor({
@@ -12,6 +13,8 @@ class DevReloadController {
     allChannelsIdle,
     watchRoots,
     saveRestartRecovery = () => {},
+    beforeExit = null,
+    relaunchCleanupTimeoutMs = RELAUNCH_CLEANUP_TIMEOUT_MS,
     logger = () => {},
     watch = fs.watch,
     debounceMs = DEFAULT_DEBOUNCE_MS,
@@ -26,6 +29,8 @@ class DevReloadController {
     this.allChannelsIdle = allChannelsIdle;
     this.watchRoots = watchRoots;
     this.saveRestartRecovery = saveRestartRecovery;
+    this.beforeExit = beforeExit;
+    this.relaunchCleanupTimeoutMs = relaunchCleanupTimeoutMs;
     this.logger = logger;
     this.watch = watch;
     this.debounceMs = debounceMs;
@@ -78,9 +83,33 @@ class DevReloadController {
       this.rendererPending = false;
       this.relaunching = true;
       this.logger("主进程源码已变化，当前会话空闲后重启应用");
-      this.saveRestartRecovery();
-      this.app.relaunch({ args: process.argv.slice(1) });
-      this.app.exit(0);
+      const finish = () => {
+        this.app.relaunch({ args: process.argv.slice(1) });
+        this.app.exit(0);
+      };
+      let pending;
+      try {
+        this.saveRestartRecovery();
+        pending = typeof this.beforeExit === "function" ? this.beforeExit() : null;
+      } catch {
+        finish();
+        return;
+      }
+      if (!pending || typeof pending.then !== "function") {
+        finish();
+        return;
+      }
+      let timer = null;
+      const budget = Math.max(100, Number(this.relaunchCleanupTimeoutMs) || RELAUNCH_CLEANUP_TIMEOUT_MS);
+      Promise.race([
+        Promise.resolve(pending).catch(() => {}),
+        new Promise((resolve) => {
+          timer = this.setTimeout(resolve, budget);
+        }),
+      ]).finally(() => {
+        if (timer) this.clearTimeout(timer);
+        finish();
+      });
       return;
     }
     if (!this.rendererPending) return;

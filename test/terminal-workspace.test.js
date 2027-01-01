@@ -3980,3 +3980,153 @@ test("TerminalWorkspace + button defaults to agy, shows agy at top of profile me
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("TerminalManager.shutdown drains ConPTY native exit callbacks and workers immediately", async () => {
+  const dir = createTempDir("pi-tm-shutdown-");
+  try {
+    const fakeSender = { id: 91, isDestroyed: () => false, once: () => {}, send: () => {} };
+    const procs = [];
+    const fakePty = {
+      spawn: (_file, _args, opts) => {
+        const events = [];
+        let exitCode;
+        const agent = {
+          _useConptyDll: !!opts.useConptyDll,
+          _outSocket: { on: () => {}, destroy: () => events.push("out:destroy") },
+          _inSocket: { on: () => {}, destroy: () => events.push("in:destroy") },
+          _conoutSocketWorker: {
+            _worker: {
+              terminate: () => new Promise((resolve) => {
+                events.push("worker:terminate:start");
+                setTimeout(() => { events.push("worker:terminate:done"); resolve(); }, 15);
+              }),
+            },
+            dispose: () => events.push("worker:dispose"),
+          },
+          get exitCode() { return exitCode; },
+          _$onProcessExit(code) {
+            exitCode = code;
+            events.push(`native:exit:${code}`);
+          },
+          kill() {
+            events.push("agent:kill");
+            setTimeout(() => agent._$onProcessExit(1), 20);
+          },
+        };
+        const proc = {
+          _isReady: true,
+          _deferreds: [],
+          _agent: agent,
+          events,
+          onData: () => {},
+          onExit: () => {},
+          write: () => {},
+          resize: () => {},
+          _close: () => events.push("term:close"),
+          kill() {
+            events.push("term:kill");
+            if (proc._isReady) agent.kill();
+          },
+        };
+        procs.push(proc);
+        return proc;
+      },
+    };
+
+    const manager = new TerminalManager({
+      pty: fakePty,
+      fs: {
+        ...fs,
+        existsSync: (target) => /powershell\.exe$/i.test(target) || fs.existsSync(target),
+        statSync: fs.statSync.bind(fs),
+      },
+      path,
+      platform: "win32",
+      env: { SystemRoot: "C:\\Windows", ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+      homeDir: dir,
+      osRelease: "10.0.22631",
+      useConptyDll: true,
+    });
+
+    const s1 = manager.create(fakeSender, { cwd: dir });
+    const s2 = manager.create(fakeSender, { cwd: dir });
+    procs[1]._isReady = false;
+    // Close s1 right before shutdown so its delayed cleanup must be accelerated by shutdown().
+    manager.kill(fakeSender, s1.id);
+    assert.equal(procs[0].events.includes("worker:terminate:start"), false);
+
+    const start = Date.now();
+    await manager.shutdown({ timeoutMs: 400 });
+    assert.ok(Date.now() - start < 250);
+    assert.equal(manager.sessions.size, 0);
+    assert.equal(manager.pendingCleanups.size, 0);
+    assert.equal(procs[0].events.includes("worker:terminate:done"), true);
+    assert.equal(procs[0].events.includes("native:exit:1"), true);
+    assert.equal(procs[1].events.includes("agent:kill"), true);
+    assert.equal(procs[1].events.includes("worker:terminate:done"), true);
+    assert.equal(procs[1].events.includes("native:exit:1"), true);
+    assert.ok(s2.id);
+
+    // Bounded timeout when native exit never fires
+    const stuckManager = new TerminalManager({
+      pty: {
+        spawn: () => ({
+          _isReady: true,
+          _agent: {
+            _useConptyDll: true,
+            exitCode: undefined,
+            _$onProcessExit() {},
+            kill() {},
+          },
+          onData: () => {},
+          onExit: () => {},
+          kill() {},
+        }),
+      },
+      fs: {
+        ...fs,
+        existsSync: (target) => /powershell\.exe$/i.test(target) || fs.existsSync(target),
+        statSync: fs.statSync.bind(fs),
+      },
+      path,
+      platform: "win32",
+      env: { SystemRoot: "C:\\Windows", ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+      homeDir: dir,
+      useConptyDll: true,
+    });
+    stuckManager.create(fakeSender, { cwd: dir });
+    const t0 = Date.now();
+    await stuckManager.shutdown({ timeoutMs: 80 });
+    assert.ok(Date.now() - t0 < 250);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+if (process.platform === "win32") {
+  test("real node-pty ConPTY concurrent shutdown exits without conpty.cc assertion", async () => {
+    const dir = createTempDir("pi-tm-real-conpty-");
+    const fakeSender = { id: 92, isDestroyed: () => false, once: () => {}, send: () => {} };
+    const manager = new TerminalManager({
+      pty: () => require("node-pty"),
+      fs,
+      path,
+      platform: "win32",
+      env: { ...process.env, PI_DESKTOP_TERMINAL_SHELL: process.env.ComSpec || "C:\\Windows\\System32\\cmd.exe" },
+      homeDir: dir,
+      useConptyDll: true,
+    });
+    try {
+      for (let i = 0; i < 4; i += 1) {
+        manager.create(fakeSender, { cwd: dir, cols: 80, rows: 24 });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      await manager.shutdown({ timeoutMs: 1500 });
+      assert.equal(manager.sessions.size, 0);
+      assert.equal(manager.pendingCleanups.size, 0);
+    } finally {
+      await manager.shutdown({ timeoutMs: 500 });
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}

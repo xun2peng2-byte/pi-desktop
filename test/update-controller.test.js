@@ -123,3 +123,54 @@ test("scheduleRelaunch 采用低延迟退出，http 模式下交由外部辅助�
   assert.equal(exited, 1);
   assert.equal(relaunched, 0);
 });
+
+test("scheduleRelaunch 退出前等待异步 beforeExit 排空终端并受超时兜底", async () => {
+  const events = [];
+  let releaseCleanup;
+  const controller = new UpdateController({
+    app: {
+      getAppPath: () => "/app",
+      getVersion: () => "1.5.28",
+      relaunch: () => { events.push("relaunch"); },
+      exit: (code) => { events.push(`exit:${code}`); },
+    },
+    ipcMain: { handle() {} },
+    updater: {},
+    sendToRenderer: () => {},
+    killAllChannels: () => { events.push("killAllChannels"); },
+    saveRestartRecovery: () => { events.push("save"); },
+    beforeExit: () => new Promise((resolve) => {
+      events.push("beforeExit:start");
+      releaseCleanup = () => { events.push("beforeExit:done"); resolve(); };
+    }),
+    relaunchCleanupTimeoutMs: 500,
+  });
+
+  controller.scheduleRelaunch();
+  await new Promise((resolve) => setTimeout(resolve, 140));
+  assert.deepEqual(events, ["save", "killAllChannels", "beforeExit:start"]);
+  releaseCleanup();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.deepEqual(events, ["save", "killAllChannels", "beforeExit:start", "beforeExit:done", "relaunch", "exit:0"]);
+
+  // 即使 beforeExit 永不返回，也必须在预算超时后强制退出，避免卡住更新辅助程序。
+  let hungExited = 0;
+  const hung = new UpdateController({
+    app: {
+      getAppPath: () => "/app",
+      getVersion: () => "1.5.28",
+      relaunch: () => {},
+      exit: () => { hungExited++; },
+    },
+    ipcMain: { handle() {} },
+    updater: {},
+    sendToRenderer: () => {},
+    killAllChannels: () => {},
+    beforeExit: () => new Promise(() => {}),
+    relaunchCleanupTimeoutMs: 120,
+  });
+  hung.httpRestartPending = true;
+  hung.scheduleRelaunch();
+  await new Promise((resolve) => setTimeout(resolve, 280));
+  assert.equal(hungExited, 1);
+});

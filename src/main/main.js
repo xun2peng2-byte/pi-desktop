@@ -32,7 +32,7 @@ const { RUNNER_SCHEME_PRIVILEGE, SCHEME: GENUI_SCHEME, createRunnerProtocolHandl
 const { SCHEME: PREVIEW_SCHEME, SCHEME_PRIVILEGE: PREVIEW_SCHEME_PRIVILEGE, createFilePreviewService } = require("./file-preview");
 const { createFileAccess } = require("./file-access");
 const { installIpcSenderGuard, protectWindowNavigation } = require("./ipc-security");
-const { createStartupState, startAppLifecycle } = require("./app-lifecycle");
+const { createStartupState, startAppLifecycle, shutdownAppServices } = require("./app-lifecycle");
 const { createSystemProxyController } = require("./system-proxy-controller");
 
 // pi-artifact:// 与智能界面沙箱 pi-genui:// 必须在 app ready 之前登记为标准安全协议，iframe 才能按独立来源加载。
@@ -756,6 +756,7 @@ function initDeferredServices() {
   }) : null;
   developmentIdle = () => allChannelsIdle() && !devWorkbench?.busy();
   // DEV_WORKBENCH_END
+  const shutdownForRelaunch = () => shutdownAppServices(services, { startup, timeoutMs: 800 });
   const devReloader = DEV && !SILENT_TEST
     ? new DevReloadController({
         app,
@@ -771,6 +772,7 @@ function initDeferredServices() {
           { kind: "renderer", path: path.join(APP_ROOT, "release-notes.js") },
         ],
         saveRestartRecovery: () => restartRecoveryStore.save(channelManager.runningSessions()),
+        beforeExit: shutdownForRelaunch,
         logger: (message) => console.log(`[dev] ${message}`),
       })
     : null;
@@ -888,6 +890,7 @@ function initDeferredServices() {
     sitePublisher,
     contextCwds,
     updater,
+    beforeRelaunchExit: shutdownForRelaunch,
     restartRecoveryStore,
     channelManager,
     resolvePiCli,
@@ -969,6 +972,11 @@ function initDeferredServices() {
     terminalManager,
     terminalSwarm,
     filePreview,
+    codexRemote,
+    codexKernel,
+    antigravityAcp,
+    chatGPTAccount,
+    stopSideChats,
   });
   return services;
 }

@@ -25,6 +25,8 @@ const CONPTY_DA1_MAX_BYTES = 256;
 const CONPTY_DA1_CARRY_TIMEOUT_MS = 60;
 const CONPTY_WORKER_CLEANUP_CLOSE_MS = 80;
 const CONPTY_WORKER_CLEANUP_EXIT_MS = 200;
+const CONPTY_NATIVE_EXIT_TIMEOUT_MS = 2000;
+const CONPTY_SHUTDOWN_DRAIN_MS = 600;
 const FLOW_HIGH_WATERMARK = 256 * 1024;
 const FLOW_LOW_WATERMARK = 64 * 1024;
 const FLOW_FAILSAFE_RESUME_MS = 1500;
@@ -268,25 +270,90 @@ function attachSafeSocketErrorGuard(socket) {
 }
 
 /**
- * 规避 node-pty@1.1.0 在 useConptyDll: true 下的两个已知缺陷：
- * 1) 空闲会话 kill() 时仅在收到下一次 outSocket 'data' 才 dispose worker，导致 conoutSocketWorker 线程永久泄漏；
- * 2) 若在 _isReady 之前关闭会话，WindowsTerminal.kill() 仅压入 _deferreds 队列，不会立即终止进程。
+ * 规避 node-pty 在 Windows ConPTY 下的退出残留缺陷：
+ * 1) useConptyDll: true 下空闲会话 kill() 仅在下次 outSocket 'data' 才 dispose worker，导致 conoutSocketWorker 泄漏；
+ * 2) 若在 _isReady 之前关闭会话，WindowsTerminal.kill() 仅压入 _deferreds 队列，不会立即终止进程；
+ * 3) 进程直接 exit(0) 时若后台 SetupExitCallback 原生线程仍在收尾，会与 C++ 静态对象析构竞态。
  */
-function scheduleConptyWorkerCleanup(terminal, delayMs) {
+function cleanupConptyWorkerNow(terminal) {
   const agent = terminal && terminal._agent;
-  if (!agent || !agent._useConptyDll) return;
+  if (!agent) return Promise.resolve();
   const worker = agent._conoutSocketWorker;
   const outSocket = agent._outSocket;
   const inSocket = agent._inSocket;
-  const timer = setTimeout(() => {
-    attachSafeSocketErrorGuard(outSocket);
-    attachSafeSocketErrorGuard(inSocket);
-    try { inSocket?.destroy?.(); } catch { /* 已关闭 */ }
-    try { outSocket?.destroy?.(); } catch { /* 已关闭 */ }
-    try { worker?.dispose?.(); } catch { /* 已释放 */ }
-    try { worker?._worker?.terminate?.()?.catch?.(() => {}); } catch { /* 已退出 */ }
-  }, delayMs);
-  if (typeof timer.unref === "function") timer.unref();
+  attachSafeSocketErrorGuard(outSocket);
+  attachSafeSocketErrorGuard(inSocket);
+  try { inSocket?.destroy?.(); } catch { /* 已关闭 */ }
+  try { outSocket?.destroy?.(); } catch { /* 已关闭 */ }
+  if (!worker) return Promise.resolve();
+  if (worker._drainTimeout) {
+    clearTimeout(worker._drainTimeout);
+    worker._drainTimeout = null;
+  }
+  worker._isDisposed = true;
+  try {
+    if (worker._worker && typeof worker._worker.terminate === "function") {
+      return Promise.resolve(worker._worker.terminate()).catch(() => {});
+    }
+    worker.dispose?.();
+  } catch {
+    /* 已释放 */
+  }
+  return Promise.resolve();
+}
+
+function scheduleConptyWorkerCleanup(terminal, delayMs, { force = false } = {}) {
+  const agent = terminal && terminal._agent;
+  if (!agent || (!force && !agent._useConptyDll)) return null;
+  let settled = false;
+  let timer = null;
+  let resolveDone;
+  const promise = new Promise((resolve) => { resolveDone = resolve; });
+  const run = () => {
+    if (settled) return;
+    settled = true;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    cleanupConptyWorkerNow(terminal).finally(resolveDone);
+  };
+  if (delayMs > 0) {
+    timer = setTimeout(run, delayMs);
+    if (typeof timer.unref === "function") timer.unref();
+  } else {
+    run();
+  }
+  return { promise, flushNow: run };
+}
+
+function observeNativeConptyExit(agent) {
+  if (!agent || typeof agent._$onProcessExit !== "function") return null;
+  // 进程已退出或尚未 connect（未启动原生 SetupExitCallback 线程）时无需等待
+  if (agent.exitCode !== undefined || agent._pendingPtyInfo) return null;
+  return new Promise((resolve) => {
+    const original = agent._$onProcessExit;
+    let done = false;
+    const finish = (deferTick) => {
+      if (done) return;
+      done = true;
+      clearTimeout(failsafe);
+      if (agent._$onProcessExit === wrappedOnProcessExit) agent._$onProcessExit = original;
+      if (deferTick) setImmediate(resolve);
+      else resolve();
+    };
+    const failsafe = setTimeout(() => finish(false), CONPTY_NATIVE_EXIT_TIMEOUT_MS);
+    if (typeof failsafe.unref === "function") failsafe.unref();
+    function wrappedOnProcessExit(code) {
+      try {
+        return original.call(this, code);
+      } finally {
+        // 留出一次事件循环 tick，确保 conpty.cc 的 ThreadSafeFunction finalizer 完成 th->join()
+        finish(true);
+      }
+    }
+    agent._$onProcessExit = wrappedOnProcessExit;
+  });
 }
 
 function binaryNames(name, isWin) {
@@ -353,6 +420,7 @@ class TerminalManager {
 
     this.sessions = new Map();
     this.destroyBound = new Set();
+    this.pendingCleanups = new Set();
     this.pathIndex = completion?.pathIndex || new TerminalPathIndex({ fsModule: fs, platform });
     this.syncPathIndexCache = new Map();
     this.winRegPathCache = null;
@@ -783,7 +851,9 @@ class TerminalManager {
       session.coalescer?.dispose();
       this.ai?.cancel(id);
       this.sessions.delete(id);
-      if (session.useConptyDll) scheduleConptyWorkerCleanup(terminal, CONPTY_WORKER_CLEANUP_EXIT_MS);
+      if (session.useConptyDll) {
+        this.trackCleanup(scheduleConptyWorkerCleanup(terminal, CONPTY_WORKER_CLEANUP_EXIT_MS));
+      }
       this.send(session, "terminal:exit", { id, exitCode, signal });
     });
 
@@ -1352,13 +1422,19 @@ class TerminalManager {
     return {};
   }
 
+  trackCleanup(entry) {
+    if (!entry || !entry.promise) return;
+    this.pendingCleanups.add(entry);
+    entry.promise.finally(() => this.pendingCleanups.delete(entry));
+  }
+
   kill(sender, id) {
     const session = this.ownedSession(sender, id);
     this.closeSession(session);
     return {};
   }
 
-  closeSession(session) {
+  closeSession(session, { immediate = false } = {}) {
     if (!session || session.closed) return;
     session.closed = true;
     this.clearSessionTimers(session);
@@ -1368,6 +1444,7 @@ class TerminalManager {
 
     const terminal = session.terminal;
     const agent = terminal && terminal._agent;
+    const nativeExit = agent ? observeNativeConptyExit(agent) : null;
     if (agent) {
       attachSafeSocketErrorGuard(agent._outSocket);
       attachSafeSocketErrorGuard(agent._inSocket);
@@ -1377,14 +1454,28 @@ class TerminalManager {
     } catch {
       // The process may have exited between the UI action and this call.
     }
-    if (agent && session.useConptyDll) {
+    if (agent) {
       // 若在 _isReady 之前就关闭会话，WindowsTerminal.kill() 仅排队不会立即终止，此处主动兜底强杀
       if (terminal._isReady === false) {
         try { terminal._deferreds = []; } catch { /* 忽略 */ }
         try { terminal._close?.(); } catch { /* 忽略 */ }
         try { agent.kill(); } catch { /* 忽略 */ }
       }
-      scheduleConptyWorkerCleanup(terminal, CONPTY_WORKER_CLEANUP_CLOSE_MS);
+      if (immediate && !session.useConptyDll && Number.isInteger(terminal.pid) && terminal.pid > 0) {
+        try { process.kill(terminal.pid); } catch { /* 进程可能已退出 */ }
+      }
+    }
+    const workerCleanup = agent
+      ? scheduleConptyWorkerCleanup(terminal, immediate ? 0 : CONPTY_WORKER_CLEANUP_CLOSE_MS, { force: immediate })
+      : null;
+    if (nativeExit || workerCleanup) {
+      const promises = [];
+      if (nativeExit) promises.push(nativeExit);
+      if (workerCleanup) promises.push(workerCleanup.promise);
+      this.trackCleanup({
+        promise: Promise.allSettled(promises),
+        flushNow: workerCleanup ? workerCleanup.flushNow : null,
+      });
     }
   }
 
@@ -1396,6 +1487,30 @@ class TerminalManager {
 
   killAll() {
     for (const session of [...this.sessions.values()]) this.closeSession(session);
+  }
+
+  /** 应用退出或更新重启前终止全部终端，并等待 ConPTY 原生退出线程与 worker 排空。 */
+  async shutdown({ timeoutMs = CONPTY_SHUTDOWN_DRAIN_MS } = {}) {
+    for (const session of [...this.sessions.values()]) {
+      this.closeSession(session, { immediate: true });
+    }
+    for (const entry of [...this.pendingCleanups]) {
+      try { entry.flushNow?.(); } catch { /* 忽略 */ }
+    }
+    if (!this.pendingCleanups.size) return;
+    const pending = Promise.allSettled([...this.pendingCleanups].map((entry) => entry.promise));
+    const budget = Math.max(50, Number(timeoutMs) || CONPTY_SHUTDOWN_DRAIN_MS);
+    let timer = null;
+    try {
+      await Promise.race([
+        pending,
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, budget);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   send(session, channel, payload) {

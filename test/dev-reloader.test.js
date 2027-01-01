@@ -47,3 +47,33 @@ test("主进程变更会等到频道空闲后重启应用", async () => {
   assert.equal(relaunches, 1);
   assert.equal(exits, 1);
 });
+
+test("主进程变更重启前等待异步 beforeExit 排空", async () => {
+  const order = [];
+  let release;
+  const controller = new DevReloadController({
+    app: {
+      relaunch: () => order.push("relaunch"),
+      exit: (code) => order.push(`exit:${code}`),
+    },
+    getWindow: () => null,
+    allChannelsIdle: () => true,
+    watchRoots: [],
+    saveRestartRecovery: () => order.push("save"),
+    beforeExit: () => new Promise((resolve) => {
+      order.push("beforeExit:start");
+      release = () => { order.push("beforeExit:done"); resolve(); };
+    }),
+    debounceMs: 0,
+    pollMs: 1,
+    relaunchCleanupTimeoutMs: 400,
+  });
+
+  controller.notify("main");
+  await wait(15);
+  assert.deepEqual(order, ["save", "beforeExit:start"]);
+  release();
+  await wait(15);
+  controller.stop();
+  assert.deepEqual(order, ["save", "beforeExit:start", "beforeExit:done", "relaunch", "exit:0"]);
+});

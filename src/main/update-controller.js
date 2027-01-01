@@ -3,14 +3,29 @@
 
 const { errorResult } = require("./ipc-result");
 
+const RELAUNCH_CLEANUP_TIMEOUT_MS = 800;
+
 class UpdateController {
-  constructor({ app, ipcMain, updater, sendToRenderer, openInstaller, killAllChannels, saveRestartRecovery = () => {}, notifyDesktop = () => {} }) {
+  constructor({
+    app,
+    ipcMain,
+    updater,
+    sendToRenderer,
+    openInstaller,
+    killAllChannels,
+    beforeExit = null,
+    relaunchCleanupTimeoutMs = RELAUNCH_CLEANUP_TIMEOUT_MS,
+    saveRestartRecovery = () => {},
+    notifyDesktop = () => {},
+  }) {
     this.app = app;
     this.ipcMain = ipcMain;
     this.updater = updater;
     this.openInstaller = openInstaller;
     this.sendToRenderer = sendToRenderer;
     this.killAllChannels = killAllChannels;
+    this.beforeExit = beforeExit;
+    this.relaunchCleanupTimeoutMs = relaunchCleanupTimeoutMs;
     this.saveRestartRecovery = saveRestartRecovery;
     this.notifyDesktop = notifyDesktop;
     this.status = { isRepo: false, behind: 0, ahead: 0, commits: [] };
@@ -32,12 +47,41 @@ class UpdateController {
     if (this.relaunchScheduled) return { ok: true, alreadyScheduled: true };
     this.relaunchScheduled = true;
     setTimeout(() => {
-      this.saveRestartRecovery();
-      this.killAllChannels();
-      if (!this.httpRestartPending) this.app.relaunch();
-      this.app.exit(0);
+      this.finalizeRelaunch();
     }, 100);
     return { ok: true, alreadyScheduled: false };
+  }
+
+  /** app.exit(0) 会跳过 before-quit；退出前先停掉频道与终端等子进程，避免 ConPTY 退出竞态或占用更新文件。 */
+  finalizeRelaunch() {
+    const finish = () => {
+      if (!this.httpRestartPending) this.app.relaunch();
+      this.app.exit(0);
+    };
+    let pending;
+    try {
+      this.saveRestartRecovery();
+      this.killAllChannels();
+      pending = typeof this.beforeExit === "function" ? this.beforeExit() : null;
+    } catch {
+      finish();
+      return;
+    }
+    if (!pending || typeof pending.then !== "function") {
+      finish();
+      return;
+    }
+    let timer = null;
+    const budget = Math.max(100, Number(this.relaunchCleanupTimeoutMs) || RELAUNCH_CLEANUP_TIMEOUT_MS);
+    Promise.race([
+      Promise.resolve(pending).catch(() => {}),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, budget);
+      }),
+    ]).finally(() => {
+      if (timer) clearTimeout(timer);
+      finish();
+    });
   }
 
   /** 合并并发检查。同一 HTTP 版本只自动提醒一次，暂时的网络错误不重置提醒。 */

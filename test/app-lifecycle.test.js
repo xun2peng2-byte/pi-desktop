@@ -10,6 +10,7 @@ const {
   createStartupState,
   startAppLifecycle,
   registerShutdown,
+  shutdownAppServices,
   scheduleUpdateChecks,
   UPDATE_CHECK_INTERVAL_MS,
   UPDATE_INITIAL_DELAY_MS,
@@ -226,4 +227,34 @@ test("macOS 常规关闭窗口保留进程，smoke 模式下窗口全关后立�
   };
   assert.equal(runCase({}), 0);
   assert.equal(runCase({ PI_DESKTOP_SMOKE_QUIT_MS: "30000" }), 1);
+});
+
+test("shutdownAppServices 优先等待 terminalManager.shutdown 并停止各服务", async () => {
+  const events = [];
+  const startup = createStartupState();
+  startup.stopMaintenance = () => events.push("stopMaintenance");
+  startup.stopUpdates = () => events.push("stopUpdates");
+  await shutdownAppServices({
+    terminalSwarm: { shutdown: () => events.push("terminalSwarm") },
+    terminalManager: {
+      shutdown: async () => {
+        events.push("terminal:start");
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        events.push("terminal:done");
+      },
+      killAll: () => events.push("terminal:killAll"),
+    },
+    channelManager: { killAllChannels: () => events.push("channels") },
+    antigravityAcp: { dispose: () => events.push("acp") },
+  }, { startup, timeoutMs: 400 });
+
+  assert.equal(startup.quitting, true);
+  assert.equal(events.includes("stopMaintenance"), true);
+  assert.equal(events.includes("stopUpdates"), true);
+  assert.equal(events.includes("terminalSwarm"), true);
+  assert.equal(events.includes("terminal:start"), true);
+  assert.equal(events.includes("terminal:done"), true);
+  assert.equal(events.includes("terminal:killAll"), false);
+  assert.equal(events.includes("channels"), true);
+  assert.equal(events.includes("acp"), true);
 });

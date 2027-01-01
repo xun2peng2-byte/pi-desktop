@@ -177,6 +177,38 @@ async function initializeStartup(rawOptions) {
 
 const SHUTDOWN_TIMEOUT_MS = 2500;
 
+function shutdownAppServices(s, { startup = null, timeoutMs = SHUTDOWN_TIMEOUT_MS } = {}) {
+  if (startup) {
+    startup.quitting = true;
+    startup.stopMaintenance?.();
+    startup.stopUpdates?.();
+  }
+  const actions = [
+    () => s.devReloader?.stop(), () => s.piMaintenance?.shutdown(),
+    () => s.frontendPackager?.shutdown(), () => s.sitePublisher?.shutdown(),
+    () => s.automation?.shutdown(), () => s.piWorkerManager?.shutdown(),
+    () => s.remoteControl?.shutdown(), () => s.remotePc?.shutdown(), () => s.terminalSwarm?.shutdown(),
+    () => (typeof s.terminalManager?.shutdown === "function" ? s.terminalManager.shutdown() : s.terminalManager?.killAll()),
+    () => s.channelManager?.killAllChannels(),
+    () => s.dbManager?.shutdown(), () => s.visionBridge?.shutdown(),
+    () => s.browserManager?.close(), () => s.imageGenerationBridge?.shutdown(),
+    () => s.artifactBridge?.shutdown(), () => s.memoryService?.shutdown(),
+    () => s.sshManager?.shutdown(), () => s.externalMcp?.shutdown(),
+    () => s.codexRemote?.dispose(), () => s.codexKernel?.dispose(),
+    () => s.antigravityAcp?.dispose(), () => s.chatGPTAccount?.cancelLogin(),
+    () => s.stopSideChats?.(),
+    () => s.flushMetadataCache?.(), () => s.workspaceCheckpoints?.flush(),
+  ];
+  let timer;
+  const deadline = new Promise(resolve => {
+    timer = setTimeout(resolve, Math.max(100, Number(timeoutMs) || SHUTDOWN_TIMEOUT_MS));
+  });
+  const cleanup = Promise.allSettled(actions.map(action => Promise.resolve().then(action)));
+  return Promise.race([cleanup, deadline]).finally(() => {
+    clearTimeout(timer);
+  });
+}
+
 function registerShutdown(options) {
   const {
     app, processRef = process, confirmExit, shutdownTimeoutMs = SHUTDOWN_TIMEOUT_MS,
@@ -199,30 +231,8 @@ function registerShutdown(options) {
     shutdownStarted = true;
     Promise.resolve().then(() => confirmExit?.() ?? true).then(confirmed => {
       if (!confirmed) { shutdownStarted = false; return; }
-      state.quitting = true;
-      state.stopMaintenance?.();
-      state.stopUpdates?.();
       const s = { ...options, ...options.getServices?.() };
-      const actions = [
-        () => s.devReloader?.stop(), () => s.piMaintenance?.shutdown(),
-        () => s.frontendPackager?.shutdown(), () => s.sitePublisher?.shutdown(),
-        () => s.automation?.shutdown(), () => s.piWorkerManager?.shutdown(),
-        () => s.remoteControl?.shutdown(), () => s.remotePc?.shutdown(), () => s.terminalSwarm?.shutdown(),
-        () => s.terminalManager?.killAll(), () => s.channelManager?.killAllChannels(),
-        () => s.dbManager?.shutdown(), () => s.visionBridge?.shutdown(),
-        () => s.browserManager?.close(), () => s.imageGenerationBridge?.shutdown(),
-        () => s.artifactBridge?.shutdown(), () => s.memoryService?.shutdown(),
-        () => s.sshManager?.shutdown(), () => s.externalMcp?.shutdown(),
-        () => s.flushMetadataCache?.(), () => s.workspaceCheckpoints?.flush(),
-      ];
-      let timer;
-      const deadline = new Promise(resolve => {
-        timer = setTimeout(resolve, Math.max(100, Number(shutdownTimeoutMs) || SHUTDOWN_TIMEOUT_MS));
-        timer.unref?.();
-      });
-      const cleanup = Promise.allSettled(actions.map(action => Promise.resolve().then(action)));
-      return Promise.race([cleanup, deadline]).finally(() => {
-        clearTimeout(timer);
+      return shutdownAppServices(s, { startup: state, timeoutMs: shutdownTimeoutMs }).finally(() => {
         shutdownCompleted = true;
         options.smokeLog?.("services stopped");
         setImmediate(() => app.quit());
@@ -274,6 +284,7 @@ module.exports = {
   createStartupState,
   startAppLifecycle,
   registerShutdown,
+  shutdownAppServices,
   scheduleSmokeActions,
   scheduleUpdateChecks,
   UPDATE_CHECK_INTERVAL_MS,
