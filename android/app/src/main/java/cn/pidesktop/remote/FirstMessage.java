@@ -48,15 +48,18 @@ final class FirstMessage {
 
     /** Return the original text above any new typing on failure. Never clear a later edit on success. */
     void finish(android.widget.EditText input, boolean accepted) {
-        if (!accepted && submitted != null && !submitted.isEmpty()) {
-            // Both drafts fit separately. Restoration must not truncate them when combined.
-            android.text.InputFilter[] filters = input.getFilters();
-            input.setFilters(new android.text.InputFilter[0]);
-            try { input.getText().insert(0, submitted + (input.length() == 0 ? "" : "\n")); }
-            finally { input.setFilters(filters); }
-        }
+        if (!accepted && submitted != null) restore(input, submitted);
         submitted = null;
         bubble.setText("");
         bubble.setVisibility(View.GONE);
+    }
+
+    static void restore(android.widget.EditText input, String text) {
+        if (text.isEmpty()) return;
+        // Both drafts fit separately. Restoration must not truncate them when combined.
+        android.text.InputFilter[] filters = input.getFilters();
+        input.setFilters(new android.text.InputFilter[0]);
+        try { input.getText().insert(0, text + (input.length() == 0 ? "" : "\n")); }
+        finally { input.setFilters(filters); }
     }
 }

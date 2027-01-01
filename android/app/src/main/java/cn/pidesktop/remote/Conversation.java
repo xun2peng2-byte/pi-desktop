@@ -63,6 +63,16 @@ final class Conversation {
             this.commands = commands;
             this.time = time;
         }
+        /** A local message. Its attachments have names but no desktop paths yet. */
+        Row(String text, List<Picture> pictures, List<String> attachments) {
+            user = true;
+            error = false;
+            this.text = text;
+            this.pictures = pictures;
+            this.attachments = attachments;
+            commands = null;
+            time = 0;
+        }
     }
 
     // Only collapse the exact, host-generated attachment footer. These are
@@ -86,6 +96,7 @@ final class Conversation {
     private static final String PENDING = "pending:";
     String file;
     final ArrayList<Row> rows = new ArrayList<>();
+    MessageQueue queue = new MessageQueue();
     final LinkedHashMap<String, JSONObject> approvals = new LinkedHashMap<>();
     final TreeMap<Integer, StringBuilder> partial = new TreeMap<>();
     JSONArray models = new JSONArray(), levels = new JSONArray();
@@ -224,9 +235,26 @@ final class Conversation {
         rows.clear();
         rows.addAll(historyRows(array(bundle, "messages")));
         historyVersion++;
+        syncQueue();
         approvals.clear();
         JSONArray list = array(payload, "interactions");
         for (int i = 0; i < list.length(); i++) approval(list.optJSONObject(i));
+    }
+
+    private boolean mergesQueue() { return "antigravity-acp".equals(backend); }
+
+    private void syncQueue() {
+        for (Row row : rows) queue.deliver(row, mergesQueue());
+        if (running) return;
+        if (hasMore) queue.dropBefore(rows.stream().mapToLong(r -> r.time).filter(t -> t > 0).min().orElse(0));
+        queue.turnEnded();
+    }
+
+    /** Show a message for the running turn before the desktop confirms it. */
+    Row enqueueMessage(String text, List<Picture> pictures, List<String> attachments) {
+        Row row = new Row(text, pictures, attachments);
+        queue.add(row, rows.stream().mapToLong(r -> r.time).max().orElse(0));
+        return row;
     }
 
     void prepend(JSONObject page) {
@@ -394,9 +422,11 @@ final class Conversation {
         switch (type) {
             case "plan_mode" -> planMode = e.optBoolean("enabled");
             case "fast_mode" -> fastMode = e.optBoolean("enabled");
-            case "agent_start", "prompt_sent" -> { running = true; activity = ""; }
+            case "agent_start", "prompt_sent" -> { running = true; activity = ""; queue.turnStarted(); }
             case "agent_end", "agent_settled", "__rpc_exit__" -> {
                 running = false;
+                // A retry may follow agent_end and still deliver waiting messages.
+                if (!"agent_end".equals(type)) queue.turnEnded();
                 stopActivities();
                 activity = "";
                 partial.clear();
@@ -418,7 +448,11 @@ final class Conversation {
                         streaming = null;
                         started = false;
                     }
-                } else update(row(message));
+                } else {
+                    Row row = row(message);
+                    update(row);
+                    if ("message_start".equals(type)) queue.deliver(row, mergesQueue());
+                }
             }
             case "tool_execution_start" -> activity = switch (e.optString("toolName")) {
                 case "apply_patch", "edit", "write" -> "正在修改文件";

@@ -11,6 +11,7 @@ final class Drafts {
         String text = "";
         Tool tool;
         final ArrayList<Attachment> attachments = new ArrayList<>();
+        final MessageQueue queue = new MessageQueue();
         boolean pending() { return !text.isEmpty() || tool != null || !attachments.isEmpty(); }
     }
 
@@ -26,7 +27,9 @@ final class Drafts {
 
     void prune(Wire.Host host, String file) {
         Map<String, Draft> sessions = byHost.get(host);
-        if (sessions != null && !sessions.get(file).pending()) sessions.remove(file);
+        if (sessions == null) return;
+        Draft draft = sessions.get(file);
+        if (!draft.pending() && draft.queue.isEmpty()) sessions.remove(file);
     }
 
     void move(Wire.Host host, String from, String to) {

@@ -53,6 +53,7 @@ final class Transcript extends RecyclerView.Adapter<Transcript.Cell> {
     private final LinearLayoutManager layout;
     private final HistoryHeader historyHeader;
     private final Pending pending = new Pending();
+    private final Queue queue = new Queue();
     private final Speaker speaker;
     private boolean running;
     private List<Conversation.Row> items = new ArrayList<>();
@@ -74,7 +75,7 @@ final class Transcript extends RecyclerView.Adapter<Transcript.Cell> {
         list.setClipToPadding(false);
         u.pad(list, 0, 8, 0, 12);
         historyHeader = new HistoryHeader(older);
-        list.setAdapter(new ConcatAdapter(historyHeader, this, pending));
+        list.setAdapter(new ConcatAdapter(historyHeader, this, pending, queue));
         panel.addView(list, new FrameLayout.LayoutParams(M, M));
         jump = u.action("arrow", "回到最新消息", () -> {
             list.stopScroll();
@@ -166,6 +167,36 @@ final class Transcript extends RecyclerView.Adapter<Transcript.Cell> {
         @Override public void onBindViewHolder(RecyclerView.ViewHolder holder, int index) {}
     }
 
+    /** Messages waiting for the current turn stay below its output. */
+    private final class Queue extends RecyclerView.Adapter<Cell> {
+        private List<MessageQueue.Item> waiting = List.of();
+        void show(List<MessageQueue.Item> next) {
+            if (waiting.equals(next)) return;
+            int before = waiting.size();
+            waiting = next;
+            notifyItemRangeRemoved(0, before);
+            notifyItemRangeInserted(0, next.size());
+            if (following) scheduleBottom();
+        }
+        @Override public int getItemCount() { return waiting.size(); }
+        @Override public Cell onCreateViewHolder(ViewGroup parent, int type) {
+            Cell cell = new Cell(u.col());
+            cell.actions.setVisibility(View.GONE);
+            TextView state = u.add((LinearLayout) cell.itemView, u.label("", 12, u.muted, false), W, W);
+            state.setTag("state");
+            u.margin(state, 0, 5, 4, 0);
+            return cell;
+        }
+        @Override public void onBindViewHolder(Cell cell, int position) {
+            MessageQueue.Item item = waiting.get(position);
+            cell.bind(item.row());
+            TextView state = cell.itemView.findViewWithTag("state");
+            state.setText(item.state().label);
+            state.setTextColor(item.state() == MessageQueue.State.MISSED ? u.warn : u.muted);
+        }
+        @Override public void onViewRecycled(Cell cell) { cell.clear(); }
+    }
+
     void update(boolean latest) {
         Conversation data = screen.data;
         historyHeader.show(data.hasMore);
@@ -180,6 +211,7 @@ final class Transcript extends RecyclerView.Adapter<Transcript.Cell> {
         Conversation.Row last = items.isEmpty() ? null : items.get(items.size() - 1);
         pending.show(running && last != null && (last.user
                 || last.commands != null && last.commands.steps().stream().noneMatch(Conversation.Step::running)));
+        queue.show(data.queue.items());
     }
 
     /** Only the last text of a finished turn carries the action buttons. */
@@ -251,23 +283,25 @@ final class Transcript extends RecyclerView.Adapter<Transcript.Cell> {
     }
 
     private void scheduleBottom() {
-        if (items.isEmpty()) return;
+        if (lastPosition() < 0) return;
         list.removeCallbacks(scrollLatest);
         list.post(scrollLatest);
     }
 
     private void bottom() {
-        if (!following || items.isEmpty()) return;
+        if (!following || lastPosition() < 0) return;
         list.scrollToPosition(lastPosition());
         // RecyclerView lays out the target after the animation callback. Measure
         // just before drawing so one tall reply lands on its last line.
         OneShotPreDrawListener.add(list, this::alignBottom);
     }
 
-    private int lastPosition() { return items.size() - 1 + historyHeader.getItemCount() + pending.getItemCount(); }
+    private int lastPosition() {
+        return items.size() - 1 + historyHeader.getItemCount() + pending.getItemCount() + queue.getItemCount();
+    }
 
     private void alignBottom() {
-        if (!following || items.isEmpty()) return;
+        if (!following || lastPosition() < 0) return;
         View last = layout.findViewByPosition(lastPosition());
         if (last != null) list.scrollBy(0, Math.max(0, last.getBottom() - list.getHeight() + list.getPaddingBottom()));
         jump.setVisibility(View.GONE);

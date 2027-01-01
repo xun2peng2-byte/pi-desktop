@@ -59,6 +59,7 @@ final class Chat {
     private final Runnable repaint = this::paintEvents;
     private final Runnable loadTimeout = this::loadTimeout;
     private record Submission(String type, String text, long edit) {}
+    private Conversation.Row queued;
     private long edit;
     private boolean sending, processing, changing, scheduled, fetching, wasReady, statusChanged;
     private Ui.Sheet activePrompt;
@@ -69,6 +70,7 @@ final class Chat {
         u = a.ui;
         this.data = data;
         draftState = draft;
+        data.queue = draft.queue;
         files = new RemoteFiles(a, data);
         layout = u.col();
         FrameLayout messages = u.add(layout, new FrameLayout(a), M, 0, 1);
@@ -463,7 +465,7 @@ final class Chat {
         host.setText(a.selected.name);
         connection.setBackground(u.shape(a.usable() ? 0xff24ad68 : u.muted, 4, 0));
         connection.setContentDescription(a.connectionLabel());
-        boolean blank = data.rows.isEmpty() && !data.hasMore;
+        boolean blank = data.rows.isEmpty() && !data.hasMore && data.queue.isEmpty();
         boolean receipt = firstMessage.show(blank);
         placeholder.setVisibility(blank && !receipt ? View.VISIBLE : View.GONE);
         placeholder.setText(!a.usable() && !connecting() ? a.connectionLabel() + "\n轻触重新连接"
@@ -549,6 +551,7 @@ final class Chat {
         a.claim(data);
         sending = true;
         Submission submission = new Submission(type, text, submittedEdit);
+        if (data.running) showQueued(text);
         if (docs.isEmpty()) sendPrompt(submission, images, null);
         else {
             upload = new AttachmentUpload(a, data.file, docs, transfer::setText, id -> {
@@ -558,6 +561,7 @@ final class Chat {
                         a.uploadCommand(data.file, obj("type", "upload_cancel", "uploadId", id), ignored -> {});
                     sending = false;
                     cancelFirstMessage();
+                    finishQueued(false);
                     if (id != null) u.toast("会话已变化，附件未发送");
                     render(false);
                 } else sendPrompt(submission, images, id);
@@ -565,6 +569,28 @@ final class Chat {
             render(false);
             upload.start();
         }
+    }
+
+    /** The message joins the page at once. The editor is free for the next one. */
+    private void showQueued(String text) {
+        List<Conversation.Picture> pictures = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        for (Attachment item : attachments) {
+            if (item.file() != null) names.add(item.name());
+            else pictures.add(new Conversation.Picture("", item.image(), "image/jpeg"));
+        }
+        queued = data.enqueueMessage(text, pictures, names);
+        input.setText("");
+        render(true);
+    }
+
+    /** A rejected message returns to the editor unless the desktop has already delivered it. */
+    private void finishQueued(boolean accepted) {
+        Conversation.Row row = queued;
+        queued = null;
+        if (row == null) return;
+        if (accepted) data.queue.accept(row, data.running);
+        else if (data.queue.remove(row)) FirstMessage.restore(input, row.text);
     }
 
     /** Send the selected turn action with its photos and optional single-use file batch. */
@@ -577,6 +603,7 @@ final class Chat {
                 "toolId", draftState.tool == null ? null : draftState.tool.id());
         a.command(data.file, prompt, result -> {
             sending = false;
+            finishQueued(result != null);
             if (result != null) {
                 draftState.tool = null;
                 attachments.removeAll(submitted);
@@ -839,6 +866,7 @@ final class Chat {
         upload = null;
         sending = false;
         cancelFirstMessage();
+        finishQueued(false);
         render(false);
         u.toast("上传已取消，附件已保留");
     }
