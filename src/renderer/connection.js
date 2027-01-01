@@ -98,7 +98,9 @@ function applyConnectData(data, { retainConversation = false, adoptDraft = false
   if (!preservePreparingSend) {
     setRequestStatus(connectedStreaming ? "streaming" : "idle", { runId: data.runId || null, clientMessageId: null, error: null });
   }
-  const runDetail = state.activeFile && state.runDetails?.get ? state.runDetails.get(state.activeFile) : null;
+  const runDetail = state.activeFile
+    ? (typeof findRunDetail === "function" ? findRunDetail(state.activeFile) : state.runDetails?.get?.(state.activeFile))
+    : null;
   const resolvedPhase = connectedStreaming
     ? (data.liveTurn?.phase || runDetail?.phase || "thinking")
     : null;

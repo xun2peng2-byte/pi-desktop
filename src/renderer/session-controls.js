@@ -303,6 +303,7 @@ function updatePickerLabels() {
   PiTooltip.setText(els.modelPicker, currentText ? `模型与推理等级（当前：${currentText}${collabTip}）` : "选择模型");
   syncEffortSegment();
   updateChatGPTFastToggle();
+  updateAcpSwarmToggle();
   updateCodexPermissions();
   if (window.PlanMode) PlanMode.sync();
   if (window.Worktrees) Worktrees.refresh();
@@ -601,6 +602,7 @@ async function chooseModel(provider, modelId, options = {}) {
   setStatusEntry("model", options.status || "正在切换模型…");
   state.switchingKernel = true;
   updateSendEnabled();
+  if (typeof updateAcpSwarmToggle === "function") updateAcpSwarmToggle();
   els.modelPicker.disabled = true;
   els.modelPicker.setAttribute("aria-busy", "true");
   let res;
@@ -611,6 +613,7 @@ async function chooseModel(provider, modelId, options = {}) {
   } finally {
     state.switchingKernel = false;
     updateSendEnabled();
+    if (typeof updateAcpSwarmToggle === "function") updateAcpSwarmToggle();
     els.modelPicker.disabled = false;
     els.modelPicker.removeAttribute("aria-busy");
     setStatusEntry("model", null);
@@ -1200,4 +1203,116 @@ els.chatGPTFastToggle.addEventListener("click", async (e) => {
 
 // 初始加载时检查 ChatGPT 状态
 refreshChatGPTStatus();
+
+// Antigravity ACP 蜂群模式开关（仅在 antigravity-acp 会话显示）
+let acpSwarmPending = false;
+const ACP_SWARM_TIP_DESC = "多代理并行协作，额度消耗较高；与 Plan 模式同时开启时仅做只读调研";
+
+function isAcpSwarmAvailable() {
+  return activeKernel() === "antigravity-acp" && !!state.activeFile;
+}
+
+function isAcpSwarmBusy() {
+  return !!(
+    state.isStreaming
+    || state.sendPreparing
+    || state.sessionPreparing
+    || state.switchingKernel
+    || state.request?.status === "sending"
+    || state.request?.status === "streaming"
+    || state.runPhase === "compacting"
+  );
+}
+
+function updateAcpSwarmToggle() {
+  const toggle = els.acpSwarmToggle;
+  if (!toggle) return;
+
+  const available = isAcpSwarmAvailable();
+  const swarmMode = available && state.session?.swarmMode === true;
+  const runningBusy = available && isAcpSwarmBusy();
+  const disabled = !available || runningBusy || acpSwarmPending;
+  const tip = runningBusy
+    ? `蜂群模式${swarmMode ? "已开启" : "已关闭"}（本轮结束后可切换）：${ACP_SWARM_TIP_DESC}`
+    : swarmMode
+      ? `蜂群模式已开启（点击关闭）：${ACP_SWARM_TIP_DESC}`
+      : `开启蜂群模式（当前关闭）：${ACP_SWARM_TIP_DESC}`;
+
+  toggle.classList.toggle("hidden", !available);
+  toggle.disabled = disabled;
+  toggle.setAttribute("aria-checked", swarmMode ? "true" : "false");
+  toggle.classList.toggle("active", swarmMode);
+  toggle.setAttribute("aria-label", swarmMode ? "Antigravity 蜂群模式：已开启" : "Antigravity 蜂群模式：已关闭");
+  if (typeof PiTooltip !== "undefined" && typeof PiTooltip.setText === "function") {
+    PiTooltip.setText(toggle, tip);
+  } else {
+    toggle.setAttribute("data-tip", tip);
+  }
+}
+
+async function toggleAcpSwarmMode(force) {
+  if (!isAcpSwarmAvailable()) return false;
+  if (acpSwarmPending) return state.session?.swarmMode === true;
+  if (isAcpSwarmBusy()) {
+    toast("请等本轮完成后再切换蜂群模式", "info");
+    return state.session?.swarmMode === true;
+  }
+
+  const file = state.activeFile;
+  const prev = state.session?.swarmMode === true;
+  const enabled = typeof force === "boolean" ? force : !prev;
+  if (enabled === prev) return prev;
+
+  acpSwarmPending = true;
+  state.session = { ...(state.session || {}), swarmMode: enabled };
+  updateAcpSwarmToggle();
+
+  try {
+    const result = await api.command({ type: "set_acp_swarm_mode", enabled, __sessionFile: file });
+    if (file !== state.activeFile) return false;
+    if (!result?.success) {
+      if (result && (result.cancelled || result.stale)) {
+        state.session = { ...(state.session || {}), swarmMode: prev };
+        return prev;
+      }
+      throw new Error((result && result.error) || "设置蜂群模式失败");
+    }
+    const confirmed = typeof result.data?.swarmMode === "boolean"
+      ? result.data.swarmMode
+      : typeof result.data?.enabled === "boolean"
+        ? result.data.enabled
+        : enabled;
+    state.session = { ...(state.session || {}), swarmMode: confirmed };
+    toast(
+      confirmed ? "此会话已开启蜂群模式（Antigravity 多代理协作）" : "此会话已关闭蜂群模式",
+      "info",
+      2400
+    );
+    return confirmed;
+  } catch (error) {
+    if (file === state.activeFile) {
+      state.session = { ...(state.session || {}), swarmMode: prev };
+      showErrorToast("设置蜂群模式失败", errorText(error));
+    }
+    return prev;
+  } finally {
+    acpSwarmPending = false;
+    updateAcpSwarmToggle();
+  }
+}
+
+els.acpSwarmToggle?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  void toggleAcpSwarmMode();
+});
+
+const acpSwarmComposerEl = typeof document !== "undefined" ? document.getElementById("composer") : null;
+if (acpSwarmComposerEl && typeof MutationObserver === "function") {
+  new MutationObserver(() => updateAcpSwarmToggle()).observe(acpSwarmComposerEl, {
+    attributes: true,
+    attributeFilter: ["class", "data-request-status"],
+  });
+}
+
+updateAcpSwarmToggle();
 

@@ -10,15 +10,23 @@ esac
 test "$(uname -m)" = "$cpu"
 test "$(node -p 'process.arch')" = "$MAC_ARCH"
 
+detach_volume() {
+  local target="$1"
+  hdiutil detach "$target" 2>/dev/null || {
+    sleep 1
+    hdiutil detach "$target" 2>/dev/null || hdiutil detach -force "$target"
+  }
+}
+
 dmg="release/installer/pi-desktop-$RELEASE_VERSION-mac-$MAC_ARCH.dmg"
 hdiutil verify "$dmg"
 volume="$(mktemp -d "$RUNNER_TEMP/pi-volume.XXXXXX")"
 installed="$(mktemp -d "$RUNNER_TEMP/pi-install.XXXXXX")/PI Desktop.app"
 hdiutil attach -readonly -nobrowse -mountpoint "$volume" "$dmg"
-trap 'hdiutil detach "$volume"' EXIT
+trap 'detach_volume "$volume"' EXIT
 test "$(readlink "$volume/Applications")" = /Applications
 ditto "$volume/PI Desktop.app" "$installed"
-hdiutil detach "$volume"
+detach_volume "$volume"
 trap - EXIT
 
 contents="$installed/Contents"

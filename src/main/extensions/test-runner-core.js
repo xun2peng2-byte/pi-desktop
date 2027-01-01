@@ -76,9 +76,23 @@ function seedModelsFile(cwd, modelsFile, agentDir) {
   fs.copyFileSync(realSource, path.join(agentDir, "models.json"));
   return parsed;
 }
+function preferDirectGitBash(shellPath) {
+  if (process.platform !== "win32" || !shellPath) return shellPath;
+  const normalized = path.win32.normalize(shellPath);
+  const binDir = path.win32.dirname(normalized);
+  const parentDir = path.win32.dirname(binDir);
+  // Git\bin\bash.exe 是薄启动器，会再起 Git\usr\bin\bash.exe；快速 taskkill /F /T 时
+  // 容易只杀掉启动器并遗留持有管道的孤儿 usr\bin\bash.exe，直接起真实 bash.exe 可消除竞态。
+  if (path.win32.basename(binDir).toLowerCase() === "bin"
+    && path.win32.basename(parentDir).toLowerCase() !== "usr") {
+    const direct = path.win32.join(parentDir, "usr", "bin", "bash.exe");
+    if (fs.existsSync(direct)) return direct;
+  }
+  return shellPath;
+}
 function shellSpec(command) {
   if (process.platform === "win32") {
-    const shellPath = resolveGitBashPath();
+    const shellPath = preferDirectGitBash(resolveGitBashPath());
     if (!shellPath) throw new Error("静默测试需要 Git Bash；不会回退到 PowerShell、WSL 或 Cygwin");
     return { file: shellPath, args: ["-lc", command] };
   }
@@ -93,7 +107,7 @@ function spawnLogged(file, args, options, logFile) {
   const tail = { text: "" };
   const child = spawn(file, args, {
     ...options,
-    detached: true,
+    detached: process.platform !== "win32",
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
   });
@@ -195,6 +209,7 @@ function killTree(child, force = false) {
       windowsHide: true,
     });
     taskkill.once("error", () => child.kill());
+    taskkill.unref?.();
     return;
   }
   try {
@@ -211,10 +226,17 @@ async function stopLogged(capture) {
     capture.done,
     new Promise((resolve) => { timer = setTimeout(() => resolve(null), PROCESS_STOP_TIMEOUT_MS); }),
   ]).finally(() => clearTimeout(timer));
-  if (!stopped && capture.child.exitCode === null) {
-    killTree(capture.child, true);
+  if (!stopped) {
+    const stillAlive = capture.child.exitCode === null;
+    if (stillAlive) killTree(capture.child, true);
+    // 若子进程已退出但孙进程仍持有继承的管道，主动销毁流防止 Node 测试进程事件循环永不退出。
+    capture.child.stdout?.destroy();
+    capture.child.stderr?.destroy();
     await capture.closeLog();
-    throw new Error(`测试子进程未能在 ${PROCESS_STOP_TIMEOUT_MS} ms 内退出：${capture.child.pid}`);
+    if (stillAlive) {
+      throw new Error(`测试子进程未能在 ${PROCESS_STOP_TIMEOUT_MS} ms 内退出：${capture.child.pid}`);
+    }
+    return;
   }
   await capture.closeLog();
 }

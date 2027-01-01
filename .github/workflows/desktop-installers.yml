@@ -35,6 +35,8 @@ jobs:
       version: ${{ steps.check.outputs.version }}
       need_win: ${{ steps.check.outputs.need_win }}
       need_mac: ${{ steps.check.outputs.need_mac }}
+      need_mac_arm64: ${{ steps.check.outputs.need_mac_arm64 }}
+      need_mac_x64: ${{ steps.check.outputs.need_mac_x64 }}
       baseline: ${{ steps.check.outputs.baseline }}
       base_asset_id: ${{ steps.check.outputs.base_asset_id }}
       base_sha256: ${{ steps.check.outputs.base_sha256 }}
@@ -153,7 +155,7 @@ jobs:
 
   macos-arm64:
     needs: [check]
-    if: needs.check.outputs.needed == 'true' && needs.check.outputs.need_mac == 'true'
+    if: needs.check.outputs.needed == 'true' && needs.check.outputs.need_mac_arm64 == 'true'
     runs-on: macos-26
     timeout-minutes: 30
     permissions:
@@ -248,7 +250,7 @@ jobs:
 
   macos-x64:
     needs: [check]
-    if: needs.check.outputs.needed == 'true' && needs.check.outputs.need_mac == 'true'
+    if: needs.check.outputs.needed == 'true' && needs.check.outputs.need_mac_x64 == 'true'
     runs-on: macos-15-intel
     timeout-minutes: 30
     permissions:
@@ -347,9 +349,14 @@ jobs:
       always() &&
       needs.check.result == 'success' &&
       needs.check.outputs.needed == 'true' &&
-      (needs.windows-installer.result == 'success' || needs.windows-installer.result == 'skipped') &&
-      (needs.macos-arm64.result == 'success' || needs.macos-arm64.result == 'skipped') &&
-      (needs.macos-x64.result == 'success' || needs.macos-x64.result == 'skipped')
+      needs.windows-installer.result != 'cancelled' &&
+      needs.macos-arm64.result != 'cancelled' &&
+      needs.macos-x64.result != 'cancelled' &&
+      (
+        needs.windows-installer.result == 'success' ||
+        needs.macos-arm64.result == 'success' ||
+        needs.macos-x64.result == 'success'
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -369,26 +376,38 @@ jobs:
           PI_GITHUB_UPDATE_SIGNING_KEY_PEM: ${{ secrets.PI_GITHUB_UPDATE_SIGNING_KEY_PEM }}
         run: |
           set -euo pipefail
+          promote=true
+          if [ "${{ needs.windows-installer.result }}" = "failure" ] || [ "${{ needs.macos-arm64.result }}" = "failure" ]; then
+            promote=false
+          fi
           args=(
             --tag="${{ needs.check.outputs.tag }}"
-            --promote-latest=true
+            --promote-latest="$promote"
+            --allow-partial-mac=true
           )
-          if [ -n "${{ needs.windows-installer.outputs.exe_size }}" ]; then
+          if [ "${{ needs.windows-installer.result }}" = "success" ] && [ -n "${{ needs.windows-installer.outputs.exe_size }}" ]; then
             args+=(
               --win-size="${{ needs.windows-installer.outputs.exe_size }}"
               --win-sha256="${{ needs.windows-installer.outputs.exe_sha256 }}"
             )
           fi
-          if [ -n "${{ needs.macos-arm64.outputs.size }}" ]; then
+          if [ "${{ needs.macos-arm64.result }}" = "success" ] && [ -n "${{ needs.macos-arm64.outputs.size }}" ]; then
             args+=(
               --mac-arm64-size="${{ needs.macos-arm64.outputs.size }}"
               --mac-arm64-sha256="${{ needs.macos-arm64.outputs.sha256 }}"
             )
           fi
-          if [ -n "${{ needs.macos-x64.outputs.size }}" ]; then
+          if [ "${{ needs.macos-x64.result }}" = "success" ] && [ -n "${{ needs.macos-x64.outputs.size }}" ]; then
             args+=(
               --mac-x64-size="${{ needs.macos-x64.outputs.size }}"
               --mac-x64-sha256="${{ needs.macos-x64.outputs.sha256 }}"
             )
           fi
           node .github/scripts/desktop-release.js publish-installers "${args[@]}"
+          failed=()
+          [ "${{ needs.windows-installer.result }}" = "failure" ] && failed+=("windows-installer")
+          [ "${{ needs.macos-arm64.result }}" = "failure" ] && failed+=("macos-arm64")
+          [ "${{ needs.macos-x64.result }}" = "failure" ] && failed+=("macos-x64")
+          if [ "${#failed[@]}" -gt 0 ]; then
+            echo "::warning title=Partial installer backfill::Published available installers for ${{ needs.check.outputs.tag }} (promote-latest=$promote), but failed job(s) still need follow-up: ${failed[*]}"
+          fi

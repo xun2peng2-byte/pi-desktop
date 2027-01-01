@@ -956,3 +956,256 @@ test("applyConnectData falls back to runDetails phase when liveTurn is absent, h
   assert.equal(h.state.blocks.filter((b) => b.kind === "assistant").length, 1);
   assert.equal(h.state.currentAssistant, null);
 });
+
+test("mid-turn attach race: finalized tail with extra deltas, completed tools, and delta shell merge all stay duplicate-free and leak-free", () => {
+  const h = createMidTurnHydrationHarness();
+  const file = "D:\\PycharmProjects\\pi-desktop\\acp-race.jsonl";
+
+  // Start with a preview render (user message only, streaming)
+  h.ctx.applyConnectData({
+    cwd: h.state.cwd,
+    runId: "run_race",
+    state: { sessionFile: file, isStreaming: true, backend: "antigravity-acp" },
+    messages: [{ role: "user", content: "Race test", timestamp: 1000 }],
+    history: { cursor: 0, hasMore: false, total: 1, remaining: 0 },
+    models: [],
+    thinkingLevels: ["off"],
+    commands: [],
+  });
+
+  // 1. Delta-only message_update arrives BEFORE switchSession returns, creating a delta shell (no timestamp, missing content[0] thinking & prefix)
+  h.ctx.handleEvent({
+    __sf: file,
+    __runId: "run_race",
+    __eventSeq: 1,
+    type: "message_update",
+    assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "world!" },
+  });
+  assert.ok(h.state.currentAssistant);
+  assert.equal(h.state.currentAssistant.message.timestamp, undefined);
+  assert.equal(h.state.currentAssistant.message.content[0], undefined);
+  assert.equal(h.state.currentAssistant.message.content[1].text, "world!");
+
+  // Tool starts and finishes BEFORE switchSession returns
+  h.ctx.handleEvent({
+    __sf: file,
+    __runId: "run_race",
+    __eventSeq: 2,
+    type: "tool_execution_start",
+    toolCallId: "tc_done",
+    toolName: "read",
+    args: { path: "foo.js" },
+  });
+  h.ctx.handleEvent({
+    __sf: file,
+    __runId: "run_race",
+    __eventSeq: 3,
+    type: "tool_execution_end",
+    toolCallId: "tc_done",
+    toolName: "read",
+    result: { content: [{ type: "text", text: "finished output" }] },
+    isError: false,
+  });
+  assert.equal(h.state.toolBlocks.get("tc_done").status, "done");
+  assert.equal(vm.runInContext("liveToolCalls.has('tc_done')", h.ctx), false);
+
+  // Now switchSession returns stale snapshot under retainConversation: true
+  h.ctx.applyConnectData({
+    cwd: h.state.cwd,
+    runId: "run_race",
+    state: { sessionFile: file, isStreaming: true, backend: "antigravity-acp" },
+    messages: [{ role: "user", content: "Race test", timestamp: 1000 }],
+    history: { cursor: 0, hasMore: false, total: 1, remaining: 0 },
+    models: [],
+    thinkingLevels: ["off"],
+    commands: [],
+    liveTurn: {
+      phase: "responding",
+      assistantMessage: {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "Initial thought" },
+          { type: "text", text: "Hello wo" },
+        ],
+        timestamp: 2000,
+      },
+      activeTools: [
+        { toolCallId: "tc_done", toolName: "read", args: { path: "foo.js" }, partialResult: "partial", startedAt: 1500 },
+      ],
+    },
+  }, { retainConversation: true });
+
+  // Delta shell merged: missing thinking part recovered, overlap "wo" aligned -> "Hello world!", no clobbering
+  assert.equal(h.state.currentAssistant.message.content[0].thinking, "Initial thought");
+  assert.equal(h.state.currentAssistant.message.content[1].text, "Hello world!");
+  assert.equal(h.state.currentAssistant.message.timestamp, 2000);
+  // Already-finished tool stays "done" and MUST NOT leak back into liveToolCalls
+  assert.equal(h.state.toolBlocks.get("tc_done").status, "done");
+  assert.equal(h.state.toolBlocks.get("tc_done").output, "finished output");
+  assert.equal(vm.runInContext("liveToolCalls.has('tc_done')", h.ctx), false);
+
+  // 2. Now message_end finalizes the assistant step with extra content/toolCall, then a late stale liveTurn arrives
+  h.ctx.handleEvent({
+    __sf: file,
+    __runId: "run_race",
+    __eventSeq: 4,
+    type: "message_end",
+    message: {
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: "Initial thought" },
+        { type: "text", text: "Hello world! Extra finalized text." },
+        { type: "toolCall", id: "tc_done", name: "read", arguments: { path: "foo.js" } },
+      ],
+      stopReason: "toolUse",
+      timestamp: 2000,
+    },
+  });
+  assert.equal(h.state.currentAssistant, null);
+  assert.equal(h.state.blocks.filter((b) => b.kind === "assistant").length, 1);
+
+  // Late stale liveTurn with same timestamp 2000 but shorter pre-finalization content MUST NOT duplicate bubble
+  h.ctx.hydrateLiveTurn({
+    phase: "responding",
+    assistantMessage: {
+      role: "assistant",
+      content: [{ type: "text", text: "Hello wo" }],
+      timestamp: 2000,
+    },
+    activeTools: [],
+  });
+  assert.equal(h.state.blocks.filter((b) => b.kind === "assistant").length, 1);
+  assert.equal(h.state.currentAssistant, null);
+});
+
+test("Windows path normalization prevents duplicate stubs/missing project groups, POSIX remains case-sensitive, and __pool_status__ backfills empty stub cwd", async () => {
+  const canonicalProject = "D:\\PycharmProjects\\pi-desktop";
+  const variantProject = "d:/pycharmprojects/pi-desktop/";
+  const canonicalFile = "D:\\Sessions\\2027-01-01_win.jsonl";
+  const variantFile = "d:/sessions/2027-01-01_win.jsonl";
+  const h = createSidebarAndEventsHarness({
+    projects: [canonicalProject],
+    sessions: [],
+    activeFile: null,
+    listSessionsResult: {
+      ok: true,
+      sessions: [{ file: canonicalFile, cwd: variantProject, title: "Disk title", backend: "antigravity-acp", mtime: 5000, size: 300 }],
+      pinned: [],
+      archived: [],
+      autoPin: false,
+    },
+  });
+
+  // 1. POSIX normalization stays case-sensitive while Windows normalizes drive case, slashes, and trailing slash
+  assert.equal(h.ctx.normalizePathKey("D:\\Foo\\Bar\\"), "d:/foo/bar");
+  assert.equal(h.ctx.normalizePathKey("d:/foo/bar"), "d:/foo/bar");
+  assert.notEqual(h.ctx.normalizePathKey("/Users/Alice/Repo"), h.ctx.normalizePathKey("/Users/alice/Repo"));
+  assert.equal(h.ctx.normalizePathKey("/Users/Alice/Repo/"), "/Users/Alice/Repo");
+
+  // 2. Background message_start creates stub with empty cwd first
+  h.ctx.handleEvent({
+    __sf: variantFile,
+    type: "message_start",
+    message: { role: "user", content: "Early user prompt", timestamp: 4000 },
+  });
+  assert.equal(h.state.sessions.length, 1);
+  assert.equal(h.state.sessions[0].cwd, "");
+
+  // 3. __pool_status__ arrives with Windows path variant cwd & file -> backfills canonical cwd onto existing stub (no duplicate!)
+  h.ctx.handleEvent({
+    type: "__pool_status__",
+    running: [{
+      file: canonicalFile,
+      cwd: variantProject,
+      phase: "thinking",
+      startedAt: 4000,
+      backend: "antigravity-acp",
+    }],
+  });
+  assert.equal(h.state.sessions.length, 1, "must match existing stub case-insensitively on Windows");
+  assert.equal(h.state.sessions[0].cwd, canonicalProject, "must backfill canonical project cwd");
+
+  // Session now appears under canonicalProject in rendered sidebar AND in #session-updates
+  const projectGroup = h.els.projectList.children[0];
+  assert.equal(projectGroup.dataset.cwd, canonicalProject);
+  assert.equal(projectGroup.children[0].classList.contains("running"), true);
+  const visibleSessionFiles = projectGroup.children[1].children
+    .filter((node) => node.classList.contains("session-item"))
+    .map((node) => node.dataset.file);
+  assert.equal(visibleSessionFiles.length, 1);
+  assert.equal(h.sessionUpdatesEl.hidden, false);
+
+  // 4. Disk refresh with canonicalFile replaces stub with ZERO duplicates and canonical project cwd
+  await h.ctx.refreshSessions();
+  assert.equal(h.state.sessions.length, 1);
+  assert.equal(h.state.sessions[0].file, canonicalFile);
+  assert.equal(h.state.sessions[0].cwd, canonicalProject);
+  assert.equal(h.state.sessions[0].size, 300);
+
+  // 5. Active session_meta_update matches across Windows path casing/slash variant
+  h.state.activeFile = canonicalFile;
+  h.state.session = { sessionFile: canonicalFile, sessionName: "" };
+  h.ctx.handleEvent({ __sf: variantFile, type: "session_meta_update", title: "Canonical Renamed" });
+  assert.equal(h.state.session.sessionName, "Canonical Renamed");
+  assert.equal(h.els.sessionName.value, "Canonical Renamed");
+});
+
+test("switchToSession clears stale liveTurn when bundleOlder adopts fresher initialHistory page", async () => {
+  const project = "D:\\PycharmProjects\\pi-desktop";
+  const file = `${project}\\older-bundle.jsonl`;
+  const h = createSidebarAndEventsHarness({
+    projects: [project],
+    sessions: [{ file, cwd: project, title: "Older Bundle", mtime: 5000, size: 100 }],
+    activeFile: null,
+  });
+
+  const applied = [];
+  const switchDeferred = Promise.withResolvers();
+  h.ctx.ensureProjectReady = async () => true;
+  h.ctx.hideChatLoading = () => {};
+  h.ctx.showChatLoading = () => {};
+  h.ctx.composerHasPendingContent = () => false;
+  h.ctx.resetConversationView = (f) => { h.state.activeFile = f; h.state.isStreaming = true; };
+  h.ctx.applyConnectData = (bundle, opts) => applied.push({ bundle, opts });
+  h.ctx.scrollToBottom = () => {};
+  h.ctx.api.loadInitialHistory = async () => ({
+    ok: true,
+    page: {
+      revision: "r2",
+      cursor: 0,
+      hasMore: false,
+      total: 3,
+      remaining: 0,
+      messages: [
+        { role: "user", content: "q", timestamp: 1000 },
+        { role: "assistant", content: [{ type: "text", text: "done" }], stopReason: "stop", timestamp: 2000 },
+        { role: "user", content: "next", timestamp: 3000 },
+      ],
+    },
+  });
+  h.ctx.api.switchSession = () => switchDeferred.promise;
+
+  const switching = h.ctx.switchToSession(file);
+  // Let loadInitialHistory resolve first
+  await new Promise((r) => setImmediate(r));
+  switchDeferred.resolve({
+    ok: true,
+    data: {
+      cwd: project,
+      state: { sessionFile: file, isStreaming: true },
+      messages: [{ role: "user", content: "q", timestamp: 1000 }],
+      history: { revision: "r1", cursor: 0, hasMore: false, total: 1, remaining: 0 },
+      liveTurn: {
+        phase: "responding",
+        assistantMessage: { role: "assistant", content: [{ type: "text", text: "stale" }], timestamp: 1500 },
+        activeTools: [],
+      },
+    },
+  });
+  assert.equal(await switching, true);
+  assert.equal(applied.length, 1);
+  assert.equal(applied[0].bundle.history.total, 3);
+  assert.equal(applied[0].bundle.liveTurn, null, "stale liveTurn must be cleared when bundleOlder adopts freshPage");
+});
+
+

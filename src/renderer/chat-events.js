@@ -107,13 +107,26 @@ function extractUserTitleSnippet(message) {
   return refs.length ? refs.map((label) => `@${label}`).join(" ").slice(0, 120) : "";
 }
 
+function lookupRunDetail(file) {
+  if (!file) return null;
+  if (typeof findRunDetail === "function") return findRunDetail(file);
+  return state.runDetails?.get?.(file) || null;
+}
+
+function sameSessionPath(left, right) {
+  if (!left || !right) return false;
+  if (left === right) return true;
+  if (typeof normalizePathKey === "function") return normalizePathKey(left) === normalizePathKey(right);
+  return false;
+}
+
 function handleBackgroundSessionEvent(__sf, eventFile, event) {
   if (event.type === "agent_start") {
     const existing = typeof findSessionByFile === "function" ? findSessionByFile(__sf) : null;
-    const run = state.runDetails?.get(__sf);
+    const run = lookupRunDetail(__sf);
     if (typeof upsertSessionEntry === "function") {
       upsertSessionEntry({
-        file: __sf,
+        file: existing?.file || __sf,
         cwd: existing?.cwd || run?.cwd || "",
         title: existing ? "" : (run?.title || ""),
         backend: existing?.backend || run?.backend || "",
@@ -126,13 +139,13 @@ function handleBackgroundSessionEvent(__sf, eventFile, event) {
   } else if (event.type === "message_start" && event.message?.role === "user") {
     const snippet = extractUserTitleSnippet(event.message);
     const existing = typeof findSessionByFile === "function" ? findSessionByFile(__sf) : null;
-    const run = state.runDetails?.get(__sf);
+    const run = lookupRunDetail(__sf);
     if (run && snippet && SESSION_TITLE_FALLBACK.has(String(run.title || "").trim())) {
       run.title = snippet;
     }
     if (typeof upsertSessionEntry === "function") {
       upsertSessionEntry({
-        file: __sf,
+        file: existing?.file || __sf,
         cwd: existing?.cwd || run?.cwd || "",
         title: snippet,
         backend: existing?.backend || run?.backend || "",
@@ -207,6 +220,7 @@ function handleRpcExitEvent(event) {
   setRequestStatus(wasStreaming ? "error" : "idle", { runId: null, error: wasStreaming ? "连接意外中断" : null });
   setStreaming(false);
   setRunPhase(null);
+  if (typeof updateAcpSwarmToggle === "function") updateAcpSwarmToggle();
   finalizeRunStats({ error: true }); // 进程死了，本轮定格为出错
   if (wasStreaming && typeof announceChatStatus === "function") {
     announceChatStatus("连接意外中断，已保留当前内容");
@@ -250,6 +264,7 @@ function handleAgentSettledEvent(__sf, eventFile, event, runStartedAt) {
   });
   setStreaming(false);
   setRunPhase(null);
+  if (typeof updateAcpSwarmToggle === "function") updateAcpSwarmToggle();
   finalizeRunStats({ aborted, error: failed });
   const hadActivity = runHadActivity;
   finalizeSettledTurnPresentation();
@@ -293,6 +308,7 @@ function handleAutoRetryFailedEvent() {
   setRequestStatus("error", { runId: null, error: "自动续跑失败" });
   setStreaming(false);
   setRunPhase(null);
+  if (typeof updateAcpSwarmToggle === "function") updateAcpSwarmToggle();
   finalizeRunStats({ error: true });
   finalizeSettledTurnPresentation();
   runHadActivity = false;
@@ -381,7 +397,7 @@ function handleMessageStartEvent(event, meta = {}) {
     state.retryArtifact = null;
     state.activeMsgCount++;
     // 首条助手消息产生时 pi 才把会话文件落盘 → 尽快刷新列表换成真实数据
-    if (pendingStubs.has(state.activeFile)) refreshSessionsDebounced();
+    if (typeof hasPendingStub === "function" ? hasPendingStub(state.activeFile) : pendingStubs.has(state.activeFile)) refreshSessionsDebounced();
     noteRunStepStart(); // 一步一个助手消息：tok/s 的计时起点
     const block = newAssistantBlock(message, true);
     block.runId = meta.runId || state.request?.runId || null;
@@ -659,6 +675,7 @@ function handleCompactionCacheStatsEvent(event) {
 function handleCompactionEndEvent(event) {
   compactionCachePending = false;
   setRunPhase(state.isStreaming ? "thinking" : null);
+  if (typeof updateAcpSwarmToggle === "function") updateAcpSwarmToggle();
   setStatusEntry("compaction", null);
   if (event.result) {
     appendBlock({
@@ -764,14 +781,14 @@ function handleEvent(raw) {
     const changedFile = event.file || __sf;
     if (changedFile && typeof upsertSessionEntry === "function") {
       const existing = typeof findSessionByFile === "function" ? findSessionByFile(changedFile) : null;
-      const run = state.runDetails?.get(changedFile);
+      const run = lookupRunDetail(changedFile);
       const incomingTitle = [event.name, event.title, event.sessionName]
         .find((value) => typeof value === "string" && value.trim())?.trim() || "";
       if (run && incomingTitle && SESSION_TITLE_FALLBACK.has(String(run.title || "").trim())) {
         run.title = incomingTitle;
       }
       upsertSessionEntry({
-        file: changedFile,
+        file: existing?.file || changedFile,
         cwd: event.cwd || existing?.cwd || run?.cwd || "",
         title: incomingTitle,
         name: typeof event.name === "string" ? event.name.trim() : "",
@@ -788,19 +805,20 @@ function handleEvent(raw) {
     return;
   }
 
-  // 会话元数据更新（如 Antigravity ACP 自动生成标题）：前台与后台会话均实时更新侧栏与顶栏标题。
+  // 会话元数据更新（如 Antigravity ACP 自动生成标题、蜂群模式切换）：前台与后台会话均实时更新。
   if (event.type === "session_meta_update") {
     const targetFile = __sf || event.file || state.activeFile;
+    const isActive = sameSessionPath(targetFile, state.activeFile);
     const nextTitle = [event.name, event.title, event.sessionName]
       .find((value) => typeof value === "string" && value.trim())?.trim() || "";
     if (targetFile && nextTitle) {
       const existing = typeof findSessionByFile === "function" ? findSessionByFile(targetFile) : null;
-      const run = state.runDetails?.get(targetFile);
+      const run = lookupRunDetail(targetFile);
       if (run) run.title = nextTitle;
       if (typeof upsertSessionEntry === "function") {
         upsertSessionEntry({
-          file: targetFile,
-          cwd: event.cwd || existing?.cwd || run?.cwd || (targetFile === state.activeFile ? (state.cwd || "") : ""),
+          file: existing?.file || targetFile,
+          cwd: event.cwd || existing?.cwd || run?.cwd || (isActive ? (state.cwd || "") : ""),
           title: nextTitle,
           name: nextTitle,
           backend: event.backend || existing?.backend || run?.backend || "",
@@ -810,7 +828,7 @@ function handleEvent(raw) {
           render: true,
         });
       }
-      if (targetFile === state.activeFile) {
+      if (isActive) {
         if (state.session) state.session = { ...state.session, sessionName: nextTitle };
         if (typeof els !== "undefined" && els?.sessionName && (typeof document === "undefined" || document.activeElement !== els.sessionName)) {
           els.sessionName.value = nextTitle;
@@ -818,6 +836,10 @@ function handleEvent(raw) {
         if (typeof updateSessionIdentity === "function") updateSessionIdentity();
         if (typeof window !== "undefined" && window.WorkspaceTabs) window.WorkspaceTabs.render();
       }
+    }
+    if (isActive && typeof event.swarmMode === "boolean") {
+      state.session = { ...(state.session || {}), swarmMode: event.swarmMode };
+      if (typeof updateAcpSwarmToggle === "function") updateAcpSwarmToggle();
     }
     return;
   }
@@ -900,13 +922,27 @@ function handleEvent(raw) {
 
   switch (event.type) {
     case "__remote_settings__":
-      if (__sf === state.activeFile) {
+      if (sameSessionPath(__sf, state.activeFile)) {
         if (event.speedOnly) {
           state.session = { ...state.session, fastMode: event.fastMode };
-          updateChatGPTFastToggle();
+          if (typeof updateChatGPTFastToggle === "function") updateChatGPTFastToggle();
           return;
         }
-        state.session = { ...state.session, model: event.model, thinkingLevel: event.thinkingLevel, fastMode: event.fastMode, permissionMode: event.permissionMode, acpMode: event.acpMode, selectionError: null };
+        if (event.swarmOnly) {
+          state.session = { ...state.session, swarmMode: event.swarmMode === true };
+          if (typeof updateAcpSwarmToggle === "function") updateAcpSwarmToggle();
+          return;
+        }
+        state.session = {
+          ...state.session,
+          model: event.model,
+          thinkingLevel: event.thinkingLevel,
+          fastMode: event.fastMode,
+          ...(typeof event.swarmMode === "boolean" ? { swarmMode: event.swarmMode } : {}),
+          permissionMode: event.permissionMode,
+          acpMode: event.acpMode,
+          selectionError: null,
+        };
         if (Array.isArray(event.levels)) state.thinkingLevels = event.levels;
         state.autoThinking = false;
         rebuildModelPicker();
@@ -923,6 +959,7 @@ function handleEvent(raw) {
       abortRequested = false;
       setRequestStatus("streaming", { runId: __runId || `run_${Date.now()}`, error: null });
       setStreaming(true);
+      if (typeof updateAcpSwarmToggle === "function") updateAcpSwarmToggle();
       ensureRunSummary();
       return;
     case "agent_end":
@@ -945,6 +982,7 @@ function handleEvent(raw) {
       return;
     case "compaction_start":
       setRunPhase("compacting");
+      if (typeof updateAcpSwarmToggle === "function") updateAcpSwarmToggle();
       setStatusEntry("compaction", null);
       compactionCachePending = true;
       return;

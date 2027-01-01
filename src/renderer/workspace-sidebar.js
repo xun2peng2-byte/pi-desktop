@@ -141,6 +141,54 @@ function reconcileChildren(container, desired) {
   }
 }
 
+function normalizePathKey(value) {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  const isWindowsDrive = /^[A-Za-z]:[\\/]/.test(trimmed);
+  const isWindowsUnc = trimmed.startsWith("\\\\");
+  let normalized = trimmed.replace(/\\/g, "/");
+  if (isWindowsUnc) {
+    normalized = "//" + normalized.slice(2).replace(/\/+/g, "/");
+  } else {
+    normalized = normalized.replace(/\/+/g, "/");
+  }
+  if (normalized.length > 1 && normalized.endsWith("/") && !(isWindowsDrive && normalized.length === 3)) {
+    normalized = normalized.replace(/\/+$/, "");
+  }
+  return (isWindowsDrive || isWindowsUnc) ? normalized.toLowerCase() : normalized;
+}
+
+function canonicalProjectCwd(cwd) {
+  if (!cwd) return cwd || "";
+  const key = normalizePathKey(cwd);
+  if (!key || !Array.isArray(state.projects)) return cwd;
+  const matched = state.projects.find((p) => normalizePathKey(p) === key);
+  return matched || cwd;
+}
+
+function findRunDetail(file) {
+  if (!file || !state.runDetails) return null;
+  const direct = state.runDetails.get(file);
+  if (direct) return direct;
+  const targetKey = normalizePathKey(file);
+  if (!targetKey) return null;
+  for (const [key, value] of state.runDetails) {
+    if (normalizePathKey(key) === targetKey) return value;
+  }
+  return null;
+}
+
+function isSessionRunning(file) {
+  if (!file || !state.runningSessions) return false;
+  if (state.runningSessions.has(file)) return true;
+  return !!findRunDetail(file);
+}
+
+function hasPendingStub(file) {
+  return !!file && pendingStubs.has(normalizePathKey(file));
+}
+
 const sessionByFile = new Map();
 let indexedSessions = null;
 
@@ -149,16 +197,19 @@ function syncSessionIndex() {
   if (indexedSessions === state.sessions) return;
   indexedSessions = state.sessions;
   sessionByFile.clear();
-  for (const session of state.sessions) sessionByFile.set(session.file, session);
+  for (const session of state.sessions) {
+    const key = normalizePathKey(session.file);
+    if (key) sessionByFile.set(key, session);
+  }
   for (const [key, cached] of sessionItemCache) {
-    if (!sessionByFile.has(cached.file) || !cached.el.deref()) sessionItemCache.delete(key);
+    if (!sessionByFile.has(normalizePathKey(cached.file)) || !cached.el.deref()) sessionItemCache.delete(key);
   }
 }
 
 function findSessionByFile(file) {
   if (!file) return null;
   syncSessionIndex();
-  return sessionByFile.get(file) || null;
+  return sessionByFile.get(normalizePathKey(file)) || null;
 }
 
 function scheduleProjectPrepare(cwd) {
@@ -242,15 +293,20 @@ function sessionFilterText() {
 function groupProjectSessions(sessions) {
   const groups = new Map();
   const add = (cwd, session) => {
+    if (!cwd) return;
     const list = groups.get(cwd);
-    if (list) list.push(session);
-    else groups.set(cwd, [session]);
+    if (list) {
+      if (!list.includes(session)) list.push(session);
+    } else {
+      groups.set(cwd, [session]);
+    }
   };
   for (const session of sessions) {
     if (state.pinned.has(session.file) || state.archived?.has(session.file)) continue;
-    add(session.cwd, session);
-    const owner = window.Worktrees && Worktrees.projectOf(session.cwd);
-    if (owner && owner !== session.cwd) add(owner, session);
+    const canonicalCwd = canonicalProjectCwd(session.cwd);
+    add(canonicalCwd, session);
+    const owner = projectOwner(session.cwd);
+    if (owner && owner !== canonicalCwd) add(owner, session);
   }
   return groups;
 }
@@ -258,7 +314,8 @@ function groupProjectSessions(sessions) {
 const NO_SESSIONS = Object.freeze([]);
 
 function projectOwner(cwd) {
-  return (window.Worktrees && Worktrees.projectOf(cwd)) || cwd;
+  const raw = (window.Worktrees && Worktrees.projectOf(cwd)) || cwd;
+  return canonicalProjectCwd(raw);
 }
 
 const projectGroupCache = new Map(); // cwd -> 工作区标题及当前展开的会话列表
@@ -389,7 +446,7 @@ function renderProjects({ syncTabstop = true, matched } = {}) {
   const latestRuns = latestProjectRuns();
   const attentionCwds = new Set(
     state.sessions
-      .filter((s) => !state.runningSessions.has(s.file) && sessionNeedsAttention(s.file) && s.cwd)
+      .filter((s) => !isSessionRunning(s.file) && sessionNeedsAttention(s.file) && s.cwd)
       .map((s) => projectOwner(s.cwd))
   );
   // 一个搜索框同时筛选工作区与会话：工作区名命中或其下有命中的会话都保留
@@ -845,8 +902,8 @@ function buildSessionItemEl(session, opts) {
   const currentFile = state.session && state.session.sessionFile;
   const pinned = state.pinned.has(session.file);
   const archived = state.archived.has(session.file);
-  const running = state.runningSessions.has(session.file);
-  const run = state.runDetails.get(session.file);
+  const running = isSessionRunning(session.file);
+  const run = findRunDetail(session.file);
   const phase = run && runPhaseLabel(run.phase);
   const waiting = running && run && run.phase === "waiting";
   const needsAttention = !running && sessionNeedsAttention(session.file);
@@ -1179,14 +1236,14 @@ function sessionItemEl(session, opts) {
   const currentFile = state.session && state.session.sessionFile;
   const pinned = state.pinned.has(session.file);
   const archived = state.archived.has(session.file);
-  const running = state.runningSessions.has(session.file);
+  const running = isSessionRunning(session.file);
   const needsAttention = !running && sessionNeedsAttention(session.file);
   const sig = sessionItemSig(session, { showProject, currentFile, pinned, archived, running, needsAttention });
   const cacheKey = `${placement}\u0000${session.file}`;
   const cached = sessionItemCache.get(cacheKey);
   const previous = cached?.el.deref();
   if (previous && cached.sig === sig) {
-    if (running) updateSessionRunPhase(previous, state.runDetails.get(session.file)?.phase);
+    if (running) updateSessionRunPhase(previous, findRunDetail(session.file)?.phase);
     return previous;
   }
   const el = buildSessionItemEl(session, opts);
@@ -1486,8 +1543,8 @@ function groupSessionUpdates(sessions) {
   const groups = { waiting: [], running: [], attention: [] };
   for (const session of sessions) {
     const file = session.file;
-    if (state.runningSessions.has(file)) {
-      const key = state.runDetails.get(file)?.phase === "waiting" ? "waiting" : "running";
+    if (isSessionRunning(file)) {
+      const key = findRunDetail(file)?.phase === "waiting" ? "waiting" : "running";
       groups[key].push(session);
     } else if (sessionNeedsAttention(file)) groups.attention.push(session);
   }
@@ -1616,7 +1673,7 @@ function updateSessionRunPhase(row, phase) {
 function updateSidebarRunPhases() {
   const rows = document.querySelectorAll(".session-item.running[data-file], .session-item.waiting[data-file]");
   for (const row of rows) {
-    updateSessionRunPhase(row, state.runDetails.get(row.dataset.file)?.phase);
+    updateSessionRunPhase(row, findRunDetail(row.dataset.file)?.phase);
   }
   const latestRuns = latestProjectRuns();
   for (const row of els.projectList.querySelectorAll(".project-item.running")) {
@@ -1627,24 +1684,43 @@ function updateSidebarRunPhases() {
 }
 
 function applyRunningSessions(running, render = true) {
-  const items = (Array.isArray(running) ? running : [])
+  const rawItems = (Array.isArray(running) ? running : [])
     .filter((item) => item && item.file)
-    .map((item) => ({
-      file: item.file,
-      cwd: item.cwd || "",
-      phase: item.phase || null,
-      startedAt: Number.isFinite(item.startedAt) ? item.startedAt : null,
-      title: typeof item.title === "string" ? item.title.trim() : "",
-      backend: typeof item.backend === "string" ? item.backend : "",
-    }));
+    .map((item) => {
+      const existing = findSessionByFile(item.file);
+      const canonicalFile = existing ? existing.file : item.file;
+      return {
+        file: canonicalFile,
+        fileKey: normalizePathKey(canonicalFile),
+        cwd: canonicalProjectCwd(item.cwd || existing?.cwd || ""),
+        phase: item.phase || null,
+        startedAt: Number.isFinite(item.startedAt) ? item.startedAt : null,
+        title: typeof item.title === "string" ? item.title.trim() : "",
+        backend: typeof item.backend === "string" ? item.backend : "",
+      };
+    });
+  const items = [];
+  const seenItemKeys = new Set();
+  for (const item of rawItems) {
+    if (!item.fileKey || seenItemKeys.has(item.fileKey)) continue;
+    seenItemKeys.add(item.fileKey);
+    items.push(item);
+  }
   const prevRunning = state.runningSessions;
+  const prevRunningByKey = new Map();
+  for (const [f, c] of prevRunning) prevRunningByKey.set(normalizePathKey(f), c);
+  const prevDetailsByKey = new Map();
+  for (const [f, d] of state.runDetails) prevDetailsByKey.set(normalizePathKey(f), d);
+
   const next = new Map(items.map((item) => [item.file, item.cwd]));
   const details = new Map(items.map((item) => [item.file, item]));
+  const nextKeys = new Set(items.map((item) => item.fileKey));
   const membershipChanged = next.size !== prevRunning.size ||
-    items.some(({ file, cwd, phase }) => prevRunning.get(file) !== cwd ||
-      (phase === "waiting") !== (state.runDetails.get(file)?.phase === "waiting"));
-  const detailsChanged = details.size !== state.runDetails.size || items.some(({ file, phase, startedAt, title, backend }) => {
-    const old = state.runDetails.get(file);
+    items.some(({ fileKey, cwd, phase }) => normalizePathKey(prevRunningByKey.get(fileKey) || "") !== normalizePathKey(cwd) ||
+      !prevRunningByKey.has(fileKey) ||
+      (phase === "waiting") !== (prevDetailsByKey.get(fileKey)?.phase === "waiting"));
+  const detailsChanged = details.size !== state.runDetails.size || items.some(({ fileKey, phase, startedAt, title, backend }) => {
+    const old = prevDetailsByKey.get(fileKey);
     return !old || old.phase !== phase || old.startedAt !== startedAt || (old.title || "") !== title || (old.backend || "") !== backend;
   });
   let sessionsChanged = false;
@@ -1652,7 +1728,7 @@ function applyRunningSessions(running, render = true) {
   for (const item of items) {
     if (String(item.file).startsWith("ephemeral-")) continue;
     const existing = findSessionByFile(item.file);
-    const becameRunning = !prevRunning.has(item.file);
+    const becameRunning = !prevRunningByKey.has(item.fileKey);
     if (!existing) {
       if (upsertSessionEntry({
         file: item.file,
@@ -1669,9 +1745,10 @@ function applyRunningSessions(running, render = true) {
       const shouldTouch = becameRunning || (targetMtime > (existing.mtime || 0));
       const shouldUpdateTitle = !!(item.title && !isGenericSessionTitle(item.title) && !existing.name && isGenericSessionTitle(existing.title));
       const shouldUpdateBackend = !!(item.backend && !existing.backend);
-      if (shouldTouch || shouldUpdateTitle || shouldUpdateBackend) {
+      const shouldUpdateCwd = !!(item.cwd && !existing.cwd);
+      if (shouldTouch || shouldUpdateTitle || shouldUpdateBackend || shouldUpdateCwd) {
         if (upsertSessionEntry({
-          file: item.file,
+          file: existing.file,
           cwd: item.cwd,
           title: item.title,
           backend: item.backend,
@@ -1686,14 +1763,14 @@ function applyRunningSessions(running, render = true) {
   state.runningSessions = next;
   state.runDetails = details;
   for (const file of state.runStarts.keys()) {
-    if (!next.has(file)) state.runStarts.delete(file);
+    if (!nextKeys.has(normalizePathKey(file))) state.runStarts.delete(file);
   }
   for (const item of items) {
     if (item.startedAt) state.runStarts.set(item.file, item.startedAt);
   }
-  const activeRun = state.activeFile && details.get(state.activeFile);
+  const activeRun = state.activeFile && findRunDetail(state.activeFile);
   if (activeRun) setRunPhase(activeRun.phase, { startedAt: activeRun.startedAt });
-  else if (state.activeFile && !next.has(state.activeFile)) setRunPhase(null);
+  else if (state.activeFile && !isSessionRunning(state.activeFile)) setRunPhase(null);
   if (render && (membershipChanged || sessionsChanged)) renderSessionList();
   else if (render) updateSidebarRunPhases();
   if (needsRefresh) refreshSessionsDebounced();
@@ -1718,7 +1795,7 @@ async function deleteSession(session) {
   }
   const file = session.file;
   const isCurrent = state.activeFile === file || (state.session && state.session.sessionFile === file);
-  const running = state.runningSessions.has(file);
+  const running = isSessionRunning(file);
   const title = session.title || "未命名会话";
   const ok = await confirmDialog({
     title: "删除会话",
@@ -1734,11 +1811,15 @@ async function deleteSession(session) {
     toast((res && res.error) || "删除失败", "error");
     return;
   }
-  pendingStubs.delete(file);
-  state.sessions = state.sessions.filter((item) => item.file !== file);
-  state.runningSessions.delete(file);
-  state.runDetails.delete(file);
-  state.runStarts.delete(file);
+  const fileKey = normalizePathKey(file);
+  pendingStubs.delete(fileKey);
+  state.sessions = state.sessions.filter((item) => normalizePathKey(item.file) !== fileKey);
+  for (const map of [state.runningSessions, state.runDetails, state.runStarts]) {
+    if (!map) continue;
+    for (const key of [...map.keys()]) {
+      if (normalizePathKey(key) === fileKey) map.delete(key);
+    }
+  }
   state.lastEventSeqByFile?.delete(file);
   if (typeof pruneSessionRunMetrics === "function") pruneSessionRunMetrics(file);
   if (state.pinned.has(file)) {
@@ -1790,13 +1871,16 @@ function upsertSessionEntry({
   if (typeof file !== "string" || !file || file.startsWith("ephemeral-")) return false;
   const cleanTitle = typeof title === "string" ? title.trim() : "";
   const cleanName = typeof name === "string" ? name.trim() : "";
+  const resolvedCwd = canonicalProjectCwd(cwd || "");
   const resolvedMtime = Number.isFinite(mtime) && mtime > 0 ? mtime : Date.now();
+  const fileKey = normalizePathKey(file);
+  if (!fileKey) return false;
   const existing = findSessionByFile(file);
   if (existing) {
     let changed = false;
     let needSort = false;
-    if (cwd && !existing.cwd) {
-      existing.cwd = cwd;
+    if (resolvedCwd && !existing.cwd) {
+      existing.cwd = resolvedCwd;
       changed = true;
     }
     if (backend && !existing.backend) {
@@ -1829,7 +1913,7 @@ function upsertSessionEntry({
         needSort = true;
       }
     }
-    const stub = pendingStubs.get(file);
+    const stub = pendingStubs.get(fileKey);
     if (stub && stub.entry !== existing) stub.entry = existing;
     if (needSort) {
       state.sessions = [...state.sessions].sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
@@ -1841,7 +1925,7 @@ function upsertSessionEntry({
   const entry = {
     file,
     id: null,
-    cwd: cwd || "",
+    cwd: resolvedCwd,
     timestamp: new Date(resolvedMtime).toISOString(),
     ...(backend ? { backend } : {}),
     name: cleanName || (forceTitle && cleanTitle && !isGenericSessionTitle(cleanTitle) ? cleanTitle : null),
@@ -1849,7 +1933,7 @@ function upsertSessionEntry({
     mtime: resolvedMtime,
     size: 0,
   };
-  pendingStubs.set(file, { entry, addedAt: Date.now() });
+  pendingStubs.set(fileKey, { file, entry, addedAt: Date.now() });
   state.sessions = [entry, ...state.sessions].sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
   if (render) renderSessionList();
   return true;
@@ -1877,7 +1961,7 @@ function snapshotActiveSession({ ignorePending = false } = {}) {
     empty:
       !state.isStreaming &&
       (state.activeMsgCount || 0) === 0 &&
-      !state.runningSessions.has(state.activeFile) &&
+      !isSessionRunning(state.activeFile) &&
       // 识图等待中消息尚未发出：切走不能当空会话清理，否则会话连同队列消息一起消失
       (ignorePending || !(state.pendingVisionBlocks || []).some(block => block.__file === state.activeFile)) &&
       // 首条请求可能已被拒绝并退回队列，仍须保留会话供用户取回附件和重试。
@@ -1913,12 +1997,13 @@ async function cleanupEmptySession(prev, { force = false } = {}) {
     const result = await api.deleteSessionIfEmpty(prev.file, force);
     if (!result?.ok) throw new Error(result?.error || "空会话清理失败");
     if ((!result.deleted && !result.missing) || (!force && prev.file === state.activeFile)) return;
-    if (state.runningSessions.has(prev.file)) return;
-    pendingStubs.delete(prev.file);
+    if (isSessionRunning(prev.file)) return;
+    const prevKey = normalizePathKey(prev.file);
+    pendingStubs.delete(prevKey);
     state.lastEventSeqByFile?.delete(prev.file);
     if (typeof pruneSessionRunMetrics === "function") pruneSessionRunMetrics(prev.file);
-    if (state.sessions.some((s) => s.file === prev.file)) {
-      state.sessions = state.sessions.filter((s) => s.file !== prev.file);
+    if (state.sessions.some((s) => normalizePathKey(s.file) === prevKey)) {
+      state.sessions = state.sessions.filter((s) => normalizePathKey(s.file) !== prevKey);
       renderSessionList();
     }
     // 会话已清理：属于它的识图预渲染块一并丢弃（识别完成后的回调会因 stillPending=false 跳过）
@@ -1939,12 +2024,20 @@ async function fetchSessionSnapshot() {
   const res = await api.listSessions();
   if (!res || !res.ok) return false;
   const now = Date.now();
-  const incoming = Array.isArray(res.sessions) ? res.sessions.map((session) => ({ ...session })) : [];
-  const byFile = new Map(incoming.map((session) => [session.file, session]));
+  const incoming = [];
+  const byFile = new Map();
+  for (const raw of Array.isArray(res.sessions) ? res.sessions : []) {
+    if (!raw || !raw.file) continue;
+    const session = { ...raw, ...(raw.cwd ? { cwd: canonicalProjectCwd(raw.cwd) } : {}) };
+    const key = normalizePathKey(session.file);
+    if (!key || byFile.has(key)) continue;
+    byFile.set(key, session);
+    incoming.push(session);
+  }
   // 占位条目：文件已在磁盘出现（用真实数据，保留已知非空标题和较新活跃时间）或超时（从未落盘）则移除
   if (pendingStubs.size) {
-    for (const [file, stub] of pendingStubs) {
-      const disk = byFile.get(file);
+    for (const [fileKey, stub] of pendingStubs) {
+      const disk = byFile.get(fileKey);
       if (disk) {
         if (stub.entry) {
           if (stub.entry.name && !disk.name) {
@@ -1956,15 +2049,15 @@ async function fetchSessionSnapshot() {
           if (stub.entry.mtime && stub.entry.mtime > (disk.mtime || 0)) disk.mtime = stub.entry.mtime;
           if (stub.entry.backend && !disk.backend) disk.backend = stub.entry.backend;
         }
-        pendingStubs.delete(file);
-      } else if (now - stub.addedAt > STUB_TTL && !state.runningSessions.has(file)) {
-        pendingStubs.delete(file);
+        pendingStubs.delete(fileKey);
+      } else if (now - stub.addedAt > STUB_TTL && !isSessionRunning(stub.file || stub.entry?.file || fileKey)) {
+        pendingStubs.delete(fileKey);
       }
     }
   }
   const merged = pendingStubs.size ? [...pendingStubs.values()].map((s) => s.entry).concat(incoming) : incoming;
   for (const session of merged) {
-    const run = state.runDetails?.get(session.file);
+    const run = findRunDetail(session.file);
     if (!run) continue;
     if (run.startedAt && run.startedAt > (session.mtime || 0)) session.mtime = run.startedAt;
     if (run.title && !isGenericSessionTitle(run.title) && !session.name && isGenericSessionTitle(session.title)) {
@@ -2013,7 +2106,7 @@ function renderSidebarOptionsState() {
   const autoPin = state.autoPin === true;
   const archivedCount = state.sessions.reduce((count, s) => count + (state.archived.has(s.file) ? 1 : 0), 0);
   const activeCount = activeOnly ? state.sessions.reduce((count, s) => count +
-    (!state.archived.has(s.file) && (state.runningSessions.has(s.file) || sessionNeedsAttention(s.file)) ? 1 : 0), 0) : 0;
+    (!state.archived.has(s.file) && (isSessionRunning(s.file) || sessionNeedsAttention(s.file)) ? 1 : 0), 0) : 0;
   if (els.projectsSectionTitle) {
     const showProjects = groupByProject && !archivedOnly && !activeOnly;
     els.btnToggleProjects.hidden = !showProjects;
@@ -2397,7 +2490,7 @@ function highlightQueryInSnippet(snippet, query) {
 function renderContentMatchGroup(target, excludeFiles) {
   const matches = state.sessionSearchMatches.filter(({ file }) => !excludeFiles.has(file)
     && (state.sessionArchivedOnly ? state.archived.has(file) : !state.archived.has(file))
-    && (!state.sessionActiveOnly || state.runningSessions.has(file) || sessionNeedsAttention(file)));
+    && (!state.sessionActiveOnly || isSessionRunning(file) || sessionNeedsAttention(file)));
   if (!matches.length) return 0;
   const head = document.createElement("div");
   head.className = "session-group-head session-search-group";
@@ -2718,7 +2811,7 @@ async function switchToSession(file, { queued = false } = {}) {
         ...(pageMeta && typeof pageMeta.thinkingLevel === "string" && pageMeta.thinkingLevel
           ? { thinkingLevel: pageMeta.thinkingLevel }
           : {}),
-        isStreaming: state.runningSessions.has(file) && state.runDetails.get(file)?.phase !== "background",
+        isStreaming: isSessionRunning(file) && findRunDetail(file)?.phase !== "background",
       };
       resetConversationView(file, {
         retainCapabilities: true,
@@ -2751,7 +2844,7 @@ async function switchToSession(file, { queued = false } = {}) {
           && Number.isFinite(bundleTotal) && Number.isFinite(pageTotal) && pageTotal > bundleTotal;
         const alreadyHighlighted = state.activeFile === file && !!renderedHistoryPage;
         const bundle = bundleOlder
-          ? { ...res.data, messages: freshPage.messages, history: pageHistoryMeta(freshPage) }
+          ? { ...res.data, messages: freshPage.messages, history: pageHistoryMeta(freshPage), liveTurn: null }
           : res.data;
         // 索引更新只代表消息更多，不能沿用不同运行状态下生成的折叠和汇总。
         const retainConversation = alreadyHighlighted && state.isStreaming === !!bundle.state?.isStreaming &&

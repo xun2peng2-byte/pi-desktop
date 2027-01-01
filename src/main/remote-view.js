@@ -57,6 +57,10 @@ function friendlyToolLabel(toolName, args, kind, title) {
   if (["write", "write_file", "write_to_file"].includes(name)) return "正在写入文件";
   if (["web_search", "search_web", "read_url_content", "fetch"].includes(name)) return "正在检索资料";
   if (["bash", "shell", "exec", "exec_command", "run_command", "powershell", "pwsh"].includes(name)) return "正在执行命令";
+  if (name === "swarm") return "蜂群调度";
+  if (name === "post_message") return "蜂群发帖";
+  if (name === "read_board") return "读取蜂群板";
+  if (name === "swarm_wait") return "等待蜂群回复";
   if (name === "database") return "正在查询数据库";
   if (name.startsWith("ssh_")) return "正在执行远程操作";
   if (name.startsWith("pi_worker_")) return "正在调度协作任务";
@@ -174,6 +178,14 @@ function remoteSettings(state, thinkingLevels, { partial = false } = {}) {
   const hasPlan = !partial || state.planMode !== undefined;
   const hasFull = !partial || state.fullAccess !== undefined;
   const hasFast = !partial || state.fastMode !== undefined;
+  const hasSwarm = !partial || state.swarmMode !== undefined;
+  const hasSwarmSupported = !partial || state.swarmModeSupported !== undefined || state.backend !== undefined;
+  const swarmSupported = state.backend !== undefined
+    ? state.backend === "antigravity-acp"
+    : state.swarmModeSupported === true;
+  const allowSwarm = (!partial || state.backend !== undefined || state.swarmModeSupported !== undefined)
+    ? swarmSupported
+    : true;
   return {
     ...(state.backend !== undefined ? { backend: state.backend } : {}),
     ...(hasModel ? { model: publicModel(state.model) } : {}),
@@ -186,12 +198,15 @@ function remoteSettings(state, thinkingLevels, { partial = false } = {}) {
     ...(hasPlan ? { planMode: !!state.planMode } : {}),
     ...(hasFull ? { fullAccess: state.fullAccess === true } : {}),
     ...(hasFast ? { fastMode: state.fastMode === true && state.model?.provider === "codex-app-server" && !!state.model?.fastTier } : {}),
+    ...(hasSwarm ? { swarmMode: state.swarmMode === true && allowSwarm } : {}),
+    ...(hasSwarmSupported ? { swarmModeSupported: swarmSupported } : {}),
   };
 }
 
 function remoteBundle(bundle, describe, options = null) {
   if (!bundle || typeof bundle !== "object") return null;
   const { cwd, state, history, providerNames, thinkingLevels } = bundle;
+  const swarmModeSupported = state?.backend === "antigravity-acp";
   return {
     cwd, history, providerNames, thinkingLevels,
     state: state && {
@@ -202,6 +217,8 @@ function remoteBundle(bundle, describe, options = null) {
       acpModes: state.acpModes?.map(m => ({ id: m.id, name: m.name })),
       fullAccess: state.fullAccess === true,
       fastMode: state.fastMode === true && state.model?.provider === "codex-app-server" && !!state.model?.fastTier,
+      swarmMode: state.swarmMode === true && swarmModeSupported,
+      swarmModeSupported,
     },
     models: Array.isArray(bundle.models) ? bundle.models.map(publicModel).filter(Boolean) : [],
     messages: mobilePage(bundle.messages, cwd, describe, options),
@@ -219,6 +236,7 @@ function mobileEvent(event, cwd, session, command, options = null) {
   switch (event.type) {
     case "plan_mode":
     case "fast_mode":
+    case "swarm_mode":
       return { type: event.type, enabled: event.enabled === true };
     case "message_start":
     case "message_end":

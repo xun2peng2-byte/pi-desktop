@@ -176,6 +176,21 @@ final class ComposerMenu {
                     if (a.current(chat)) chat.setFast(!data.fastMode);
                 });
             }
+            if (chat.isAcp() && data.swarmModeSupported && ("agy".equals(selectedTab[0]) || "all".equals(selectedTab[0]))) {
+                LinearLayout swarmRow = ui.add(listBox, ui.row(), M, 46);
+                ui.pad(swarmRow, 12, 0);
+                swarmRow.setBackground(ui.ripple(data.swarmMode ? ui.tint : ui.soft, 14, 0));
+                ui.margin(swarmRow, 6, 0, 6, 8);
+                ui.add(swarmRow, ui.icon("plugin", data.swarmMode ? ui.accent : ui.muted, 18), 22, 22);
+                ui.gap(swarmRow, 10);
+                ui.add(swarmRow, ui.label(chat.swarmLabel(), 14, data.swarmMode ? ui.accent : ui.ink, true), 0, W, 1);
+                if (data.swarmMode) ui.add(swarmRow, ui.icon("check", ui.accent, 16), 20, 22);
+                ui.enable(swarmRow, chat.available());
+                swarmRow.setOnClickListener(v -> {
+                    sheet.dialog.dismiss();
+                    if (a.current(chat)) chat.setSwarm(!data.swarmMode);
+                });
+            }
             String q = filter[0].toLowerCase(Locale.ROOT).trim();
             int shown = 0;
             for (boolean currentFirst : new boolean[]{true, false}) {
@@ -477,6 +492,9 @@ final class ComposerMenu {
         picker("photo", "照片", "photos");
         picker("document", "文件", "files");
         item("plan", "计划模式", data.planMode, fresh ? a.usable() : homeIdle && data.planSupported, () -> chat.whenReady(chat::togglePlan));
+        if (chat.isAcp() && data.swarmModeSupported) {
+            item("plugin", "蜂群模式", data.swarmMode, homeIdle && data.swarmModeSupported, () -> chat.whenReady(chat::toggleSwarm));
+        }
         LinearLayout more = row("plugin", "插件与技能", false, fresh ? a.usable() : homeIdle && data.composerTools, this::tools);
         ui.add(more, ui.icon("right", ui.muted, 16), 20, 24);
         position();

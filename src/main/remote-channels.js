@@ -21,12 +21,15 @@ function createRemoteChannels({
 
   function liveStateOf(channel, rawState) {
     if (!rawState) return null;
+    const swarmModeSupported = channel.backend === "antigravity-acp";
     return {
       ...rawState,
       planMode: !!planModeStore?.isOn(channel.sessionFile),
       backend: channel.backend,
       isStreaming: !!channel.streaming,
       fullAccess: typeof isFullAccess === "function" ? isFullAccess() : !!rawState.fullAccess,
+      swarmMode: swarmModeSupported && rawState.swarmMode === true,
+      swarmModeSupported,
     };
   }
 
@@ -57,6 +60,7 @@ function createRemoteChannels({
         thinkingLevel: acp.currentThinking || channel.settings?.thinkingLevel || "off",
         acpMode: acp.currentMode || acp.acpMode,
         acpModes: acp.modes || acp.acpModes,
+        swarmMode: !!(acp.swarmMode ?? channel.client?.swarmMode ?? channel.settings?.swarmMode),
         selectionError: acp.selectionError ?? channel.selectionError,
       };
     }
@@ -162,7 +166,10 @@ function createRemoteChannels({
       sendToRenderer("pi:event", { type: "__remote_settings__", __sf: file,
         model: liveState.model, thinkingLevel: liveState.thinkingLevel, fastMode: liveState.fastMode,
         permissionMode: liveState.permissionMode, acpMode: liveState.acpMode,
-        speedOnly: cmd.type === "set_fast_mode" && channel.backend === "codex", levels: thinkingLevels });
+        swarmMode: liveState.swarmMode,
+        speedOnly: cmd.type === "set_fast_mode" && channel.backend === "codex",
+        swarmOnly: cmd.type === "set_acp_swarm_mode" && channel.backend === "antigravity-acp",
+        levels: thinkingLevels });
     }
     return { state: liveState, thinkingLevels, stateResponse: next.stateResponse };
   }
@@ -242,6 +249,18 @@ function createRemoteChannels({
       return {
         success: true,
         data: { ...summary(channel), fastMode: updated.state.fastMode, settings: remoteSettings(updated.state, updated.thinkingLevels) },
+      };
+    } else if (command.type === "set_acp_swarm_mode") {
+      if (channel.backend !== "antigravity-acp" || typeof command.enabled !== "boolean")
+        throw new Error("当前会话不支持蜂群模式");
+      const updated = await apply(channel, { type: command.type, enabled: command.enabled });
+      return {
+        success: true,
+        data: {
+          ...summary(channel),
+          swarmMode: updated.state.swarmMode,
+          settings: remoteSettings(updated.state, updated.thinkingLevels),
+        },
       };
     } else if (command.type === "set_thinking_level") {
       if (!bundle.thinkingLevels?.includes(command.level)) throw new Error("当前模型不支持这个思考强度");

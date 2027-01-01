@@ -171,7 +171,7 @@ final class Conversation {
     boolean running, ready, hasMore, previewOnly, lastAborted, forkSupported = true, recoveredMissing;
     String recoveredFromFile = "";
     StartPage start;
-    boolean fileUploads, steerAttachments, fastMode, planMode, planSupported, composerTools, fullAccess, fullAccessSupported;
+    boolean fileUploads, steerAttachments, fastMode, swarmMode, swarmModeSupported, planMode, planSupported, composerTools, fullAccess, fullAccessSupported;
     String permission = "";
     JSONArray acpModes = new JSONArray();
     JSONObject cursor;
@@ -252,6 +252,10 @@ final class Conversation {
         }
         String name = toolName == null ? "" : toolName.toLowerCase(Locale.ROOT).trim();
         String base = switch (name) {
+            case "swarm" -> "蜂群调度";
+            case "post_message" -> "蜂群发帖";
+            case "read_board" -> "读取蜂群板";
+            case "swarm_wait" -> "等待蜂群回复";
             case "view_file", "read_file", "view_file_outline", "view_code_item", "read" -> "正在查阅文件";
             case "grep_search", "find_by_name", "list_dir", "search", "glob", "grep" -> "正在搜索代码";
             case "write_to_file", "replace_file_content", "multi_replace_file_content", "apply_patch", "edit", "write" -> "正在修改文件";
@@ -326,6 +330,8 @@ final class Conversation {
         fileUploads = payload.optBoolean("fileUploads");
         steerAttachments = payload.optBoolean("steerAttachments");
         fastMode = state.optBoolean("fastMode");
+        swarmMode = state.optBoolean("swarmMode");
+        swarmModeSupported = payload.optBoolean("swarmModeSupported", state.optBoolean("swarmModeSupported"));
         planMode = state.optBoolean("planMode");
         planSupported = payload.optBoolean("planModeSupported", state.has("planMode"));
         fullAccess = state.optBoolean("fullAccess");
@@ -388,12 +394,14 @@ final class Conversation {
             if (caps.has("fileUploads")) fileUploads = caps.optBoolean("fileUploads");
             if (caps.has("steerAttachments")) steerAttachments = caps.optBoolean("steerAttachments");
             if (caps.has("planModeSupported")) planSupported = caps.optBoolean("planModeSupported");
+            if (caps.has("swarmModeSupported")) swarmModeSupported = caps.optBoolean("swarmModeSupported");
             if (caps.has("fullAccessSupported")) fullAccessSupported = caps.optBoolean("fullAccessSupported");
             if (caps.has("composerTools")) composerTools = caps.optBoolean("composerTools");
         }
         if (payload.has("fileUploads")) fileUploads = payload.optBoolean("fileUploads");
         if (payload.has("steerAttachments")) steerAttachments = payload.optBoolean("steerAttachments");
         if (payload.has("planModeSupported")) planSupported = payload.optBoolean("planModeSupported");
+        if (payload.has("swarmModeSupported")) swarmModeSupported = payload.optBoolean("swarmModeSupported");
         if (payload.has("fullAccessSupported")) fullAccessSupported = payload.optBoolean("fullAccessSupported");
         if (payload.has("composerTools")) composerTools = payload.optBoolean("composerTools");
         if (payload.has("models")) models = array(payload, "models");
@@ -416,6 +424,8 @@ final class Conversation {
         if (settings.has("backend") && !settings.isNull("backend"))
             backend = settings.optString("backend", model.optString("provider", backend));
         if (settings.has("fastMode")) fastMode = settings.optBoolean("fastMode");
+        if (settings.has("swarmMode")) swarmMode = settings.optBoolean("swarmMode");
+        if (settings.has("swarmModeSupported")) swarmModeSupported = settings.optBoolean("swarmModeSupported");
         if (settings.has("planMode")) planMode = settings.optBoolean("planMode");
         if (settings.has("fullAccess")) fullAccess = settings.optBoolean("fullAccess");
         if (!settings.isNull("permissionMode")) permission = settings.optString("permissionMode");
@@ -443,7 +453,8 @@ final class Conversation {
         if (settings != null) applySettings(settings);
         else {
             // Also support flat fields from session_meta_update if sent directly.
-            if (payload.has("acpMode") || payload.has("model") || payload.has("thinkingLevel")) applySettings(payload);
+            if (payload.has("acpMode") || payload.has("model") || payload.has("thinkingLevel")
+                    || payload.has("swarmMode") || payload.has("swarmModeSupported")) applySettings(payload);
         }
     }
 
@@ -773,6 +784,7 @@ final class Conversation {
         switch (type) {
             case "plan_mode" -> planMode = e.optBoolean("enabled");
             case "fast_mode" -> fastMode = e.optBoolean("enabled");
+            case "swarm_mode" -> swarmMode = e.optBoolean("enabled");
             case "agent_start", "prompt_sent" -> {
                 running = true;
                 lastAborted = false;

@@ -150,6 +150,10 @@ public class ProtocolV3Test {
         assertEquals("正在查阅文件 · Chat.java", c.phaseLabel);
         assertEquals("正在修改文件 · MainActivity.java", Conversation.toolLabel("replace_file_content", "", "edit", "MainActivity.java"));
         assertEquals("正在搜索代码", Conversation.toolLabel("grep_search", "", "search", ""));
+        assertEquals("蜂群调度", Conversation.toolLabel("swarm", "", "other", ""));
+        assertEquals("蜂群发帖", Conversation.toolLabel("post_message", "", "other", ""));
+        assertEquals("读取蜂群板", Conversation.toolLabel("read_board", "", "other", ""));
+        assertEquals("等待蜂群回复", Conversation.toolLabel("swarm_wait", "", "other", ""));
 
         // agent_settled preserves aborted=true and clears turnPhase
         c.event(obj("type", "agent_settled", "aborted", true));

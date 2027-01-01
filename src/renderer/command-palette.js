@@ -138,6 +138,14 @@ const CommandPalette = (() => {
         run: () => PlanMode.toggle(), when: () => !!window.PlanMode && !document.getElementById("plan-mode-toggle")?.classList.contains("hidden"),
       },
       {
+        group: "操作",
+        label: state.session?.swarmMode ? "关闭蜂群模式（Antigravity 多代理）" : "开启蜂群模式（Antigravity 多代理）",
+        detail: "多代理并行协作，额度消耗较高；与 Plan 模式同时开启时仅做只读调研",
+        keys: "swarm mode antigravity acp multi agent fengqun duodaili 蜂群 多代理",
+        run: () => toggleAcpSwarmMode(),
+        when: () => typeof activeKernel === "function" && activeKernel() === "antigravity-acp" && !!state.activeFile,
+      },
+      {
         group: "操作", label: "压缩上下文", keys: "compact context yasuo",
         run: () => window.piDesktop.command({ type: "compact" }),
         when: () => state.connected && state.activeMsgCount > 0 && !state.isStreaming,

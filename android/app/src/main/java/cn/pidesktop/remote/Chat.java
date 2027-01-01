@@ -50,7 +50,7 @@ final class Chat {
     private final MainActivity a;
     private final Transcript transcript;
     private final LinearLayout header, composeLine, tools;
-    private final TextView title, project, host, placeholder, progress, action, model, effort, older, transfer;
+    private final TextView title, project, host, placeholder, progress, action, model, effort, swarm, older, transfer;
     final Drafts.Draft draftState;
     private ComposerMenu composerMenu;
     private final TextView planChip, toolChip, projectChip;
@@ -89,7 +89,7 @@ final class Chat {
     private PendingSubmission activeStartSubmission, uploadingSub;
     private long lastPaintMs;
     private boolean processing, changing, aborting, scheduled, fetching, wasReady, statusChanged;
-    private Boolean cachedConnUsable, cachedShieldElevated, cachedFastEnabled;
+    private Boolean cachedConnUsable, cachedShieldElevated, cachedFastEnabled, cachedSwarmEnabled;
     private Ui.Sheet activePrompt;
     private String promptId = "";
 
@@ -234,6 +234,13 @@ final class Chat {
         model = chip(tools, "切换模型", () -> toggleMenu(ComposerMenu.Kind.MODEL), true);
         effort = chip(tools, "思考强度", () -> toggleMenu(ComposerMenu.Kind.EFFORT), false);
         fast = u.add(tools, u.action("fast", "Fast 模式", () -> setFast(!data.fastMode)), 40, 40);
+        swarm = u.add(tools, u.label("蜂群", 13, u.muted, true), W, 36);
+        swarm.setGravity(Gravity.CENTER);
+        swarm.setMinWidth(u.dp(44));
+        u.pad(swarm, 9, 0);
+        u.margin(swarm, 2, 0, 2, 0);
+        swarm.setOnClickListener(v -> toggleSwarm());
+        swarm.setVisibility(View.GONE);
         stop = u.add(tools, u.action("stop", "停止任务", this::abort), 39, 39);
         stop.setImageDrawable(u.glyph("stop", u.bg, 20));
         stop.setBackground(u.ripple(u.ink, 24, 0));
@@ -506,6 +513,7 @@ final class Chat {
         u.enable(model, fresh || (idle && data.models.length() > 0));
         u.enable(effort, idle || fresh);
         u.enable(fast, idle || fresh);
+        u.enable(swarm, available() && data.swarmModeSupported && isAcp());
         boolean showStop = (data.running || data.queue.hasActive()) && a.usable() && data.ready;
         stop.setVisibility(showStop ? View.VISIBLE : View.GONE);
         u.enable(stop, showStop && !aborting);
@@ -587,6 +595,17 @@ final class Chat {
         }
         fast.setContentDescription(fastEnabled ? "Fast 已开启，切换到标准速度" : "开启 Fast 模式");
         fast.setTooltipText(fastEnabled ? "Fast 已开启" : "Fast 模式");
+        boolean showSwarm = data.swarmModeSupported && isAcp() && !data.running;
+        swarm.setVisibility(showSwarm ? View.VISIBLE : View.GONE);
+        boolean swarmEnabled = data.swarmMode && data.swarmModeSupported && isAcp();
+        if (cachedSwarmEnabled == null || cachedSwarmEnabled != swarmEnabled) {
+            cachedSwarmEnabled = swarmEnabled;
+            swarm.setTextColor(swarmEnabled ? u.accent : u.muted);
+            swarm.setBackground(u.ripple(swarmEnabled ? u.tint : 0, 18, 0));
+        }
+        swarm.setSelected(swarmEnabled);
+        swarm.setContentDescription(swarmEnabled ? "蜂群模式已开启，轻触关闭" : "开启蜂群模式");
+        swarm.setTooltipText(swarmEnabled ? "蜂群模式已开启" : "蜂群模式");
         transfer.setVisibility(processing || upload != null ? View.VISIBLE : View.GONE);
         if (processing) transfer.setText("正在准备附件…");
         controls();
@@ -764,6 +783,22 @@ final class Chat {
         change(obj("type", "set_fast_mode", "enabled", enabled, "modelId", data.model.optString("id")));
     }
 
+    String swarmLabel() {
+        return data.swarmMode ? "蜂群模式   ·   已开启" : "蜂群模式   ·   关闭";
+    }
+
+    void toggleSwarm() {
+        setSwarm(!data.swarmMode);
+    }
+
+    void setSwarm(boolean enabled) {
+        if (!isAcp() || !data.swarmModeSupported) { u.toast("当前会话不支持蜂群模式"); return; }
+        if (data.running) { u.toast("请等本轮完成后再切换蜂群模式"); return; }
+        if (!available()) { u.toast("当前无法切换蜂群模式"); return; }
+        if (data.swarmMode == enabled) { u.toast(swarmLabel()); return; }
+        change(obj("type", "set_acp_swarm_mode", "enabled", enabled));
+    }
+
     private void options() {
         Ui.Sheet sheet = u.new Sheet(data.title.isEmpty() ? "会话选项" : data.title);
         sheet.detail(a.selected.name + "  ·  " + a.connectionLabel() + "\n" + data.cwd + "\n"
@@ -780,6 +815,7 @@ final class Chat {
             }
             if (!data.running) {
                 if (data.planSupported) sheet.item(data.planMode ? "关闭计划模式" : "开启计划模式", false, this::togglePlan);
+                if (data.swarmModeSupported && isAcp()) sheet.item(data.swarmMode ? "关闭蜂群模式" : "开启蜂群模式", false, this::toggleSwarm);
                 sheet.item("切换模型与内核", false, () -> toggleMenu(ComposerMenu.Kind.MODEL));
                 if (data.levels.length() > 1) sheet.item("思考强度", false, () -> toggleMenu(ComposerMenu.Kind.EFFORT));
             }
@@ -851,7 +887,7 @@ final class Chat {
         JSONObject prevModel = data.model;
         String prevBackend = data.backend, prevEffort = data.effort, prevPerm = data.permission;
         JSONArray prevLevels = data.levels;
-        boolean prevPlan = data.planMode, prevFast = data.fastMode;
+        boolean prevPlan = data.planMode, prevFast = data.fastMode, prevSwarm = data.swarmMode, prevSwarmSupported = data.swarmModeSupported;
 
         // Apply optimistic local update immediately so the chip flips in 0ms.
         String cmdType = cmd.optString("type");
@@ -875,6 +911,7 @@ final class Chat {
             case "set_acp_mode", "set_codex_permission" -> data.permission = cmd.optString("mode");
             case "set_plan_mode" -> data.planMode = cmd.optBoolean("enabled");
             case "set_fast_mode" -> data.fastMode = cmd.optBoolean("enabled");
+            case "set_acp_swarm_mode" -> data.swarmMode = cmd.optBoolean("enabled");
         }
 
         a.claim(data);
@@ -899,6 +936,8 @@ final class Chat {
                 data.permission = prevPerm;
                 data.planMode = prevPlan;
                 data.fastMode = prevFast;
+                data.swarmMode = prevSwarm;
+                data.swarmModeSupported = prevSwarmSupported;
                 render(false);
                 return;
             }
@@ -924,6 +963,8 @@ final class Chat {
                     data.permission = prevPerm;
                     data.planMode = prevPlan;
                     data.fastMode = prevFast;
+                    data.swarmMode = prevSwarm;
+                    data.swarmModeSupported = prevSwarmSupported;
                     a.open(applied);
                     Chat opened = a.currentChat();
                     if ("set_model".equals(cmdType)) {
@@ -939,6 +980,10 @@ final class Chat {
                 if (applied.has("fastMode")) {
                     data.fastMode = applied.optBoolean("fastMode");
                     u.toast(data.fastMode ? "已开启 Fast，可能更快消耗额度" : "已切换到标准速度");
+                }
+                if (applied.has("swarmMode")) {
+                    data.swarmMode = applied.optBoolean("swarmMode");
+                    u.toast(data.swarmMode ? "已开启蜂群模式（多代理并行，额度消耗较高）" : "已关闭蜂群模式");
                 }
             }
             if ("set_model".equals(cmdType)) {

@@ -473,6 +473,11 @@ html[data-platform="mac"]:not([data-fullscreen="true"]) body.popout #topbar { pa
 .acp-orch-err { color: var(--red); font-weight: 700; font-size: var(--fs-sm); flex: none; }
 .composer-session-controls .plan-mode-toggle.active { color: var(--accent); background: var(--accent-soft); }
 .composer-session-controls .plan-mode-toggle.active .picker-icon { color: var(--accent); }
+.composer-session-controls .acp-swarm-toggle.active { color: var(--accent); background: var(--accent-soft); }
+.composer-session-controls .acp-swarm-toggle.active .picker-icon { color: var(--accent); }
+.composer-session-controls .acp-swarm-toggle:disabled { opacity: 0.52; cursor: not-allowed; }
+.composer-session-controls .acp-swarm-toggle:disabled:hover { border-color: transparent; background: transparent; color: var(--text-dim); }
+.composer-session-controls .acp-swarm-toggle.active:disabled:hover { color: var(--accent); background: var(--accent-soft); }
 #btn-send[data-busy-mode="steer"] { box-shadow: inset 0 0 0 1.5px var(--yellow); }
 .db-ref-row.selected { background: var(--bg-hover); }
 .project-attention-dot { flex: none; margin-left: auto; margin-right: 4px; }
@@ -487,7 +492,8 @@ html[data-platform="mac"]:not([data-fullscreen="true"]) body.popout #topbar { pa
   #model-picker.has-collab { max-width: 240px; }
   #model-picker.has-collab .picker-label { max-width: 185px; }
   #plan-mode-toggle .picker-label,
-  #codex-fast-toggle .picker-label { display: none; }
+  #codex-fast-toggle .picker-label,
+  #acp-swarm-toggle .picker-label { display: none; }
 }
 @container conversation (max-width: 480px) {
   .composer-session-controls .picker-btn,

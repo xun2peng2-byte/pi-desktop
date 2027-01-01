@@ -744,6 +744,7 @@ function createChannelManager(deps) {
       // RPC 快照不包含桌面端自动续跑的等待期，重挂时以频道的实时状态为准。
       state: bundle.state && { ...bundle.state, planMode: !!deps.planModeStore?.isOn(channel.sessionFile), backend: channel.backend, isStreaming: channel.streaming,
         fullAccess: isFullAccess(),
+        ...(channel.backend === GOOGLE ? { swarmMode: typeof channel.client?.swarmMode === "boolean" ? channel.client.swarmMode : !!bundle.state.swarmMode } : {}),
         ...(channel.selectionError ? { model: null, selectionError: channel.selectionError } : {}) },
       errors: channel.selectionError ? [...bundle.errors, channel.selectionError] : bundle.errors,
       kernels: kernels.describe(),

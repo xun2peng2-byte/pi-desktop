@@ -776,27 +776,76 @@ function cloneLiveAssistantMessage(message) {
   return { ...message, role: "assistant", content };
 }
 
-function liveMessageCharLength(message) {
-  if (!message || !Array.isArray(message.content)) return 0;
-  let total = 0;
-  for (const part of message.content) {
-    if (!part) continue;
-    if (typeof part.text === "string") total += part.text.length;
-    else if (typeof part.thinking === "string") total += part.thinking.length;
-  }
-  return total;
-}
-
 function isLiveAssistantAtTail(assistantMessage) {
   if (!assistantMessage || !Array.isArray(state.blocks) || !state.blocks.length) return false;
   const lastUserIdx = state.blocks.findLastIndex((block) => block && block.kind === "user");
   const tail = state.blocks.slice(lastUserIdx + 1);
   const lastAssistant = tail.findLast((block) => block && block.kind === "assistant");
   if (!lastAssistant || !lastAssistant.message || lastAssistant.streaming) return false;
-  if (assistantMessage.timestamp && lastAssistant.message.timestamp === assistantMessage.timestamp) {
-    return JSON.stringify(lastAssistant.message.content || []) === JSON.stringify(assistantMessage.content || []);
+  if (Number.isFinite(assistantMessage.timestamp) && Number.isFinite(lastAssistant.message.timestamp)
+      && lastAssistant.message.timestamp >= assistantMessage.timestamp) {
+    return true;
   }
-  return false;
+  return JSON.stringify(lastAssistant.message.content || []) === JSON.stringify(assistantMessage.content || []);
+}
+
+function mergeStreamingText(snapshotText, existingText, isDeltaShell) {
+  const snap = typeof snapshotText === "string" ? snapshotText : "";
+  const cur = typeof existingText === "string" ? existingText : "";
+  if (!cur) return snap;
+  if (!snap) return cur;
+  if (cur.startsWith(snap)) return cur;
+  if (snap.endsWith(cur) || snap.startsWith(cur)) return snap;
+  if (!isDeltaShell) return snap.length > cur.length ? snap : cur;
+  // Delta shell missed message_start and only accumulated post-attach suffix chunks.
+  // Align the longest suffix of snapshot matching a prefix of cur so neither prefix nor post-snapshot deltas are lost.
+  const maxOverlap = Math.min(snap.length, cur.length);
+  for (let len = maxOverlap; len > 0; len--) {
+    if (snap.endsWith(cur.slice(0, len))) return snap + cur.slice(len);
+  }
+  return snap + cur;
+}
+
+function mergeLiveAssistantMessage(existingMsg, snapshotMsg) {
+  if (!existingMsg || typeof existingMsg !== "object") return snapshotMsg;
+  if (!snapshotMsg || typeof snapshotMsg !== "object") return existingMsg;
+  const isDeltaShell = !Number.isFinite(existingMsg.timestamp);
+  const curContent = Array.isArray(existingMsg.content) ? existingMsg.content : [];
+  const snapContent = Array.isArray(snapshotMsg.content) ? snapshotMsg.content : [];
+  const maxLen = Math.max(curContent.length, snapContent.length);
+  const mergedContent = [];
+  for (let i = 0; i < maxLen; i++) {
+    const curPart = curContent[i];
+    const snapPart = snapContent[i];
+    if (!curPart) {
+      mergedContent[i] = snapPart;
+    } else if (!snapPart) {
+      mergedContent[i] = curPart;
+    } else if (snapPart.type === "text" && curPart.type === "text") {
+      mergedContent[i] = { ...snapPart, ...curPart, text: mergeStreamingText(snapPart.text, curPart.text, isDeltaShell) };
+    } else if (snapPart.type === "thinking" && curPart.type === "thinking") {
+      mergedContent[i] = { ...snapPart, ...curPart, thinking: mergeStreamingText(snapPart.thinking, curPart.thinking, isDeltaShell) };
+    } else if (snapPart.type === "toolCall" && curPart.type === "toolCall") {
+      const curArgs = curPart.arguments && typeof curPart.arguments === "object" ? curPart.arguments : {};
+      const snapArgs = snapPart.arguments && typeof snapPart.arguments === "object" ? snapPart.arguments : {};
+      mergedContent[i] = {
+        ...snapPart,
+        ...curPart,
+        arguments: Object.keys(curArgs).length ? curArgs : snapArgs,
+      };
+    } else {
+      mergedContent[i] = curPart;
+    }
+  }
+  return {
+    ...snapshotMsg,
+    ...existingMsg,
+    ...(Number.isFinite(existingMsg.timestamp)
+      ? { timestamp: existingMsg.timestamp }
+      : Number.isFinite(snapshotMsg.timestamp) ? { timestamp: snapshotMsg.timestamp } : {}),
+    role: "assistant",
+    content: mergedContent,
+  };
 }
 
 /**
@@ -830,9 +879,15 @@ function hydrateLiveTurn(liveTurn, { runId = null } = {}) {
       appendBlock(block);
       hydratedAny = true;
     } else if (!state.currentAssistant.frozen) {
-      if (liveMessageCharLength(assistantMessage) > liveMessageCharLength(state.currentAssistant.message)) {
-        state.currentAssistant.message = assistantMessage;
-        if (hasVisibleProse) state.currentAssistant.hasVisibleProse = true;
+      const merged = mergeLiveAssistantMessage(state.currentAssistant.message, assistantMessage);
+      const changed = JSON.stringify(merged.content || []) !== JSON.stringify(state.currentAssistant.message?.content || [])
+        || merged.timestamp !== state.currentAssistant.message?.timestamp;
+      if (changed) {
+        state.currentAssistant.message = merged;
+        const mergedVisibleProse = typeof PiThinkingFilter !== "undefined" && PiThinkingFilter?.visibleMessageText
+          ? !!PiThinkingFilter.visibleMessageText(merged).trim()
+          : hasVisibleProse;
+        if (mergedVisibleProse) state.currentAssistant.hasVisibleProse = true;
         rerenderBlock(state.currentAssistant);
         hydratedAny = true;
       }
@@ -844,6 +899,8 @@ function hydrateLiveTurn(liveTurn, { runId = null } = {}) {
     if (!tool || typeof tool !== "object") continue;
     const toolCallId = tool.toolCallId || tool.id;
     if (!toolCallId) continue;
+    let block = state.toolBlocks.get(toolCallId);
+    if (block && (block.status === "done" || block.status === "error")) continue;
     const toolName = tool.toolName || tool.name || "tool";
     const args = (tool.args && typeof tool.args === "object" ? { ...tool.args }
       : (tool.arguments && typeof tool.arguments === "object" ? { ...tool.arguments } : {}));
@@ -852,7 +909,6 @@ function hydrateLiveTurn(liveTurn, { runId = null } = {}) {
       : (typeof tool.partialResult === "string" ? tool.partialResult : "");
     const partialDetails = (tool.partialResult && typeof tool.partialResult === "object" && tool.partialResult.details) || null;
     const startedAt = Number.isFinite(tool.startedAt) ? tool.startedAt : Date.now();
-    let block = state.toolBlocks.get(toolCallId);
     if (!block) {
       block = {
         id: typeof nextBlockId === "function" ? nextBlockId() : undefined,

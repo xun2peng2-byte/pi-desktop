@@ -153,7 +153,8 @@ function createChannelBundleBuilder({ fs, historyStore, readModelsConfig, getExt
       modelsPromise = channel.extrasPromise.then((e) => e.models);
       commandsPromise = channel.extrasPromise.then((e) => e.commands);
     }
-    const [stateRes, history, statsRes, rawModels, commands, thinkingLevels] = await Promise.all([
+    const revBefore = channel.bundleCache?.revision;
+    let [stateRes, history, statsRes, rawModels, commands, thinkingLevels] = await Promise.all([
       Promise.resolve(stateResponse),
       initialChannelHistory(channel),
       remote ? Promise.resolve(null) : c.sendCommand({ type: "get_session_stats" }, { timeoutMs: 30000 }),
@@ -193,6 +194,18 @@ function createChannelBundleBuilder({ fs, historyStore, readModelsConfig, getExt
       : models;
     applyBuiltinProviderNames(providerNames, combinedModels);
     const isStreaming = !!(channel.streaming || c.streaming || (stateRes && stateRes.success && stateRes.data && stateRes.data.isStreaming));
+    if (isStreaming && channel.bundleCache && channel.bundleCache.revision !== revBefore) {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const revCheck = channel.bundleCache.revision;
+        history = await initialChannelHistory(channel);
+        if (channel.sessionFile !== bundleSessionFile) {
+          const error = new Error("会话状态在加载期间发生变化");
+          error.stale = true;
+          throw error;
+        }
+        if (channel.bundleCache.revision === revCheck) break;
+      }
+    }
     let liveTurn = null;
     if (isStreaming && typeof c.getLiveTurnSnapshot === "function") {
       const snapshot = c.getLiveTurnSnapshot();

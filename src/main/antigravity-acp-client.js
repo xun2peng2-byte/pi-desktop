@@ -32,8 +32,17 @@ const META_NEEDLES = Object.freeze([
   Buffer.from('"session_info"'),
   Buffer.from('"model_change"'),
   Buffer.from('"thinking_level_change"'),
+  Buffer.from('"swarm_mode_change"'),
   Buffer.from('"usage"'),
 ]);
+const ACP_SWARM_TOOL_LABELS = Object.freeze({
+  swarm: "蜂群调度",
+  post_message: "蜂群发帖",
+  read_board: "读取蜂群板",
+  swarm_wait: "等待蜂群回复",
+});
+const ACP_SWARM_ACTIVE_HINT = "注意：当前运行在 pi-desktop ACP 聊天界面（非终端 TUI），请不要向用户输出 /swarm board 或 Alt+S 等终端快捷键提示。";
+const ACP_SWARM_DISABLED_DIRECTIVE = "用户已关闭蜂群模式：本轮直接单代理完成，不要新增 swarm worker，不要继续派发蜂群任务。";
 // Reference API list prices (USD / 1M tokens) for Antigravity ACP models so
 // subscription/quota usage has meaningful cost estimates when models.json has
 // no explicit override.
@@ -210,6 +219,9 @@ function applyParsedHeaderLine(lineText, state) {
       state.lastModelId = entry.modelId || entry.model;
     }
     if (entry?.type === "thinking_level_change") state.lastThinking = entry.thinkingLevel;
+    if (entry?.type === "swarm_mode_change" && typeof entry.enabled === "boolean") {
+      state.lastSwarmMode = entry.enabled;
+    }
     if (entry && entry.type === "message") {
       state.messageCount += 1;
       const role = entry.message && entry.message.role;
@@ -266,6 +278,7 @@ async function readAcpSessionHeader(filePath, io = fs) {
     sessionName: null,
     lastModelId: null,
     lastThinking: null,
+    lastSwarmMode: null,
     messageCount: 0,
     userMessages: 0,
     assistantMessages: 0,
@@ -468,6 +481,26 @@ function conciseTargetPath(rawTarget, cwd) {
 
 function classifyAcpToolMeta(toolName, args = {}, update = {}, cwd = "") {
   const lower = String(toolName || "").toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(ACP_SWARM_TOOL_LABELS, lower)) {
+    const label = ACP_SWARM_TOOL_LABELS[lower];
+    const swarmKind = lower === "read_board" ? "read" : "execute";
+    let swarmTarget = "";
+    if (lower === "swarm") {
+      swarmTarget = sanitizeBriefText([args.action, args.name || args.title].filter(Boolean).join(" "), 120);
+    } else if (lower === "post_message") {
+      swarmTarget = sanitizeBriefText(String(args.text || ""), 80);
+    } else if (lower === "read_board") {
+      swarmTarget = args.status
+        ? "status"
+        : (args.since != null
+          ? `since #${args.since}`
+          : (Array.isArray(args.seqs) && args.seqs.length ? `#${args.seqs.join(",")}` : ""));
+    } else if (lower === "swarm_wait") {
+      swarmTarget = args.mentions_only === false ? "all" : "";
+    }
+    const swarmTitle = sanitizeBriefText(swarmTarget ? `${label} · ${swarmTarget}` : label, 120);
+    return { title: swarmTitle, kind: swarmKind, target: swarmTarget };
+  }
   const rawKind = String(update?.kind || "").toLowerCase();
   let kind = "other";
   if (["read", "ls", "view_file", "view_file_outline", "view_code_item", "list_dir", "list_directory"].includes(lower) || rawKind === "read") {
@@ -735,6 +768,20 @@ function resolveAntigravityBrainTranscriptPath({
     : (homeDir ? path.join(homeDir, ".gemini", "antigravity-cli") : "");
   if (!baseDir) return null;
   return path.join(baseDir, "brain", sid, ".system_generated", "logs", "transcript.jsonl");
+}
+
+function resolveAntigravitySwarmMembersPath({
+  sessionId,
+  antigravityDataDir = null,
+  homeDir = os.homedir(),
+} = {}) {
+  const sid = typeof sessionId === "string" ? sessionId.trim() : "";
+  if (!sid || sid === "." || sid === ".." || !SAFE_SESSION_ID_PATTERN.test(sid)) return null;
+  const baseDir = typeof antigravityDataDir === "string" && antigravityDataDir.trim()
+    ? antigravityDataDir.trim()
+    : (homeDir ? path.join(homeDir, ".gemini", "antigravity-cli") : "");
+  if (!baseDir) return null;
+  return path.join(baseDir, "brain", sid, ".system_generated", "swarm", "members.json");
 }
 
 function parseAcpStepModelInfo(rawModel, fallbackModelId = "", fallbackThinkingLevel = null) {
@@ -1127,6 +1174,14 @@ class AcpTranscriptMirror {
     });
   }
 
+  appendSwarmModeChange(enabled) {
+    if (typeof enabled !== "boolean") return null;
+    return this.append({
+      type: "swarm_mode_change",
+      enabled,
+    });
+  }
+
   appendUsage({ provider, model, usage, kind = "acp_turn", thinkingLevel = null, timestamp = null, firstTokenMs = null, totalDurationMs = null, stopReason = null } = {}) {
     if (!usage || typeof usage !== "object") return null;
     const timingFields = {};
@@ -1196,6 +1251,7 @@ class AntigravityAcpAdapter extends EventEmitter {
     this.started = false;
     this.remoteSessionReady = false;
     this._remoteSessionPromise = null;
+    this._promptPreparing = false;
     this._pendingResumeFile = null;
     this._pendingResumeParsed = null;
     this._initialModelAttempted = null;
@@ -1203,6 +1259,8 @@ class AntigravityAcpAdapter extends EventEmitter {
     this._desiredInitialThinking = null;
     this._lazyModelOverride = false;
     this._lazyThinkingOverride = false;
+    this.swarmMode = false;
+    this._lazySwarmModeOverride = false;
     this._abortWatchdog = null;
     this._brainWatcher = null;
     this._brainWatchDebounce = null;
@@ -1233,6 +1291,7 @@ class AntigravityAcpAdapter extends EventEmitter {
 
     this.replayingHistory = false;
     this.streaming = false;
+    this._promptPreparing = false;
     this.activeTurn = null;
   }
 
@@ -1241,7 +1300,7 @@ class AntigravityAcpAdapter extends EventEmitter {
   }
 
   get busy() {
-    return !!(this.streaming || this._remoteSessionPromise);
+    return !!(this.streaming || this._promptPreparing);
   }
 
   getLiveTurnSnapshot() {
@@ -1311,6 +1370,19 @@ class AntigravityAcpAdapter extends EventEmitter {
       file: this.sessionFile,
       ...patch,
     });
+  }
+
+  _hasActiveSwarmOnDisk() {
+    const membersPath = resolveAntigravitySwarmMembersPath({
+      sessionId: this.sessionId,
+      antigravityDataDir: this.antigravityDataDir,
+    });
+    if (!membersPath) return false;
+    try {
+      return typeof this.fs?.existsSync === "function" && this.fs.existsSync(membersPath);
+    } catch {
+      return false;
+    }
   }
 
   _cachedCatalogState({ initialModelId = null, initialThinkingLevel = null, mode = null } = {}) {
@@ -1415,6 +1487,7 @@ class AntigravityAcpAdapter extends EventEmitter {
       this._stopBrainTranscriptPolling();
       this._flushInterruptedTurnUsage();
       this.streaming = false;
+      this._promptPreparing = false;
       this.activeTurn = null;
       this.pendingSteers = [];
       this.pendingPermissions.clear();
@@ -1446,6 +1519,7 @@ class AntigravityAcpAdapter extends EventEmitter {
     this.prePlanMode = null;
     this.remoteSessionReady = false;
     this._remoteSessionPromise = null;
+    this._promptPreparing = false;
     this._pendingResumeFile = null;
     this._pendingResumeParsed = null;
     this._initialModelAttempted = initialModelId || null;
@@ -1453,6 +1527,8 @@ class AntigravityAcpAdapter extends EventEmitter {
     this._desiredInitialThinking = initialThinkingLevel || null;
     this._lazyModelOverride = false;
     this._lazyThinkingOverride = false;
+    this.swarmMode = false;
+    this._lazySwarmModeOverride = false;
 
     if (resumeSessionFile) {
       await this.transcript?.flush();
@@ -1465,6 +1541,7 @@ class AntigravityAcpAdapter extends EventEmitter {
       this.sessionId = acpSessionId;
       this.sessionFile = resumeSessionFile;
       this.sessionName = parsed.sessionName || null;
+      this.swarmMode = parsed.lastSwarmMode === true;
       this._resetMessageCounters();
       this.usageTotals = parsed.usageTotals
         ? { cost: 0, ...parsed.usageTotals }
@@ -1564,7 +1641,10 @@ class AntigravityAcpAdapter extends EventEmitter {
         const desiredThinking = (this._lazyThinkingOverride ? this.acpState.currentThinking : null)
           || parsed?.lastThinking || this.acpState.currentThinking || null;
         const desiredMode = this.preferredMode;
-        await this._loadExistingSessionFile(filePath, { parsed, desiredModelId, desiredThinking, desiredMode });
+        const desiredSwarmMode = this._lazySwarmModeOverride
+          ? this.swarmMode
+          : (typeof parsed?.lastSwarmMode === "boolean" ? parsed.lastSwarmMode : this.swarmMode);
+        await this._loadExistingSessionFile(filePath, { parsed, desiredModelId, desiredThinking, desiredMode, desiredSwarmMode });
         this._pendingResumeFile = null;
         this._pendingResumeParsed = null;
         this.remoteSessionReady = true;
@@ -1576,7 +1656,8 @@ class AntigravityAcpAdapter extends EventEmitter {
       const desiredMode = this.preferredMode;
       const preserveSessionFile = this.sessionFile;
       const preserveName = this.sessionName;
-      await this._openNewSession(this.cwd, { preserveSessionFile, preserveName });
+      const preserveSwarmMode = !!(preserveSessionFile && this.swarmMode);
+      await this._openNewSession(this.cwd, { preserveSessionFile, preserveName, preserveSwarmMode });
       if (desiredMode && desiredMode !== INHERIT_ACP_MODE && this.acpState.currentMode !== desiredMode) {
         await this._applyConfigOption("mode", desiredMode);
       }
@@ -1640,6 +1721,8 @@ class AntigravityAcpAdapter extends EventEmitter {
     this._desiredInitialThinking = initialThinkingLevel || null;
     this._lazyModelOverride = false;
     this._lazyThinkingOverride = false;
+    this.swarmMode = false;
+    this._lazySwarmModeOverride = false;
 
     const env = { ...process.env, ...(extraEnv || {}) };
     this.proc = require("./agent-budget").agentBudget.spawn("antigravity", () => spawnAgyBinary(this.spawnFn, resolvedBinary, ["acp"], {
@@ -1703,6 +1786,7 @@ class AntigravityAcpAdapter extends EventEmitter {
       if (wasStopped) this.stoppedProc = null;
       this.remoteSessionReady = false;
       this.streaming = false;
+      this._promptPreparing = false;
       this.activeTurn = null;
       this.pendingSteers = [];
       this.pendingPermissions.clear();
@@ -1776,7 +1860,7 @@ class AntigravityAcpAdapter extends EventEmitter {
     return params;
   }
 
-  async _openNewSession(cwd, { preserveSessionFile = null, preserveName = null } = {}) {
+  async _openNewSession(cwd, { preserveSessionFile = null, preserveName = null, preserveSwarmMode = false } = {}) {
     await this.transcript?.flush();
     this.prePlanMode = null;
     const result = await this._rpcRequest("session/new", {
@@ -1788,6 +1872,8 @@ class AntigravityAcpAdapter extends EventEmitter {
       this.preferredMode = this.defaultPermission;
       this.hasSessionPermission = false;
     }
+    this.swarmMode = preserveSessionFile ? !!preserveSwarmMode : false;
+    this._lazySwarmModeOverride = false;
     this.sessionName = preserveName || null;
     this._resetMessageCounters();
     this.usageTotals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0 };
@@ -1838,7 +1924,7 @@ class AntigravityAcpAdapter extends EventEmitter {
     }
   }
 
-  async _loadExistingSessionFile(filePath, { parsed: preParsed = null, desiredModelId = null, desiredThinking = null, desiredMode = null } = {}) {
+  async _loadExistingSessionFile(filePath, { parsed: preParsed = null, desiredModelId = null, desiredThinking = null, desiredMode = null, desiredSwarmMode = null } = {}) {
     await this.transcript?.flush();
     this.prePlanMode = null;
     const parsed = preParsed || await readAcpSessionHeader(filePath, this.fs);
@@ -1857,6 +1943,10 @@ class AntigravityAcpAdapter extends EventEmitter {
       this.sessionId = result?.sessionId || acpSessionId;
       this.sessionFile = filePath;
       this.sessionName = this.sessionName || parsed.sessionName || null;
+      this.swarmMode = typeof desiredSwarmMode === "boolean"
+        ? desiredSwarmMode
+        : (parsed.lastSwarmMode === true);
+      this._lazySwarmModeOverride = false;
       this._resetMessageCounters();
       this.usageTotals = parsed.usageTotals
         ? { cost: 0, ...parsed.usageTotals }
@@ -2829,31 +2919,36 @@ class AntigravityAcpAdapter extends EventEmitter {
   }
 
   async _prepareDesktopPrompt(cmd) {
-    if (this.acpHost || this.lazyOpen) {
-      await this._ensureRemoteSession();
+    this._promptPreparing = true;
+    try {
+      if (this.acpHost || this.lazyOpen) {
+        await this._ensureRemoteSession();
+      }
+      const plan = this.desktop?.isPlan();
+      if (!plan && this.prePlanMode) {
+        if (this.acpState.currentMode === "plan") await this._applyConfigOption("mode", this.prePlanMode);
+        this.prePlanMode = null;
+      }
+      if (!plan && this.preferredMode && this.preferredMode !== INHERIT_ACP_MODE && this.acpState.currentMode !== this.preferredMode)
+        throw new Error("ACP 权限与会话设置不一致，请重新选择权限后再发送。");
+      const fastForward = this.brainReader ? this.brainReader.fastForwardAsync().catch(() => { /* ignore */ }) : Promise.resolve();
+      if (!this.desktop) {
+        await fastForward;
+        return this._startPromptTurn(cmd);
+      }
+      if (plan && this.acpState.currentMode !== "plan") {
+        this.prePlanMode = this.acpState.currentMode;
+        await this._applyConfigOption("mode", "plan");
+        if (this.acpState.currentMode !== "plan") throw new Error("当前 ACP 服务未启用只读计划模式");
+      }
+      const [desktopContext] = await Promise.all([
+        this.desktop.context(cmd.message, this.commands),
+        fastForward,
+      ]);
+      return this._startPromptTurn({ ...cmd, desktopContext });
+    } finally {
+      this._promptPreparing = false;
     }
-    const plan = this.desktop?.isPlan();
-    if (!plan && this.prePlanMode) {
-      if (this.acpState.currentMode === "plan") await this._applyConfigOption("mode", this.prePlanMode);
-      this.prePlanMode = null;
-    }
-    if (!plan && this.preferredMode && this.preferredMode !== INHERIT_ACP_MODE && this.acpState.currentMode !== this.preferredMode)
-      throw new Error("ACP 权限与会话设置不一致，请重新选择权限后再发送。");
-    const fastForward = this.brainReader ? this.brainReader.fastForwardAsync().catch(() => { /* ignore */ }) : Promise.resolve();
-    if (!this.desktop) {
-      await fastForward;
-      return this._startPromptTurn(cmd);
-    }
-    if (plan && this.acpState.currentMode !== "plan") {
-      this.prePlanMode = this.acpState.currentMode;
-      await this._applyConfigOption("mode", "plan");
-      if (this.acpState.currentMode !== "plan") throw new Error("当前 ACP 服务未启用只读计划模式");
-    }
-    const [desktopContext] = await Promise.all([
-      this.desktop.context(cmd.message, this.commands),
-      fastForward,
-    ]);
-    return this._startPromptTurn({ ...cmd, desktopContext });
   }
 
   async _resumeSteer() {
@@ -2878,9 +2973,44 @@ class AntigravityAcpAdapter extends EventEmitter {
     const clientMsgId = typeof cmd.clientMsgId === "string" && cmd.clientMsgId.trim()
       ? cmd.clientMsgId.trim()
       : (typeof cmd.__clientMessageId === "string" && cmd.__clientMessageId.trim() ? cmd.__clientMessageId.trim() : null);
+
+    const userContent = [];
+    if (text) userContent.push({ type: "text", text });
+    for (const img of images) {
+      if (img && typeof img.data === "string" && img.data) {
+        userContent.push({ type: "image", data: img.data, mimeType: img.mimeType || "image/png" });
+      }
+    }
+    if (!userContent.length) {
+      return { type: "response", command: "prompt", success: false, error: "消息内容不能为空" };
+    }
+
+    const trimmedText = text.trim();
+    const isExplicitSwarmCommand = /^\/swarm(?:\s|$)/i.test(trimmedText);
+    const autoEnabledSwarm = isExplicitSwarmCommand && !this.swarmMode;
+    if (autoEnabledSwarm) {
+      this.swarmMode = true;
+      this._lazySwarmModeOverride = false;
+    }
+    const hasActiveSwarm = this._hasActiveSwarmOnDisk();
+    const effectiveText = this.swarmMode && trimmedText && !trimmedText.startsWith("/") && !hasActiveSwarm
+      ? `/swarm ${text}`
+      : (isExplicitSwarmCommand ? trimmedText : text);
+
+    const contextParts = [];
+    if (typeof cmd.desktopContext === "string" && cmd.desktopContext.trim()) {
+      contextParts.push(cmd.desktopContext);
+    }
+    if (this.swarmMode) {
+      contextParts.push(ACP_SWARM_ACTIVE_HINT);
+    } else if (hasActiveSwarm) {
+      contextParts.push(ACP_SWARM_DISABLED_DIRECTIVE);
+    }
+    const effectiveContext = contextParts.join("\n\n");
+
     const promptBlocks = [];
-    if (cmd.desktopContext) promptBlocks.push({ type: "text", text: cmd.desktopContext });
-    if (text) promptBlocks.push({ type: "text", text });
+    if (effectiveText) promptBlocks.push({ type: "text", text: effectiveText });
+    if (effectiveContext) promptBlocks.push({ type: "text", text: effectiveContext });
     for (const img of images) {
       if (img && typeof img.data === "string" && img.data) {
         promptBlocks.push({
@@ -2890,17 +3020,7 @@ class AntigravityAcpAdapter extends EventEmitter {
         });
       }
     }
-    if (!promptBlocks.length) {
-      return { type: "response", command: "prompt", success: false, error: "消息内容不能为空" };
-    }
 
-    const userContent = [];
-    if (text) userContent.push({ type: "text", text });
-    for (const img of images) {
-      if (img && typeof img.data === "string" && img.data) {
-        userContent.push({ type: "image", data: img.data, mimeType: img.mimeType || "image/png" });
-      }
-    }
     const userMessage = {
       role: "user",
       content: userContent.length === 1 && userContent[0].type === "text" ? text : userContent,
@@ -2945,8 +3065,20 @@ class AntigravityAcpAdapter extends EventEmitter {
       if (initialThinking) {
         this.transcript.appendThinkingLevelChange(initialThinking);
       }
+      if (this.swarmMode) {
+        this.transcript.appendSwarmModeChange(true);
+      }
+    } else if (hadHeader && autoEnabledSwarm && this.transcript) {
+      this.transcript.appendSwarmModeChange(true);
     }
     this.transcript?.appendMessage(userMessage);
+    if (autoEnabledSwarm) {
+      this.emit("session_updated");
+      this._emitSessionMetaUpdate({
+        backend: ANTIGRAVITY_PROVIDER_ID,
+        swarmMode: true,
+      });
+    }
     this._startBrainTranscriptPolling();
 
     if (!cmd.continued) this.emit("event", { type: "agent_start" });
@@ -3287,6 +3419,7 @@ class AntigravityAcpAdapter extends EventEmitter {
             backend: ANTIGRAVITY_PROVIDER_ID,
             acpMode: this.acpState.currentMode,
             acpModes: this.acpState.modes,
+            swarmMode: !!this.swarmMode,
             agentVersion: this.agentInfo?.version || null,
           },
         };
@@ -3486,6 +3619,35 @@ class AntigravityAcpAdapter extends EventEmitter {
         };
       }
 
+      case "set_acp_swarm_mode": {
+        if (typeof cmd.enabled !== "boolean") {
+          return { type: "response", command: "set_acp_swarm_mode", success: false, error: "蜂群模式参数无效" };
+        }
+        if (this.busy) {
+          return { type: "response", command: "set_acp_swarm_mode", success: false, error: "请等本轮完成后再切换蜂群模式" };
+        }
+        if (this._remoteSessionPromise) {
+          await this._remoteSessionPromise.catch(() => { /* fallback to lazy state if background load failed */ });
+        }
+        const nextEnabled = cmd.enabled;
+        const changed = this.swarmMode !== nextEnabled;
+        this.swarmMode = nextEnabled;
+        if (!this.remoteSessionReady && (this.acpHost || this.lazyOpen)) {
+          this._lazySwarmModeOverride = true;
+        }
+        if (changed && this.transcript?.headerWritten) {
+          this.transcript.appendSwarmModeChange(this.swarmMode);
+          await this.transcript.flush();
+        }
+        if (changed) this.emit("session_updated");
+        return {
+          type: "response",
+          command: "set_acp_swarm_mode",
+          success: true,
+          data: { swarmMode: this.swarmMode },
+        };
+      }
+
       case "set_session_name": {
         const name = String(cmd.name || "").trim();
         this.sessionName = name || null;
@@ -3535,13 +3697,14 @@ class AntigravityAcpAdapter extends EventEmitter {
         const savedMode = this.preferredMode && this.preferredMode !== INHERIT_ACP_MODE
           ? this.preferredMode
           : null;
+        const savedSwarmMode = !!this.swarmMode;
         const hasHistory = this.messages.length > 0 || this._memoryEvictedCount > 0 || (this.messageCountSeed || 0) > 0;
         const savedMessages = [...this.messages];
         const previousId = this.sessionId;
         const previousFile = this.sessionFile;
         await this._rpcRequest("session/close", { sessionId: previousId }, 10000).catch(() => { /* ignore close error */ });
         if (hasHistory && previousFile && this.transcript?.headerWritten) {
-          await this._loadExistingSessionFile(previousFile);
+          await this._loadExistingSessionFile(previousFile, { desiredSwarmMode: savedSwarmMode });
           if (!this.messages.length && savedMessages.length) {
             this.messages = savedMessages;
             this.messageCountSeed = Math.max(0, this.messageCountSeed - savedMessages.length);
@@ -3551,6 +3714,7 @@ class AntigravityAcpAdapter extends EventEmitter {
         } else {
           this.messageCountSeed = 0;
           await this._openNewSession(this.cwd);
+          this.swarmMode = savedSwarmMode;
         }
         if (savedMode && this.acpState.currentMode !== savedMode) {
           await this._applyConfigOption("mode", savedMode).catch(() => { /* ignore */ });
@@ -3648,6 +3812,7 @@ class AntigravityAcpAdapter extends EventEmitter {
     this._stopBrainTranscriptPolling();
     this.remoteSessionReady = false;
     this._remoteSessionPromise = null;
+    this._promptPreparing = false;
     this._pendingResumeFile = null;
     this._pendingResumeParsed = null;
 
@@ -3695,6 +3860,7 @@ module.exports = {
   calculateAcpUsageCost,
   mapAcpUsage,
   resolveAntigravityBrainTranscriptPath,
+  resolveAntigravitySwarmMembersPath,
   parseAcpStepModelInfo,
   subtractAcpUsage,
   sumPendingStepUsages,

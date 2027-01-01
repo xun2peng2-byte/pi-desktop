@@ -151,6 +151,8 @@ final class SessionCache {
                 "acpModes", data.acpModes,
                 "planMode", data.planMode,
                 "fastMode", data.fastMode,
+                "swarmMode", data.swarmMode,
+                "swarmModeSupported", data.swarmModeSupported,
                 "isStreaming", false
         );
         JSONObject bundle = obj(
@@ -163,7 +165,8 @@ final class SessionCache {
         );
         return obj("file", data.file, "preview", true, "bundle", bundle,
                 "fileUploads", data.fileUploads, "steerAttachments", data.steerAttachments,
-                "planModeSupported", data.planSupported, "fullAccessSupported", data.fullAccessSupported,
+                "planModeSupported", data.planSupported, "swarmModeSupported", data.swarmModeSupported,
+                "fullAccessSupported", data.fullAccessSupported,
                 "composerTools", data.composerTools);
     }
 

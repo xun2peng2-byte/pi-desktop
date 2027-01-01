@@ -50,6 +50,7 @@ const els = {
   modelPickerEffort: $("model-picker-effort"),
   modelPopover: $("model-popover"),
   chatGPTFastToggle: $("codex-fast-toggle"),
+  acpSwarmToggle: $("acp-swarm-toggle"),
   codexPermissions: $("codex-permissions"),
   permissionPicker: $("permission-picker"),
   permissionMenu: $("permission-menu"),

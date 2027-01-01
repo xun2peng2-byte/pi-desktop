@@ -886,6 +886,9 @@ function checkBackfill(flags = {}) {
     console.warn("Could not read release manifest for " + release.tag_name + ": " + error.message);
   }
   const { needWin, needMac, needed } = computeBackfillState(release, releaseManifest);
+  const names = new Set((release?.assets || []).map((a) => a.name));
+  const needMacArm64 = !names.has(macInstallers.arm64) || !(releaseManifest?.macos?.arm64?.url === macInstallers.arm64);
+  const needMacX64 = !names.has(macInstallers.x64) || !(releaseManifest?.macos?.x64?.url === macInstallers.x64);
   const base = runtimeRelease(releases);
   const baseline = base?.tag_name || "";
   const baseVer = baseline ? baseline.slice(1) : "";
@@ -901,6 +904,8 @@ function checkBackfill(flags = {}) {
     version: release.tag_name.slice(1),
     need_win: String(needWin),
     need_mac: String(needMac),
+    need_mac_arm64: String(needMacArm64),
+    need_mac_x64: String(needMacX64),
     baseline,
     base_asset_id: baseAsset?.id ?? "",
     base_sha256: baseManifest?.sha256 || "",
@@ -908,7 +913,7 @@ function checkBackfill(flags = {}) {
     base_index_asset_id: baseIndexAsset?.id ?? "",
   };
   writeOutputs(flags.out, outputs);
-  console.log(`check-backfill ${release.tag_name}: needed=${needed} need_win=${needWin} need_mac=${needMac}`);
+  console.log(`check-backfill ${release.tag_name}: needed=${needed} need_win=${needWin} need_mac_arm64=${needMacArm64} need_mac_x64=${needMacX64}`);
 }
 
 function validateFileEntry(entry, expectedUrl) {
@@ -919,14 +924,16 @@ function validateFileEntry(entry, expectedUrl) {
   return { url: expectedUrl, size: entry.size, sha256: entry.sha256.toLowerCase() };
 }
 
-function mergeInstallerMetadata(manifest, { win, macArm64, macX64 } = {}) {
+function mergeInstallerMetadata(manifest, { win, macArm64, macX64, allowPartialMac = false } = {}) {
   const next = { ...manifest };
   if (win) next.installer = validateFileEntry(win, installerName);
   if (macArm64 || macX64) {
     const mergedMac = { ...(manifest.macos || {}) };
     if (macArm64) mergedMac.arm64 = validateFileEntry(macArm64, macInstallers.arm64);
     if (macX64) mergedMac.x64 = validateFileEntry(macX64, macInstallers.x64);
-    if (!mergedMac.arm64 || !mergedMac.x64) throw new Error("Both macOS arm64 and x64 installers are required");
+    if (!allowPartialMac && (!mergedMac.arm64 || !mergedMac.x64)) {
+      throw new Error("Both macOS arm64 and x64 installers are required");
+    }
     next.macos = mergedMac;
   }
   return next;
@@ -959,13 +966,14 @@ async function publishInstallers(flags = {}) {
 
   const current = readReleaseManifest(tag);
   if ("v" + current.version !== tag) throw new Error("Published manifest version mismatch");
-  const merged = mergeInstallerMetadata(current, meta);
+  const allowPartialMac = asBool(flags["allow-partial-mac"], false);
+  const merged = mergeInstallerMetadata(current, { ...meta, allowPartialMac });
 
   // 确认远端附件完整且大小一致（Mac DMG 允许处于 .pending 暂存态）后再发布新清单。
   const rel = JSON.parse(gh("api", "repos/{owner}/{repo}/releases/tags/" + tag));
   const assets = rel.assets || [];
   const pendingRenames = [];
-  for (const expected of installerFiles(merged)) {
+  for (const expected of installerFiles(merged, { allowPartialMac })) {
     const pendingAsset = expected.url.endsWith(".dmg")
       ? assets.find((a) => a.name === expected.url + ".pending")
       : null;
@@ -1029,12 +1037,17 @@ function releaseNotes(manifest) {
   const base = "https://github.com/xun2peng2-byte/pi-desktop/releases/download/v" + manifest.version + "/";
   const links = [];
   if (manifest.installer) links.push("**[Windows x64（EXE）](" + base + installerName + ")**");
-  if (manifest.macos) {
-    links.push("**[Mac · Apple 芯片（DMG）](" + base + macInstallers.arm64 + ")**");
-    links.push("**[Mac · Intel（DMG）](" + base + macInstallers.x64 + ")**");
-  }
+  if (manifest.macos?.arm64) links.push("**[Mac · Apple 芯片（DMG）](" + base + macInstallers.arm64 + ")**");
+  if (manifest.macos?.x64) links.push("**[Mac · Intel（DMG）](" + base + macInstallers.x64 + ")**");
+  const hasAnyMac = !!(manifest.macos?.arm64 || manifest.macos?.x64);
+  const hasAllMac = !!(manifest.macos?.arm64 && manifest.macos?.x64);
+  const macSuffix = !hasAnyMac
+    ? " · Mac 版正在构建，完成后会补充到本页"
+    : !hasAllMac
+      ? " · 另一 Mac 架构安装包待补充"
+      : "";
   const headline = links.length
-    ? links.join(" · ") + (!manifest.macos ? " · Mac 版正在构建，完成后会补充到本页" : "")
+    ? links.join(" · ") + macSuffix
     : "Windows 快速增量更新已发布；完整安装包（EXE / Mac DMG）正在后台构建，完成后会自动补充到本页。";
   return [
     headline,
@@ -1045,7 +1058,7 @@ function releaseNotes(manifest) {
   ].join("\n\n");
 }
 
-function installerFiles(manifest) {
+function installerFiles(manifest, { allowPartialMac = false } = {}) {
   const { installer, macos } = manifest;
   const files = [];
   if (installer) {
@@ -1053,9 +1066,21 @@ function installerFiles(manifest) {
     files.push(installer);
   }
   if (macos) {
-    if (macos.arm64?.url !== macInstallers.arm64) throw new Error("Missing installer: " + macInstallers.arm64);
-    if (macos.x64?.url !== macInstallers.x64) throw new Error("Missing installer: " + macInstallers.x64);
-    files.push(macos.arm64, macos.x64);
+    if (allowPartialMac) {
+      if (macos.arm64) {
+        if (macos.arm64.url !== macInstallers.arm64) throw new Error("Missing installer: " + macInstallers.arm64);
+        files.push(macos.arm64);
+      }
+      if (macos.x64) {
+        if (macos.x64.url !== macInstallers.x64) throw new Error("Missing installer: " + macInstallers.x64);
+        files.push(macos.x64);
+      }
+      if (!macos.arm64 && !macos.x64) throw new Error("Missing macOS installers");
+    } else {
+      if (macos.arm64?.url !== macInstallers.arm64) throw new Error("Missing installer: " + macInstallers.arm64);
+      if (macos.x64?.url !== macInstallers.x64) throw new Error("Missing installer: " + macInstallers.x64);
+      files.push(macos.arm64, macos.x64);
+    }
   }
   return files;
 }

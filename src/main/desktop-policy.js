@@ -14,6 +14,11 @@ function settingRequest(command, backend) {
     if (typeof command.enabled !== "boolean") throw new Error("计划模式参数无效");
     return { type, enabled: command.enabled };
   }
+  if (type === "set_acp_swarm_mode") {
+    if (backend && backend !== GOOGLE) throw new Error("仅 Google Antigravity (ACP) 会话支持蜂群模式");
+    if (typeof command.enabled !== "boolean") throw new Error("蜂群模式参数无效");
+    return { type, enabled: command.enabled };
+  }
   const kernel = type === "set_codex_permission" ? "codex" : type === "set_acp_mode" ? GOOGLE : null;
   if (!kernel || (backend && kernel !== backend) || !MODES[kernel].includes(command.mode)) throw new Error("权限与会话内核不匹配");
   const mode = command.mode;

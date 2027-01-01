@@ -18,7 +18,8 @@ const PKG = require(path.join(ROOT, "package.json"));
 const PLATFORM_KEY = `${process.platform}-${process.arch}`;
 const DEFAULT_RUNS = 1;
 const SMOKE_QUIT_MS = 30000;
-const EXIT_TIMEOUT_MS = SMOKE_QUIT_MS + 40000;
+const PACKAGED_SMOKE_QUIT_MS = 45000;
+const EXIT_TIMEOUT_MS = PACKAGED_SMOKE_QUIT_MS + 40000;
 
 function parseArgs(argv) {
   const options = { runs: DEFAULT_RUNS, dev: false, app: null, keep: false };
@@ -58,10 +59,13 @@ function packagedRuntime() {
   return { command, args: [] };
 }
 
-function actionsSource() {
+function actionsSource({ closeWindow = true } = {}) {
   // 与 sidebar-layout.js 的 Ctrl+N 保持一致，在当前工作区操作。
   // domInteractive 取的是渲染层自己的时间线（脚本+样式解析执行完）——主进程的
   // did-finish-load 会被启动期的同步工作拖延，不能用来衡量渲染层。
+  const closeLine = closeWindow
+    ? `\n  await sleep(350);\n  if (typeof window !== "undefined" && typeof window.close === "function") window.close();`
+    : "";
   return `
 (async () => {
   const log = (...a) => console.log("[perf]", ...a);
@@ -69,6 +73,12 @@ function actionsSource() {
   const nav = performance.getEntriesByType("navigation")[0] || {};
   log("dom-interactive", Math.round(nav.domInteractive || 0));
   await sleep(3000);
+  const readyDeadline = Date.now() + 15000;
+  while (Date.now() < readyDeadline) {
+    const appState = typeof state !== "undefined" ? state : globalThis.__gitPanelCtx?.state;
+    if (appState && appState.cwd && appState.connected) break;
+    await sleep(100);
+  }
   const firstNew = performance.now();
   await beginNewSession();
   log("ctrl+n", Math.round(performance.now() - firstNew));
@@ -76,8 +86,7 @@ function actionsSource() {
   const secondNew = performance.now();
   await beginNewSession();
   log("ctrl+n-warm", Math.round(performance.now() - secondNew));
-  log("done");
-  if (typeof window !== "undefined" && typeof window.close === "function") window.close();
+  log("done");${closeLine}
 })().catch((error) => console.log("[perf] error", (error && error.message) || error));
 `;
 }
@@ -155,9 +164,9 @@ function actionsCleanlyDone(smokeLog) {
 }
 
 /** 等应用在动作完成后自行退出；留出 6s 优雅关机宽限（高于 SHUTDOWN_TIMEOUT_MS=2.5s），不再盲等 30+ 秒。 */
-async function waitForSettle({ child, smokeLog, exitState, exitedPromise, startedAt }) {
+async function waitForSettle({ child, smokeLog, exitState, exitedPromise, startedAt, quitMs = SMOKE_QUIT_MS }) {
   const deadline = Date.now() + EXIT_TIMEOUT_MS;
-  const quitDeadline = startedAt + SMOKE_QUIT_MS + 8000;
+  const quitDeadline = startedAt + quitMs + 8000;
   let doneSince = null;
   let stoppedAfterDone = false;
   while (!exitState.exited && Date.now() < deadline) {
@@ -182,9 +191,9 @@ async function waitForSettle({ child, smokeLog, exitState, exitedPromise, starte
 
 // Keep executable input outside the packaged app. The harness owns a fresh
 // private user-data directory and discovers Chromium's ephemeral debug port.
-async function runPackagedActions(userData, source, state) {
+async function runPackagedActions(userData, source, state, smokeLog) {
   const portFile = path.join(userData, "DevToolsActivePort");
-  const deadline = Date.now() + 18000;
+  const deadline = Date.now() + 30000;
   let port;
   while (!state.exited && Date.now() < deadline) {
     const value = await fs.promises.readFile(portFile, "utf8").catch(() => "");
@@ -193,12 +202,22 @@ async function runPackagedActions(userData, source, state) {
     await sleep(100);
   }
   if (!port) throw new Error("未找到独立冒烟窗口的调试端口");
-  const browser = await require("playwright-core").chromium.connectOverCDP("http://127.0.0.1:" + port, { timeout: 6000 });
+  const browser = await require("playwright-core").chromium.connectOverCDP("http://127.0.0.1:" + port, { timeout: 10000 });
   try {
     const ctx = browser.contexts()[0];
-    const page = ctx.pages()[0] || await ctx.waitForEvent("page", { timeout: 5000 });
-    await page.waitForFunction(() => typeof globalThis.beginNewSession === "function", null, { timeout: 12000 });
+    const page = ctx.pages()[0] || await ctx.waitForEvent("page", { timeout: 10000 });
+    await page.waitForFunction(() => typeof globalThis.beginNewSession === "function", null, { timeout: 20000 });
     await page.evaluate(source);
+    // 等待主进程 console-message IPC 把 [perf] ctrl+n-warm / [perf] done 落盘后再关窗，
+    // 避免慢速 Intel Mac 上同 tick 关窗导致末尾日志丢失。
+    if (smokeLog) {
+      const flushDeadline = Date.now() + 3000;
+      while (!state.exited && Date.now() < flushDeadline && !actionsFinished(smokeLog)) {
+        await sleep(50);
+      }
+    } else {
+      await sleep(300);
+    }
     await page.close().catch(() => {});
   } finally { await browser.close(); }
 }
@@ -212,9 +231,10 @@ async function runOnce({ runtime, index, baseDir, keep }) {
   fs.mkdirSync(path.join(runDir, "udd"), { recursive: true });
   seedConfig(runDir, projectDir);
   const smokeLog = path.join(runDir, "smoke.log");
-  const env = benchmarkEnvironment(runDir, actionsSource(), SMOKE_QUIT_MS);
-
   const packaged = !runtime.args.includes(".");
+  const quitMs = packaged ? PACKAGED_SMOKE_QUIT_MS : SMOKE_QUIT_MS;
+  const env = benchmarkEnvironment(runDir, actionsSource({ closeWindow: !packaged }), quitMs);
+
   if (packaged) delete env.PI_DESKTOP_SMOKE_JS;
   const startedAt = Date.now();
   const child = spawn(runtime.command, [...runtime.args, ...(packaged ? ["--remote-debugging-port=0"] : []), `--user-data-dir=${path.join(runDir, "udd")}`], {
@@ -231,9 +251,9 @@ async function runOnce({ runtime, index, baseDir, keep }) {
     exitState.exited = true;
     resolve();
   }));
-  if (packaged) await runPackagedActions(path.join(runDir, "udd"), actionsSource(), exitState)
-    .catch(error => { stderr += error.message; });
-  const settle = await waitForSettle({ child, smokeLog, exitState, exitedPromise, startedAt });
+  if (packaged) await runPackagedActions(path.join(runDir, "udd"), actionsSource({ closeWindow: false }), exitState, smokeLog)
+    .catch(error => { stderr += (stderr ? "\n" : "") + error.message; });
+  const settle = await waitForSettle({ child, smokeLog, exitState, exitedPromise, startedAt, quitMs });
   const code = exitState.code === 0 || (settle.stoppedAfterDone && exitState.code === null) ? 0 : exitState.code;
   const lines = fs.existsSync(smokeLog) ? fs.readFileSync(smokeLog, "utf8").split("\n") : [];
   if (!keep) removeDir(runDir);
@@ -245,7 +265,8 @@ async function runOnce({ runtime, index, baseDir, keep }) {
   const domInteractive = firstMatch(lines, /\[perf\] dom-interactive (\d+)/);
   const ctrlN = firstMatch(lines, /\[perf\] ctrl\+n (\d+)/);
   const ctrlNWarm = firstMatch(lines, /\[perf\] ctrl\+n-warm (\d+)/);
-  const rendererErrors = lines.filter((line) => /\[renderer:\d\]/.test(line) && /error/i.test(line));
+  const rendererErrorLines = lines.filter((line) => /\[renderer:\d\]/.test(line) && /error/i.test(line));
+  const smokeTail = lines.filter((line) => line.trim()).slice(-12);
 
   return {
     exitCode: code,
@@ -255,8 +276,10 @@ async function runOnce({ runtime, index, baseDir, keep }) {
     channelAt,
     ctrlN: ctrlN ? Number(ctrlN[1]) : null,
     ctrlNWarm: ctrlNWarm ? Number(ctrlNWarm[1]) : null,
-    rendererErrors: rendererErrors.length,
-    stderr: stderr.trim().split("\n").slice(-3).join(" | "),
+    rendererErrors: rendererErrorLines.length,
+    rendererErrorLines,
+    smokeTail,
+    stderr: stderr.trim().split("\n").slice(-5).join(" | "),
   };
 }
 
@@ -283,14 +306,22 @@ async function main() {
   for (let index = 1; index <= options.runs; index += 1) {
     const result = await runOnce({ runtime, index, baseDir, keep: options.keep });
     runs.push(result);
-    const failed = result.channelAt == null || result.ctrlN == null;
+    const failed = result.exitCode !== 0 || result.channelAt == null || result.ctrlN == null || result.ctrlNWarm == null || result.rendererErrors > 0;
     process.stdout.write(
       `[perf-smoke] run ${index}: 窗口 ${format(result.windowAt)} · 页面就绪 ${format(result.readyAt)}` +
       ` · DOM 可交互 ${format(result.domInteractive)} · 频道就绪 ${format(result.channelAt)}` +
       ` · Ctrl+N ${format(result.ctrlN)} · Ctrl+N(热) ${format(result.ctrlNWarm)}` +
-      ` · 渲染错误 ${result.rendererErrors}${failed ? " · 不完整" : ""}\n`
+      ` · 渲染错误 ${result.rendererErrors} · 退出码 ${result.exitCode ?? "null"}${failed ? " · 不完整" : ""}\n`
     );
-    if (failed && result.stderr) process.stdout.write(`[perf-smoke]   stderr: ${result.stderr}\n`);
+    if (failed) {
+      if (result.stderr) process.stdout.write(`[perf-smoke]   stderr: ${result.stderr}\n`);
+      for (const line of (result.rendererErrorLines || []).slice(0, 5)) {
+        process.stdout.write(`[perf-smoke]   renderer-error: ${line}\n`);
+      }
+      if (result.smokeTail?.length) {
+        process.stdout.write(`[perf-smoke]   smoke.log tail:\n${result.smokeTail.map((l) => `[perf-smoke]     ${l}`).join("\n")}\n`);
+      }
+    }
   }
   if (!options.keep) removeDir(baseDir);
 

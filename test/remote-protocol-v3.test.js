@@ -15,7 +15,7 @@ const {
 } = require("../src/main/remote-crypto");
 const { RemoteDeviceRegistry } = require("../src/main/remote-devices");
 const { CommandDetails } = require("../src/main/remote-debug");
-const { mobileEvent, mobileTurnPhase, remoteBundle, appendMobileEvent } = require("../src/main/remote-view");
+const { mobileEvent, mobileTurnPhase, remoteBundle, remoteSettings, appendMobileEvent } = require("../src/main/remote-view");
 const { composerDefaults, createRemoteStart } = require("../src/main/remote-start");
 const { createRemoteChannels } = require("../src/main/remote-channels");
 
@@ -394,6 +394,7 @@ test("delta index, atomic switch_watch, session_meta_update, clientMsgId echo, a
   assert.equal("planMode" in metaMsg.payload.settings, false);
   assert.equal("fullAccess" in metaMsg.payload.settings, false);
   assert.equal("fastMode" in metaMsg.payload.settings, false);
+  assert.equal("swarmMode" in metaMsg.payload.settings, false);
 
   // Ephemeral read_file NEVER pollutes outbox, uses toDeviceId unicast, and compresses with v2!
   const outboxBefore = manager.outbox.length;
@@ -1047,4 +1048,206 @@ test("createRemoteStart launches and aligns phone-preferred kernel/model/thinkin
   assert.equal(spawned[0].opts.backend, "codex");
   assert.equal(spawned[0].opts.initialModelId, "gpt-5.4");
   assert.equal(spawned[0].opts.initialThinkingLevel, "high");
+});
+
+test("Antigravity ACP swarmMode projects strictly for antigravity-acp, exposes swarm tool labels, and routes set_acp_swarm_mode end-to-end", async () => {
+  // 1) remote-view projection & friendly tool labels.
+  const acpSettings = remoteSettings({ backend: "antigravity-acp", swarmMode: true });
+  assert.equal(acpSettings.swarmMode, true);
+  assert.equal(acpSettings.swarmModeSupported, true);
+  const codexSettings = remoteSettings({ backend: "codex", swarmMode: true });
+  assert.equal(codexSettings.swarmMode, false);
+  assert.equal(codexSettings.swarmModeSupported, false);
+  const piBundle = remoteBundle({ state: { backend: "pi", swarmMode: true }, messages: [] });
+  assert.equal(piBundle.state.swarmMode, false);
+  assert.equal(piBundle.state.swarmModeSupported, false);
+  const acpBundle = remoteBundle({ state: { backend: "antigravity-acp", swarmMode: true }, messages: [] });
+  assert.equal(acpBundle.state.swarmMode, true);
+  assert.equal(acpBundle.state.swarmModeSupported, true);
+  assert.deepEqual(mobileEvent({ type: "swarm_mode", enabled: true }), { type: "swarm_mode", enabled: true });
+  assert.deepEqual(mobileEvent({ type: "swarm_mode", enabled: false }), { type: "swarm_mode", enabled: false });
+
+  assert.equal(mobileTurnPhase({ type: "tool_execution_start", toolName: "swarm" }, "D:/repo", 1).label, "蜂群调度");
+  assert.equal(mobileTurnPhase({ type: "tool_execution_start", toolName: "post_message" }, "D:/repo", 2).label, "蜂群发帖");
+  assert.equal(mobileTurnPhase({ type: "tool_execution_start", toolName: "read_board" }, "D:/repo", 3).label, "读取蜂群板");
+  assert.equal(mobileTurnPhase({ type: "tool_execution_start", toolName: "swarm_wait" }, "D:/repo", 4).label, "等待蜂群回复");
+
+  // 2) sessionCommand validation strips extra fields and rejects invalid enabled.
+  assert.deepEqual(sessionCommand({ type: "set_acp_swarm_mode", enabled: true, extra: 1 }), { type: "set_acp_swarm_mode", enabled: true });
+  assert.deepEqual(sessionCommand({ type: "set_acp_swarm_mode", enabled: false }), { type: "set_acp_swarm_mode", enabled: false });
+  assert.throws(() => sessionCommand({ type: "set_acp_swarm_mode", enabled: "yes" }), /蜂群模式参数无效/);
+
+  // 3) remote-channels changeRemoteSetting routes set_acp_swarm_mode, notifies desktop active session, and rejects non-ACP or busy.
+  const model = { provider: "antigravity-acp", id: "gemini-4-neon", name: "Gemini 4 Neon", reasoning: true };
+  let busy = false;
+  let acpSwarmState = false;
+  const rendererEvents = [];
+  const acpChannel = {
+    sessionFile: "ag-swarm.jsonl",
+    cwd: "D:/repo",
+    backend: "antigravity-acp",
+    dead: false,
+    pendingUi: new Map(),
+    bundleCache: { value: null, revision: 1, invalidate() { this.revision += 1; this.value = null; } },
+    client: {
+      running: true,
+      acpState: { currentModel: model, currentThinking: "high", currentMode: "default", modes: [{ id: "default", name: "Default" }], thinkingLevels: ["low", "high"], models: [model], swarmMode: false },
+      sendCommand: async (cmd) => {
+        if (cmd.type === "set_acp_swarm_mode") {
+          acpSwarmState = cmd.enabled;
+          acpChannel.client.acpState.swarmMode = cmd.enabled;
+          return { success: true, data: { swarmMode: cmd.enabled } };
+        }
+        return { success: true };
+      },
+    },
+  };
+  const codexChannel = {
+    sessionFile: "codex-1.jsonl",
+    cwd: "D:/repo",
+    backend: "codex",
+    dead: false,
+    pendingUi: new Map(),
+    bundleCache: { value: { state: { sessionFile: "codex-1.jsonl", backend: "codex" } }, revision: 1, invalidate() { this.revision += 1; this.value = null; } },
+    client: { running: true, sendCommand: async () => ({ success: true }) },
+  };
+  const channels = createRemoteChannels({
+    pool: new Map([["ag-swarm.jsonl", acpChannel], ["codex-1.jsonl", codexChannel]]),
+    state: { activeKey: "ag-swarm.jsonl", maintenanceActive: false },
+    kernels: { googleModels: () => [model], codex: () => ({ models: [] }) },
+    isChannelBusy: () => busy,
+    spawnChannel: async () => { throw new Error("unexpected spawn"); },
+    disposeChannel: () => {},
+    getPreferredBackend: () => "antigravity-acp",
+    isFullAccess: () => false,
+    mountSessionHeadless: async () => { throw new Error("should resolve pooled channel"); },
+    runChannelOperation: (_ch, fn) => fn(),
+    syncSessionSettings: async (ch) => ({
+      ok: true,
+      stateResponse: {
+        success: true,
+        data: { sessionFile: ch.sessionFile, backend: ch.backend, model, acpMode: "default", swarmMode: acpSwarmState },
+      },
+    }),
+    channelBundle: async () => { throw new Error("should not rebuild full bundle"); },
+    sendToRenderer: (_ch, payload) => rendererEvents.push(payload),
+    now: () => 3000,
+  });
+
+  const enabledRes = await channels.changeRemoteSetting("ag-swarm.jsonl", { type: "set_acp_swarm_mode", enabled: true });
+  assert.equal(enabledRes.success, true);
+  assert.equal(enabledRes.data.swarmMode, true);
+  assert.equal(enabledRes.data.settings.swarmMode, true);
+  assert.equal(enabledRes.data.settings.swarmModeSupported, true);
+  assert.equal(rendererEvents.at(-1).type, "__remote_settings__");
+  assert.equal(rendererEvents.at(-1).swarmMode, true);
+  assert.equal(rendererEvents.at(-1).swarmOnly, true);
+
+  await assert.rejects(() => channels.changeRemoteSetting("codex-1.jsonl", { type: "set_acp_swarm_mode", enabled: true }), /不支持蜂群模式/);
+  busy = true;
+  await assert.rejects(() => channels.changeRemoteSetting("ag-swarm.jsonl", { type: "set_acp_swarm_mode", enabled: false }), /等待当前任务完成/);
+  busy = false;
+
+  // 4) RemoteControlManager snapshot capability, two-phone broadcast on set_acp_swarm_mode, and session_meta_update forwarding.
+  FakeSocket.instances.length = 0;
+  const sessions = [
+    { file: "ag-swarm.jsonl", cwd: "D:/repo", name: "ACP 蜂群会话", backend: "antigravity-acp", mtime: 50 },
+    { file: "codex-1.jsonl", cwd: "D:/repo", name: "Codex 会话", backend: "codex", mtime: 40 },
+  ];
+  const manager = new RemoteControlManager({
+    configStore: store(),
+    sendToRenderer: () => {},
+    getNavigation: async () => ({ projects: ["D:/repo"], sessions }),
+    listedSession: async (file) => sessions.find((s) => s.file === file) || null,
+    channelStates: () => sessions.map((s) => ({ file: s.file, cwd: s.cwd, backend: s.backend, busy: false, pendingUi: false, dead: false })),
+    pendingUiByFile: () => new Map(),
+    getSessionPendingUi: () => [],
+    mountSession: async (file) => ({
+      cwd: "D:/repo",
+      state: {
+        sessionFile: file,
+        backend: file === "ag-swarm.jsonl" ? "antigravity-acp" : "codex",
+        swarmMode: file === "ag-swarm.jsonl" ? acpSwarmState : false,
+        isStreaming: false,
+      },
+      messages: [],
+    }),
+    changeRemoteSetting: (file, cmd, allowed) => channels.changeRemoteSetting(file, cmd, allowed),
+    WebSocket: FakeSocket,
+    qrcode: { toDataURL: async () => "qr" },
+  });
+
+  manager.configure({ relayUrl: "ws://localhost:8080/remote-ws", webUrl: "http://localhost:8080/remote/" });
+  const status = await manager.startPairing();
+  const socket = FakeSocket.instances[0];
+  socket.emit("open");
+  const key = await importPairingKey(pairingFromUrl(status.pairUrl).secret);
+  await manager.onMessage(JSON.stringify({
+    type: "presence",
+    devices: [
+      { role: "desktop", deviceId: "desktop" },
+      { role: "mobile", deviceId: "ph-swarm-001" },
+      { role: "mobile", deviceId: "ph-swarm-002" },
+    ],
+  }));
+
+  await sendPhone(manager, key, { type: "hello_device", protocol: 3, lightSettings: true, capabilities: V3_CAPS, subscribeFile: "ag-swarm.jsonl" }, "ph-swarm-001");
+  await sendPhone(manager, key, { type: "hello_device", protocol: 3, lightSettings: true, capabilities: V3_CAPS, subscribeFile: "ag-swarm.jsonl" }, "ph-swarm-002");
+  const initialMsgs = await decodeSent(socket, key);
+  const acpSnap = initialMsgs.find((m) => m.payload.type === "session_snapshot" && m.payload.file === "ag-swarm.jsonl");
+  assert.equal(acpSnap.payload.swarmModeSupported, true);
+  assert.equal(acpSnap.payload.bundle.state.swarmMode, true);
+  assert.equal(acpSnap.payload.bundle.state.swarmModeSupported, true);
+
+  // Phone 1 disables swarm mode -> command_result returns updated state AND session_settings broadcasts to phone 2!
+  socket.sent.length = 0;
+  await sendPhone(manager, key, {
+    type: "command",
+    file: "ag-swarm.jsonl",
+    localId: "swarm-off",
+    command: { type: "set_acp_swarm_mode", enabled: false },
+  }, "ph-swarm-001");
+  const toggled = await decodeSent(socket, key);
+  const cmdRes = toggled.find((m) => m.payload.type === "command_result" && m.payload.localId === "swarm-off");
+  assert.equal(cmdRes.payload.response.success, true);
+  assert.equal(cmdRes.payload.response.data.swarmMode, false);
+  assert.equal(cmdRes.payload.response.data.settings.swarmMode, false);
+  assert.equal(cmdRes.payload.response.data.settings.swarmModeSupported, true);
+  const broadcastSettings = toggled.find((m) => m.payload.type === "session_settings" && m.payload.file === "ag-swarm.jsonl");
+  assert.ok(broadcastSettings, "expected session_settings broadcast to second watching device");
+  assert.equal(broadcastSettings.payload.settings.swarmMode, false);
+  assert.equal(broadcastSettings.payload.settings.swarmModeSupported, true);
+
+  // Desktop toggles swarm mode -> session_meta_update forwards swarmMode + swarmModeSupported to mobile.
+  socket.sent.length = 0;
+  manager.forwardChannelEvent({
+    sessionFile: "ag-swarm.jsonl",
+    cwd: "D:/repo",
+    backend: "antigravity-acp",
+    event: { type: "session_meta_update", swarmMode: true },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const metaSwarm = (await decodeSent(socket, key)).find((m) => m.payload.type === "session_meta_update");
+  assert.equal(metaSwarm.payload.settings.swarmMode, true);
+  assert.equal(metaSwarm.payload.settings.swarmModeSupported, true);
+
+  // Codex session snapshot reports swarmModeSupported: false and rejects set_acp_swarm_mode cleanly.
+  socket.sent.length = 0;
+  await sendPhone(manager, key, { type: "subscribe", file: "codex-1.jsonl" }, "ph-swarm-001");
+  const codexSnap = (await decodeSent(socket, key)).find((m) => m.payload.type === "session_snapshot" && m.payload.file === "codex-1.jsonl");
+  assert.equal(codexSnap.payload.swarmModeSupported, false);
+  assert.equal(codexSnap.payload.bundle.state.swarmModeSupported, false);
+
+  socket.sent.length = 0;
+  await sendPhone(manager, key, {
+    type: "command",
+    file: "codex-1.jsonl",
+    localId: "swarm-codex-fail",
+    command: { type: "set_acp_swarm_mode", enabled: true },
+  }, "ph-swarm-001");
+  const codexReject = (await decodeSent(socket, key)).find((m) => m.payload.type === "command_result" && m.payload.localId === "swarm-codex-fail");
+  assert.equal(codexReject.payload.response.success, false);
+  assert.match(codexReject.payload.response.error, /不支持蜂群模式/);
+
+  manager.stopPairing();
 });

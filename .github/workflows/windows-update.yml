@@ -524,10 +524,16 @@ jobs:
           fi
           node .github/scripts/desktop-release.js publish-windows "${args[@]}"
 
-  # Batch 2 (full/deps builds): finalize both Mac DMGs into latest.json and promote to Latest.
+  # Batch 2 (full/deps builds): finalize Mac DMGs into latest.json and promote to Latest.
   release-mac:
     needs: [fast-release, release, macos-arm64, macos-x64]
-    if: needs.release.outputs.published == 'true'
+    if: >-
+      always() &&
+      needs.release.result == 'success' &&
+      needs.release.outputs.published == 'true' &&
+      needs.macos-arm64.result != 'cancelled' &&
+      needs.macos-x64.result != 'cancelled' &&
+      (needs.macos-arm64.result == 'success' || needs.macos-x64.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -545,14 +551,36 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PI_GITHUB_UPDATE_SIGNING_KEY_PEM: ${{ secrets.PI_GITHUB_UPDATE_SIGNING_KEY_PEM }}
-        run: >-
-          node .github/scripts/desktop-release.js publish-installers
-          --tag="${{ needs.fast-release.outputs.tag }}"
-          --mac-arm64-size="${{ needs.macos-arm64.outputs.size }}"
-          --mac-arm64-sha256="${{ needs.macos-arm64.outputs.sha256 }}"
-          --mac-x64-size="${{ needs.macos-x64.outputs.size }}"
-          --mac-x64-sha256="${{ needs.macos-x64.outputs.sha256 }}"
-          --promote-latest=true
+        run: |
+          set -euo pipefail
+          promote=true
+          if [ "${{ needs.macos-arm64.result }}" = "failure" ]; then
+            promote=false
+          fi
+          args=(
+            --tag="${{ needs.fast-release.outputs.tag }}"
+            --promote-latest="$promote"
+            --allow-partial-mac=true
+          )
+          if [ "${{ needs.macos-arm64.result }}" = "success" ] && [ -n "${{ needs.macos-arm64.outputs.size }}" ]; then
+            args+=(
+              --mac-arm64-size="${{ needs.macos-arm64.outputs.size }}"
+              --mac-arm64-sha256="${{ needs.macos-arm64.outputs.sha256 }}"
+            )
+          fi
+          if [ "${{ needs.macos-x64.result }}" = "success" ] && [ -n "${{ needs.macos-x64.outputs.size }}" ]; then
+            args+=(
+              --mac-x64-size="${{ needs.macos-x64.outputs.size }}"
+              --mac-x64-sha256="${{ needs.macos-x64.outputs.sha256 }}"
+            )
+          fi
+          node .github/scripts/desktop-release.js publish-installers "${args[@]}"
+          failed=()
+          [ "${{ needs.macos-arm64.result }}" = "failure" ] && failed+=("macos-arm64")
+          [ "${{ needs.macos-x64.result }}" = "failure" ] && failed+=("macos-x64")
+          if [ "${#failed[@]}" -gt 0 ]; then
+            echo "::warning title=Partial macOS release::Published available Mac installer(s) for ${{ needs.fast-release.outputs.tag }} (promote-latest=$promote), but failed job(s) need follow-up: ${failed[*]}"
+          fi
 
   # On-demand only: repack verified macOS .app bundles into ZIPs for the personal update feed.
   site-update:

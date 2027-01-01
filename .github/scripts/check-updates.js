@@ -700,3 +700,64 @@ test("findReleaseByTag locates draft releases and computeBackfillState checks bo
     needed: false,
   });
 });
+
+test("partial Mac backfill publishes available Windows + arm64 installers without dead x64 links and allows later x64 merge", async () => {
+  const winExe = { url: "pi-desktop-setup-win-x64.exe", size: 888, sha256: "11".repeat(32) };
+  const macArm64 = { url: "pi-desktop-mac-arm64.dmg", size: 700, sha256: "aa".repeat(32) };
+  const macX64 = { url: "pi-desktop-mac-x64.dmg", size: 680, sha256: "bb".repeat(32) };
+  const deltaOnly = signManifest({
+    version: "1.5.51",
+    platform: "win32",
+    arch: "x64",
+    packageType: "app-files",
+    notes: "单架构回填测试",
+    url: "patch-1.5.51.zip",
+    size: 123456,
+    sha256: "cd".repeat(32),
+    delta: {
+      url: "patch-1.5.51.zip",
+      size: 123456,
+      sha256: "cd".repeat(32),
+      base: { version: "1.5.49", assetId: 981840044, size: 129796644, sha256: "ef".repeat(32) },
+    },
+  }, privateKey);
+
+  // Strict default still requires both Mac architectures.
+  assert.throws(() => mergeInstallerMetadata(deltaOnly, { win: winExe, macArm64 }), /Both macOS/);
+
+  // Partial backfill merges Windows EXE + arm64 DMG cleanly without emitting a broken x64 link.
+  const partialMerged = mergeInstallerMetadata(deltaOnly, { win: winExe, macArm64, allowPartialMac: true });
+  const partialSigned = signManifest(partialMerged, privateKey);
+  assert.deepEqual(installerFiles(partialSigned, { allowPartialMac: true }), [winExe, macArm64]);
+  const partialNotes = releaseNotes(partialSigned);
+  assert.match(partialNotes, /pi-desktop-setup-win-x64\.exe/);
+  assert.match(partialNotes, /pi-desktop-mac-arm64\.dmg/);
+  assert.doesNotMatch(partialNotes, /pi-desktop-mac-x64\.dmg/);
+  assert.match(partialNotes, /另一 Mac 架构安装包待补充/);
+
+  // darwin-arm64 sees v1.5.51 immediately while darwin-x64 safely falls back to v1.5.49.
+  const prevFull = signManifest({
+    ...manifest,
+    version: "1.5.49",
+    url: "app-1.5.49.zip",
+    installer: winExe,
+    macos: { arm64: macArm64, x64: macX64 },
+  }, privateKey);
+  const manifests = { 201: partialSigned, 100: prevFull };
+  const asset = (id, name, size) => ({ id, name, size, state: "uploaded" });
+  const releases = [
+    { tag_name: "v1.5.51", assets: [asset(201, "latest.json", 800), asset(202, "patch-1.5.51.zip", 123456), asset(203, winExe.url, 888), asset(204, macArm64.url, 700)] },
+    { tag_name: "v1.5.49", assets: [asset(100, "latest.json", 800), asset(101, "app-1.5.49.zip", 420), asset(102, macArm64.url, 700), asset(103, macX64.url, 680)] },
+  ];
+  const fetchFn = async (url) => Response.json(url.includes("?") ? releases : manifests[url.split("/").pop()]);
+  assert.equal((await githubCandidate({ platform: "darwin", arch: "arm64", publicKey, credential: () => null, fetchFn })).manifest.version, "1.5.51");
+  assert.equal((await githubCandidate({ platform: "darwin", arch: "x64", publicKey, credential: () => null, fetchFn })).manifest.version, "1.5.49");
+
+  // Follow-up x64-only backfill completes the dual-arch manifest and clears the partial notice.
+  const completed = signManifest(mergeInstallerMetadata(partialSigned, { macX64, allowPartialMac: true }), privateKey);
+  assert.deepEqual(installerFiles(completed), [winExe, macArm64, macX64]);
+  const completedNotes = releaseNotes(completed);
+  assert.match(completedNotes, /pi-desktop-mac-arm64\.dmg/);
+  assert.match(completedNotes, /pi-desktop-mac-x64\.dmg/);
+  assert.doesNotMatch(completedNotes, /待补充/);
+});

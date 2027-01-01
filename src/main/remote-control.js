@@ -49,7 +49,7 @@ const MAX_PATH_CHARS = 1024;
 const IMMEDIATE_EVENTS = new Set(["agent_start", "agent_settled", "extension_ui_request", "__rpc_exit__"]);
 const REMOTE_ACTIONS = new Set(["switch_project", "switch_session", "new_session", "edit_message", "read_file", "download_file"]);
 // 手机可以在任意会话上直接执行的命令，均按会话文件定向路由。
-const SESSION_COMMANDS = new Set(["prompt", "steer", "abort", "extension_ui_response", "set_model", "set_thinking_level", "set_fast_mode", "set_plan_mode", "set_codex_permission", "set_acp_mode", "set_full_access", "agents_list", "agent_control", "history"]);
+const SESSION_COMMANDS = new Set(["prompt", "steer", "abort", "extension_ui_response", "set_model", "set_thinking_level", "set_fast_mode", "set_plan_mode", "set_codex_permission", "set_acp_mode", "set_acp_swarm_mode", "set_full_access", "agents_list", "agent_control", "history"]);
 
 const messageOf = (error) => errorText(error || "未知错误");
 
@@ -248,6 +248,10 @@ function sessionCommand(command, pendingUi) {
     if (typeof command.enabled !== "boolean" || typeof command.modelId !== "string" || !command.modelId)
       throw new TypeError("速度设置无效");
     return { type: command.type, enabled: command.enabled, modelId: command.modelId };
+  }
+  if (command.type === "set_acp_swarm_mode") {
+    if (typeof command.enabled !== "boolean") throw new TypeError("蜂群模式参数无效");
+    return { type: command.type, enabled: command.enabled };
   }
   if (command.type === "set_thinking_level") {
     if (typeof command.level !== "string" || !command.level) throw new TypeError("远程思考级别无效");
@@ -1258,14 +1262,17 @@ class RemoteControlManager {
 
   /** Serialize only the mobile view, including the same capabilities for new and existing sessions. */
   snapshotPayload(file, bundle, error = "", options = null) {
+    const view = remoteBundle(bundle, this.commandDetails.history(file, bundle?.cwd), options);
+    const swarmModeSupported = !!this.changeRemoteSetting && view?.state?.backend === "antigravity-acp";
     return {
       type: "session_snapshot",
       file,
-      bundle: remoteBundle(bundle, this.commandDetails.history(file, bundle?.cwd), options),
+      bundle: view,
       fileUploads: !!this.uploads,
       steerAttachments: true,
       composerTools: !!this.composerTools,
       planModeSupported: !!this.changeRemoteSetting,
+      swarmModeSupported,
       fullAccessSupported: !!this.setFullAccess,
       interactions: this.sessionPending(file),
       error,
@@ -1306,7 +1313,12 @@ class RemoteControlManager {
         model: previewModel,
         isStreaming: false,
         thinkingLevel: previewModel ? (defaults.effort || "off") : "off",
-        ...(backend === "antigravity-acp" ? { acpMode: defaults.acpMode, acpModes } : {}),
+        ...(backend === "antigravity-acp" ? {
+          acpMode: defaults.acpMode,
+          acpModes,
+          swarmMode: header?.swarmMode === true || header?.lastSwarmMode === true,
+          swarmModeSupported: true,
+        } : {}),
       },
       history: {
         revision: page.revision,
@@ -1342,7 +1354,10 @@ class RemoteControlManager {
         type: "session_ready",
         file,
         settings: remoteSettings(bundle.state, bundle.thinkingLevels),
-        capabilities: { forkSupported: effectiveBackend === "pi" },
+        capabilities: {
+          forkSupported: effectiveBackend === "pi",
+          swarmModeSupported: !!this.changeRemoteSetting && effectiveBackend === "antigravity-acp",
+        },
         interactions: this.sessionPending(file),
         ...(Array.isArray(view?.models) ? { models: view.models } : {}),
         ...(view?.providerNames ? { providerNames: view.providerNames } : {}),
@@ -1847,13 +1862,16 @@ class RemoteControlManager {
       }
       let response;
       const agent = ["agents_list", "agent_control"].includes(command.type);
-      const setting = ["set_model", "set_thinking_level", "set_fast_mode", "set_plan_mode", "set_codex_permission", "set_acp_mode"].includes(command.type);
+      const setting = ["set_model", "set_thinking_level", "set_fast_mode", "set_plan_mode", "set_codex_permission", "set_acp_mode", "set_acp_swarm_mode"].includes(command.type);
       if (withTool && !allowed()) return;
       const fullAccess = command.type === "set_full_access";
       if ((agent || setting || fullAccess) && !allowed()) throw new Error("请在已配对设备上打开目标会话");
       if (command.type === "set_fast_mode" && (!this.changeRemoteSetting
           || !this.deviceRegistry.allowed(payload.deviceId) || !this.deviceSubs.get(payload.deviceId)?.has(file)))
         throw new Error("请在已配对的手机上打开支持快速模式的会话");
+      if (command.type === "set_acp_swarm_mode" && (!this.changeRemoteSetting
+          || !this.deviceRegistry.allowed(payload.deviceId) || !this.deviceSubs.get(payload.deviceId)?.has(file)))
+        throw new Error("请在已配对的手机上打开支持蜂群模式的会话");
       if (command.type === "history") {
         if (!this.readOlderPage) throw new Error("桌面端暂不支持加载更多历史消息");
         const page = await this.readOlderPage(file, command.cursor);
@@ -2093,13 +2111,18 @@ class RemoteControlManager {
         return;
       }
       if (mirror || watching) {
-        const rawSettings = event.settings || (event.model || event.thinkingLevel || event.acpMode
+        const effectiveBackend = event.backend || event.settings?.backend || backend;
+        const rawSettings = event.settings || (event.model || event.thinkingLevel !== undefined || event.acpMode !== undefined || event.swarmMode !== undefined
           ? {
             ...(event.backend ? { backend: event.backend } : {}),
             ...(event.model ? { model: event.model } : {}),
             ...(event.thinkingLevel !== undefined ? { thinkingLevel: event.thinkingLevel } : {}),
             ...(event.acpMode !== undefined ? { acpMode: event.acpMode } : {}),
             ...(Array.isArray(event.acpModes) ? { acpModes: event.acpModes } : {}),
+            ...(event.swarmMode !== undefined ? {
+              swarmMode: event.swarmMode === true && effectiveBackend === "antigravity-acp",
+              swarmModeSupported: effectiveBackend === "antigravity-acp",
+            } : {}),
           }
           : null);
         const settings = rawSettings ? remoteSettings(rawSettings, event.thinkingLevels, { partial: true }) : null;

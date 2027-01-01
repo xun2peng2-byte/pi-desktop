@@ -329,6 +329,13 @@ function isGenericSessionTitle(title) {
   return !text || text === "(empty session)";
 }
 
+function canonicalSessionKey(file) {
+  if (typeof file !== "string" || !file) return "";
+  if (file.startsWith("ephemeral-")) return file;
+  const resolved = path.resolve(file);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
 /** 合并内存池中已启动（含正在运行或已发送消息但尚未落盘）的会话，同时排除未触碰的 prepared 草稿。 */
 function mergeLivePoolSessions(diskSessions, channelManager, now = Date.now) {
   const list = Array.isArray(diskSessions) ? diskSessions : [];
@@ -337,36 +344,47 @@ function mergeLivePoolSessions(diskSessions, channelManager, now = Date.now) {
   const runningList = typeof channelManager.poolStatus === "function" ? (channelManager.poolStatus() || []) : [];
   if (!channelStates.length && !runningList.length) return list;
 
-  const pool = channelManager.pool instanceof Map ? channelManager.pool : null;
-  const runningByFile = new Map();
-  for (const run of runningList) {
-    if (run && typeof run.file === "string" && run.file && !run.file.startsWith("ephemeral-")) {
-      runningByFile.set(run.file, run);
+  const poolByKey = new Map();
+  if (channelManager.pool instanceof Map) {
+    for (const [key, ch] of channelManager.pool.entries()) {
+      const canonical = canonicalSessionKey(ch?.sessionFile || key);
+      if (canonical && !canonical.startsWith("ephemeral-")) poolByKey.set(canonical, ch);
     }
   }
-  const stateByFile = new Map();
+  const runningByKey = new Map();
+  for (const run of runningList) {
+    if (run && typeof run.file === "string" && run.file && !run.file.startsWith("ephemeral-")) {
+      runningByKey.set(canonicalSessionKey(run.file), run);
+    }
+  }
+  const stateByKey = new Map();
   for (const chState of channelStates) {
     if (chState && typeof chState.file === "string" && chState.file && !chState.file.startsWith("ephemeral-") && !chState.dead) {
-      stateByFile.set(chState.file, chState);
+      stateByKey.set(canonicalSessionKey(chState.file), chState);
     }
   }
 
   const byFile = new Map();
   for (const session of list) {
-    if (session && typeof session.file === "string" && session.file) byFile.set(session.file, session);
+    if (session && typeof session.file === "string" && session.file) {
+      byFile.set(canonicalSessionKey(session.file), session);
+    }
   }
 
-  const candidateFiles = new Set([...stateByFile.keys(), ...runningByFile.keys()]);
+  const candidateKeys = new Set([...stateByKey.keys(), ...runningByKey.keys()]);
   let changed = false;
 
-  for (const file of candidateFiles) {
-    const chState = stateByFile.get(file) || null;
-    const run = runningByFile.get(file) || null;
-    const channel = pool ? (pool.get(file) || null) : null;
+  for (const fileKey of candidateKeys) {
+    const chState = stateByKey.get(fileKey) || null;
+    const run = runningByKey.get(fileKey) || null;
+    const channel = poolByKey.get(fileKey) || null;
     if (channel?.dead) continue;
 
+    const file = firstNonEmptyString(run?.file, chState?.file, channel?.sessionFile);
+    if (!file || file.startsWith("ephemeral-")) continue;
+
     const isBusy = !!(run || chState?.busy || chState?.pendingUi || channel?.streaming || channel?.promptPending);
-    const matchesMetaFile = !channel?.metaSessionFile || channel.metaSessionFile === file;
+    const matchesMetaFile = !channel?.metaSessionFile || canonicalSessionKey(channel.metaSessionFile) === fileKey;
     const liveSessionName = firstNonEmptyString(
       matchesMetaFile ? channel?.sessionTitle : null,
       channel?.client?.sessionName,
@@ -387,10 +405,13 @@ function mergeLivePoolSessions(diskSessions, channelManager, now = Date.now) {
       || (Array.isArray(channel?.client?.messages) && channel.client.messages.length > 0)
     );
 
-    // 未发消息的手机预备草稿（prepared）与全新空闲空白频道不进入会话列表。
-    if (chState?.prepared && !isBusy && !hasRecordedContent) continue;
+    // 未发消息的手机预备草稿（prepared）与全新空闲空白频道不进入会话列表（即使内核已写出头信息到磁盘）。
+    if (chState?.prepared && !isBusy && !hasRecordedContent) {
+      if (byFile.delete(fileKey)) changed = true;
+      continue;
+    }
 
-    const existing = byFile.get(file);
+    const existing = byFile.get(fileKey);
     if (existing) {
       const nextMtime = isBusy
         ? Math.max(Number(existing.mtime) || 0, Number(run?.startedAt) || 0)
@@ -398,7 +419,7 @@ function mergeLivePoolSessions(diskSessions, channelManager, now = Date.now) {
       const fillTitle = isGenericSessionTitle(existing.title) && liveTitle ? liveTitle : null;
       const fillName = !existing.name && liveSessionName ? liveSessionName : null;
       if (nextMtime !== existing.mtime || fillTitle || fillName) {
-        byFile.set(file, {
+        byFile.set(fileKey, {
           ...existing,
           mtime: nextMtime,
           ...(fillName ? { name: fillName } : {}),
@@ -417,7 +438,7 @@ function mergeLivePoolSessions(diskSessions, channelManager, now = Date.now) {
       || (Number(channel?.lastActive) || 0)
       || now();
     const backend = firstNonEmptyString(run?.backend, chState?.backend, channel?.backend, channel?.client?.backend) || "pi";
-    byFile.set(file, {
+    byFile.set(fileKey, {
       file,
       id: channel?.sessionId || channel?.client?.sessionId || null,
       cwd,

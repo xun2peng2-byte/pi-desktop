@@ -79,4 +79,46 @@ public class SessionSettingsTest {
         conversation.snapshot(snapshot(new JSONObject().put("backend", "pi")));
         assertEquals("", conversation.permissionLabel());
     }
+
+    @Test public void parsesCachesAndResetsSwarmModeBackwardCompatibly() throws Exception {
+        Conversation conversation = new Conversation(new JSONObject().put("file", "acp.jsonl").put("backend", "antigravity-acp"));
+        // Legacy desktop omitting swarm fields keeps both false.
+        conversation.snapshot(snapshot(new JSONObject().put("backend", "antigravity-acp")));
+        assertFalse(conversation.swarmMode);
+        assertFalse(conversation.swarmModeSupported);
+
+        // Snapshot with swarmMode & swarmModeSupported enabled.
+        conversation.snapshot(snapshot(new JSONObject().put("backend", "antigravity-acp")
+                .put("swarmMode", true).put("swarmModeSupported", true)).put("swarmModeSupported", true));
+        assertTrue(conversation.swarmMode);
+        assertTrue(conversation.swarmModeSupported);
+
+        // SessionCache round-trips swarmMode & swarmModeSupported cleanly.
+        JSONObject cached = SessionCache.compactSnapshot(conversation);
+        Conversation restored = new Conversation(new JSONObject().put("file", "acp.jsonl"));
+        restored.snapshot(cached);
+        assertTrue(restored.swarmMode);
+        assertTrue(restored.swarmModeSupported);
+
+        // Live metaUpdate (nested settings & flat fields) and swarm_mode event update state in place.
+        conversation.metaUpdate(new JSONObject().put("settings", new JSONObject().put("swarmMode", false).put("swarmModeSupported", true)));
+        assertFalse(conversation.swarmMode);
+        assertTrue(conversation.swarmModeSupported);
+        conversation.metaUpdate(new JSONObject().put("swarmMode", true));
+        assertTrue(conversation.swarmMode);
+        conversation.event(new JSONObject().put("type", "swarm_mode").put("enabled", false));
+        assertFalse(conversation.swarmMode);
+
+        // sessionReady capabilities can set swarmModeSupported without clearing transcript.
+        conversation.sessionReady(new JSONObject()
+                .put("settings", new JSONObject().put("swarmMode", true).put("swarmModeSupported", true))
+                .put("capabilities", new JSONObject().put("swarmModeSupported", true)));
+        assertTrue(conversation.swarmMode);
+        assertTrue(conversation.swarmModeSupported);
+
+        // Switching to a non-ACP kernel resets both fields cleanly.
+        conversation.snapshot(snapshot(new JSONObject().put("backend", "codex").put("fastMode", true)));
+        assertFalse(conversation.swarmMode);
+        assertFalse(conversation.swarmModeSupported);
+    }
 }

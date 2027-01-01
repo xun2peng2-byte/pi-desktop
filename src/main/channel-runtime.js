@@ -19,12 +19,13 @@ const BUNDLE_MUTATING_COMMANDS = new Set([
   "set_fast_mode",
   "set_codex_permission",
   "set_acp_mode",
+  "set_acp_swarm_mode",
   "cycle_thinking_level",
   "set_session_name",
   "set_auto_compaction",
   "set_auto_retry",
 ]);
-const SESSION_SETTING_COMMANDS = new Set(["set_model", "set_thinking_level", "set_fast_mode", "set_codex_permission", "set_acp_mode"]);
+const SESSION_SETTING_COMMANDS = new Set(["set_model", "set_thinking_level", "set_fast_mode", "set_codex_permission", "set_acp_mode", "set_acp_swarm_mode"]);
 
 function commandSessionFile(command) {
   return command && typeof command.__sessionFile === "string" && command.__sessionFile
@@ -178,10 +179,13 @@ function createChannelRuntime(ctx) {
     const out = [];
     for (const ch of pool.values()) {
       if (!isChannelBusy(ch) || !ch.sessionFile || ch.sessionFile.startsWith("ephemeral-")) continue;
+      const activePhase = ch.runPhase && ch.runPhase !== "idle"
+        ? ch.runPhase
+        : (ch.promptPending || ch.client?.busy ? "starting" : "thinking");
       out.push({
         file: ch.sessionFile,
         cwd: ch.cwd,
-        phase: !ch.streaming && ch.backgroundTasks?.length ? "background" : ch.runPhase || (ch.promptPending ? "starting" : "thinking"),
+        phase: !ch.streaming && ch.backgroundTasks?.length ? "background" : activePhase,
         startedAt: ch.runStartedAt || ch.backgroundTasks?.[0]?.startedAt || null,
         title: channelTitleOf(ch),
         backend: channelBackendOf(ch),
@@ -190,18 +194,25 @@ function createChannelRuntime(ctx) {
     return out;
   }
 
-  function emitSessionsChanged(channel, { title = null, mtime = null } = {}) {
+  function emitSessionsChanged(channel, { title = null, name = null, mtime = null } = {}) {
     if (!channel || !channel.sessionFile || channel.sessionFile.startsWith("ephemeral-")) return;
     const file = channel.sessionFile;
     const cwd = channel.cwd || "";
     const backend = channelBackendOf(channel);
     const emit = () => {
+      const explicitName = typeof name === "string" && name.trim()
+        ? name.trim().slice(0, 120)
+        : (channel.sessionFile === file && typeof channel.sessionTitle === "string" && channel.sessionTitle.trim()
+          ? channel.sessionTitle.trim().slice(0, 120)
+          : "");
       const resolvedTitle = (typeof title === "string" && title.trim() ? title.trim().slice(0, 120) : "")
+        || explicitName
         || (channel.sessionFile === file ? channelTitleOf(channel) : "");
       sendToRenderer("pi:event", {
         type: "__sessions_changed__",
         file,
         cwd,
+        ...(explicitName ? { name: explicitName } : {}),
         title: resolvedTitle,
         backend,
         mtime: Number.isFinite(mtime) && mtime > 0 ? mtime : now(),
@@ -239,8 +250,14 @@ function createChannelRuntime(ctx) {
     channel.promptPendingTimer = setTimeout(() => {
       channel.promptPendingTimer = null;
       channel.promptPending = false;
-      channel.runPhase = "idle";
-      channel.runStartedAt = null;
+      if (!channel.streaming) {
+        if (channel.client?.busy) {
+          channel.runPhase = "starting";
+        } else {
+          channel.runPhase = "idle";
+          channel.runStartedAt = null;
+        }
+      }
       pushPoolStatus();
       getReapPool()();
     }, PROMPT_START_GRACE_MS);
@@ -266,7 +283,7 @@ function createChannelRuntime(ctx) {
   function enrichSessionMetaEvent(channel, event) {
     if (!event || event.type !== "session_meta_update") return event;
     const hasSettingField = !!(event.settings || event.model !== undefined || event.thinkingLevel !== undefined
-      || event.acpMode !== undefined || Array.isArray(event.acpModes) || Array.isArray(event.thinkingLevels));
+      || event.acpMode !== undefined || event.swarmMode !== undefined || Array.isArray(event.acpModes) || Array.isArray(event.thinkingLevels));
     if (!hasSettingField) return event;
     const acp = channel?.client?.acpState || null;
     const cachedBundle = channel?.bundleCache?.value || null;
@@ -282,6 +299,13 @@ function createChannelRuntime(ctx) {
     const fullAccess = typeof isFullAccess === "function" ? isFullAccess() === true : (base.fullAccess === true);
     const planMode = planModeStore && channel?.sessionFile ? !!planModeStore.isOn(channel.sessionFile) : !!base.planMode;
     const backend = event.backend || base.backend || channel?.backend || "pi";
+    const swarmMode = event.swarmMode !== undefined
+      ? !!event.swarmMode
+      : (base.swarmMode !== undefined
+        ? !!base.swarmMode
+        : (backend === "antigravity-acp"
+          ? !!(channel?.client?.swarmMode ?? cachedBundle?.state?.swarmMode)
+          : undefined));
     return {
       ...event,
       backend,
@@ -290,6 +314,7 @@ function createChannelRuntime(ctx) {
       ...(Array.isArray(thinkingLevels) ? { thinkingLevels } : {}),
       ...(acpMode !== undefined ? { acpMode } : {}),
       ...(Array.isArray(acpModes) ? { acpModes } : {}),
+      ...(swarmMode !== undefined ? { swarmMode } : {}),
       settings: {
         ...base,
         backend,
@@ -297,6 +322,7 @@ function createChannelRuntime(ctx) {
         ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
         ...(acpMode !== undefined ? { acpMode } : {}),
         ...(Array.isArray(acpModes) ? { acpModes } : {}),
+        ...(swarmMode !== undefined ? { swarmMode } : {}),
         planMode,
         fullAccess,
       },
@@ -374,6 +400,13 @@ function createChannelRuntime(ctx) {
       catch (error) { return { success: false, error: error.message }; }
       if (!targetFile) return { success: false, error: "请先打开对应会话。" };
       if (isChannelBusy(channel) || channel.pendingUi?.size) return { success: false, error: "请等本轮完成后再切换权限。" };
+    }
+    if (wireCommand?.type === "set_acp_swarm_mode") {
+      try { require("./desktop-policy").settingRequest(wireCommand, channel.backend || "pi"); }
+      catch (error) { return { type: "response", command: "set_acp_swarm_mode", success: false, error: error.message }; }
+      if (isChannelBusy(channel) || channel.pendingUi?.size) {
+        return { type: "response", command: "set_acp_swarm_mode", success: false, error: "请等本轮完成后再切换蜂群模式。" };
+      }
     }
 
     // 用户主动停止：立即冻结服务端运行态、阻止自动续跑/重启复活，并建立落盘等待栅栏。
@@ -587,11 +620,20 @@ function createChannelRuntime(ctx) {
           file: channel.sessionFile,
           acpMode: nextMode,
         });
+      } else if (response && response.success && wireCommand && wireCommand.type === "set_acp_swarm_mode") {
+        const enabled = typeof response.data?.swarmMode === "boolean"
+          ? response.data.swarmMode
+          : !!wireCommand.enabled;
+        forwardRemoteEvent(channel, {
+          type: "session_meta_update",
+          file: channel.sessionFile,
+          swarmMode: enabled,
+        });
       } else if (response && response.success && wireCommand && wireCommand.type === "set_session_name") {
         const title = response.data?.name || wireCommand.name || "";
         syncChannelMetaFile(channel);
         channel.sessionTitle = typeof title === "string" && title.trim() ? title.trim().slice(0, 120) : null;
-        emitSessionsChanged(channel, { title: channel.sessionTitle || "" });
+        emitSessionsChanged(channel, { title: channel.sessionTitle || "", name: channel.sessionTitle || "" });
         if (isChannelBusy(channel)) pushPoolStatus();
         forwardRemoteEvent(channel, {
           type: "session_meta_update",
@@ -788,7 +830,7 @@ function createChannelRuntime(ctx) {
       const nextTitle = msg.name || msg.title || msg.sessionName;
       if (typeof nextTitle === "string" && nextTitle.trim()) {
         channel.sessionTitle = nextTitle.trim().slice(0, 120);
-        emitSessionsChanged(channel, { title: channel.sessionTitle });
+        emitSessionsChanged(channel, { title: channel.sessionTitle, name: channel.sessionTitle });
         if (isChannelBusy(channel)) pushPoolStatus();
       }
     }
@@ -848,7 +890,13 @@ function createChannelRuntime(ctx) {
       }
     }
     // 增量只供流式 UI 使用；message_end/agent_settled 会使首屏缓存失效。
-    if (!msg || msg.type !== "message_update") channel.bundleCache.invalidate();
+    // 若适配器暴露实时轮次快照（liveTurn），已有/进行中的首屏缓存也须随 message_update 失效，
+    // 防止切走再切回时命中冻结的旧 liveTurn。
+    if (!msg || msg.type !== "message_update"
+      || (typeof channel.client?.getLiveTurnSnapshot === "function"
+        && (channel.bundleCache?.hasValue?.() || channel.bundleCache?.pending))) {
+      channel.bundleCache.invalidate();
+    }
     observeUsageEvent(channel, msg);
     let phaseChanged = isAbortedRunEvent ? false : updatePhaseForEvent(channel, msg);
     if (msg && msg.type === "agent_end") {

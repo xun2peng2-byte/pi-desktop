@@ -3758,12 +3758,13 @@ test("discoverProfiles promotes installed agy CLI to default profile and Termina
     },
   };
   try {
+    const inTempDir = (target) => typeof target === "string" && (target === dir || target.startsWith(dir + path.sep));
     const integration = new ShellIntegration({ fs, path, targetDir: path.join(dir, "si"), enabled: () => true });
     const manager = new TerminalManager({
       pty: fakePty,
       fs: {
         ...fs,
-        existsSync: (target) => winExisting.has(target) || fs.existsSync(target),
+        existsSync: (target) => winExisting.has(target) || (inTempDir(target) && fs.existsSync(target)),
         statSync: fs.statSync.bind(fs),
         mkdirSync: fs.mkdirSync.bind(fs),
         readFileSync: fs.readFileSync.bind(fs),
@@ -3795,7 +3796,7 @@ test("discoverProfiles promotes installed agy CLI to default profile and Termina
       pty: fakePty,
       fs: {
         ...fs,
-        existsSync: (target) => target === winAgy || target === "C:\\Windows\\System32\\cmd.exe" || fs.existsSync(target),
+        existsSync: (target) => target === winAgy || target === "C:\\Windows\\System32\\cmd.exe" || (inTempDir(target) && fs.existsSync(target)),
         statSync: fs.statSync.bind(fs),
       },
       path,

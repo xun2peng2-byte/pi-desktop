@@ -13,6 +13,7 @@ const { mergeLivePoolSessions, registerAgentIpc } = require("../src/main/agent-i
 const { isChannelBusy, isChannelIdle } = require("../src/main/channel-state");
 const { AntigravityAcpAdapter } = require("../src/main/antigravity-acp-client");
 const { AntigravityAcpHost } = require("../src/main/antigravity-acp-host");
+const { AsyncRevisionCache } = require("../src/main/async-revision-cache");
 const { SessionHistoryStore } = require("../src/main/session-history");
 
 function deferred() {
@@ -148,7 +149,22 @@ test("poolStatus carries title/backend and __sessions_changed__ waits for async 
   const changedAfterMeta = rendered.filter((e) => e.type === "__sessions_changed__");
   assert.equal(changedAfterMeta.length, 2);
   assert.equal(changedAfterMeta[1].title, "Fix Android remote visibility");
+  assert.equal(changedAfterMeta[1].name, "Fix Android remote visibility");
   assert.equal(changedAfterMeta[1].backend, "antigravity-acp");
+  assert.equal("name" in changedAfterPrompt[0], false);
+
+  // Explicit set_session_name also emits __sessions_changed__ with non-empty name.
+  client.sendCommand = async (cmd) => ({ type: "response", command: cmd.type, success: true, data: { name: "Explicit Rename" } });
+  const renameRes = await runtime.sendChannelCommand(channel, {
+    type: "set_session_name",
+    name: "Explicit Rename",
+    __sessionFile: sessionFile,
+  });
+  assert.equal(renameRes.success, true);
+  await new Promise((r) => setImmediate(r));
+  const changedAfterRename = rendered.filter((e) => e.type === "__sessions_changed__");
+  assert.equal(changedAfterRename.at(-1).name, "Explicit Rename");
+  assert.equal(changedAfterRename.at(-1).title, "Explicit Rename");
 
   // Rekeying channel to a different real session file clears stale title/snippet metadata.
   channel.sessionFile = "/sessions/next-session.jsonl";
@@ -542,4 +558,291 @@ test("AntigravityAcpAdapter exposes busy during lazyOpen _remoteSessionPromise, 
   await settled;
   assert.equal(client.busy, false);
   assert.equal(client.getLiveTurnSnapshot(), null);
+});
+
+test("background session/load does not mark ACP adapter busy, and poolStatus never leaks phase 'idle'", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-acp-bgload-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 4 }));
+  const resumeFile = path.join(root, "existing.jsonl");
+  fs.writeFileSync(
+    resumeFile,
+    JSON.stringify({ type: "session", version: 3, id: "acp-old", timestamp: "2027-01-01T00:00:00.000Z", cwd: root, acp: { backend: "antigravity-acp", sessionId: "acp-old" } }) + "\n",
+    "utf8",
+  );
+
+  const loadGate = deferred();
+  const fakeServer = new EventEmitter();
+  fakeServer.running = true;
+  fakeServer.agentInfo = { version: "1.0.0" };
+  fakeServer.agentCapabilities = { promptCapabilities: { image: true } };
+  fakeServer.authMethods = [];
+  fakeServer.start = async () => fakeServer;
+  fakeServer.stop = () => { fakeServer.running = false; };
+  fakeServer.notify = async () => {};
+  fakeServer.respond = async () => {};
+  fakeServer.respondError = async () => {};
+  fakeServer.request = async (method) => {
+    if (method === "session/load") {
+      await loadGate.promise;
+      return {
+        sessionId: "acp-old",
+        configOptions: [
+          { id: "model", category: "model", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon", name: "Neon" }] },
+          { id: "thought_level", category: "thought_level", currentValue: "high", options: [{ value: "high", name: "High" }] },
+          { id: "mode", category: "mode", currentValue: "default", options: [{ value: "default", name: "Default" }] },
+        ],
+      };
+    }
+    return {};
+  };
+
+  const host = new AntigravityAcpHost(() => fakeServer);
+  const antigravityAcp = {
+    cachedSnapshot: () => ({
+      version: "1.0.0",
+      models: [{ provider: "antigravity-acp", id: "gemini-4-neon", name: "Neon", reasoning: true, levels: ["high"] }],
+      modes: [{ id: "default", name: "Default" }],
+      thinkingLevels: ["high"],
+    }),
+  };
+  const client = new AntigravityAcpAdapter({
+    sessionsRoot: root,
+    antigravityDataDir: root,
+    transcriptPollMs: 0,
+    acpHost: host,
+    antigravityAcp,
+    lazyOpen: true,
+  });
+  t.after(() => { client.stop(); host.dispose(); });
+
+  client.start({ cwd: root, resumeSessionFile: resumeFile });
+  await client.sendCommand({ type: "get_state" });
+  await new Promise((r) => setImmediate(r));
+  // Background session/load is in flight via _remoteSessionPromise, but adapter MUST NOT report busy!
+  assert.ok(client._remoteSessionPromise);
+  assert.equal(client.busy, false);
+
+  loadGate.resolve();
+  await client._remoteSessionPromise;
+  assert.equal(client.busy, false);
+
+  // poolStatus() must never emit phase "idle" even if runPhase was "idle" while client.busy is true.
+  const pool = new Map();
+  const ch = {
+    sessionFile: resumeFile,
+    cwd: root,
+    backend: "antigravity-acp",
+    streaming: false,
+    promptPending: false,
+    runPhase: "idle",
+    runStartedAt: 12345,
+    dead: false,
+    client: { busy: true },
+  };
+  pool.set(resumeFile, ch);
+  const runtime = createChannelRuntime({
+    pool,
+    state: { activeKey: null, currentCwd: root, maintenanceActive: false, navigationSeq: 0 },
+    usageStore: { observeEvent() {} },
+    isChannelBusy,
+    isChannelIdle,
+    rememberLastSelectedModel() {},
+    rememberChannelSettings() {},
+    detectPrematureEnd: () => ({ trigger: false }),
+    continuePrompt: () => "",
+    restartContinuePrompt: () => "",
+    canScheduleRecovery: () => false,
+    autoContinueMax: 0,
+    sendToRenderer() {},
+    smokeLog() {},
+    onChannelEvent() {},
+    now: () => 12345,
+    runChannelOperation: (_c, op) => op(),
+    clearPendingUi() {},
+    getReapPool: () => () => {},
+    getEnsureSpare: () => () => {},
+    getReleaseSpareIfRedundant: () => () => {},
+  });
+  const running = runtime.poolStatus();
+  assert.equal(running.length, 1);
+  assert.equal(running[0].phase, "starting");
+  assert.equal(running[0].startedAt, 12345);
+});
+
+test("bundleCache invalidates on liveTurn message_update and buildChannelBundle re-reads history to avoid torn snapshot", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-bundle-torn-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const sessionFile = path.join(dir, "acp-torn.jsonl");
+  fs.writeFileSync(
+    sessionFile,
+    [
+      JSON.stringify({ type: "session", version: 3, id: "s1", timestamp: "2027-01-01T00:00:00.000Z", cwd: dir, acp: { backend: "antigravity-acp", sessionId: "s1" } }),
+      JSON.stringify({ type: "message", id: "m1", parentId: null, timestamp: "2027-01-01T00:00:01.000Z", message: { role: "user", content: "hi", timestamp: 1001 } }),
+    ].join("\n") + "\n",
+    "utf8",
+  );
+
+  // 1) channel-runtime invalidates bundleCache on message_update only when cached/pending on liveTurn adapter.
+  const bundleCache = new AsyncRevisionCache({ maxAgeMs: 30000 });
+  const pool = new Map();
+  const channel = {
+    cwd: dir,
+    backend: "antigravity-acp",
+    sessionFile,
+    streaming: true,
+    promptPending: false,
+    runPhase: "responding",
+    runStartedAt: 1000,
+    dead: false,
+    pendingUi: new Map(),
+    bundleCache,
+    client: {
+      streaming: true,
+      getLiveTurnSnapshot: () => ({ phase: "responding", assistantMessage: { role: "assistant", content: [{ type: "text", text: "step 2" }], timestamp: 3000 }, activeTools: [] }),
+    },
+  };
+  pool.set(sessionFile, channel);
+  const runtime = createChannelRuntime({
+    pool,
+    state: { activeKey: null, currentCwd: dir, maintenanceActive: false, navigationSeq: 0 },
+    usageStore: { observeEvent() {} },
+    isChannelBusy,
+    isChannelIdle,
+    rememberLastSelectedModel() {},
+    rememberChannelSettings() {},
+    detectPrematureEnd: () => ({ trigger: false }),
+    continuePrompt: () => "",
+    restartContinuePrompt: () => "",
+    canScheduleRecovery: () => false,
+    autoContinueMax: 0,
+    sendToRenderer() {},
+    smokeLog() {},
+    onChannelEvent() {},
+    now: () => 2000,
+    runChannelOperation: (_c, op) => op(),
+    clearPendingUi() {},
+    getReapPool: () => () => {},
+    getEnsureSpare: () => () => {},
+    getReleaseSpareIfRedundant: () => () => {},
+  });
+
+  const revEmpty = bundleCache.revision;
+  runtime.forwardChannelEvent(channel, { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "a" } });
+  assert.equal(bundleCache.revision, revEmpty);
+
+  await bundleCache.get(async () => ({ cached: true }));
+  assert.equal(bundleCache.hasValue(), true);
+  const revCached = bundleCache.revision;
+  runtime.forwardChannelEvent(channel, { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "b" } });
+  assert.equal(bundleCache.revision, revCached + 1);
+  assert.equal(bundleCache.hasValue(), false);
+
+  // 2) buildChannelBundle re-reads history if bundleCache invalidated while slow RPCs were in flight.
+  const historyStore = new SessionHistoryStore();
+  const statsGate = deferred();
+  let snapshotStep = "step 1";
+  channel.client.sendCommand = async (cmd) => {
+    switch (cmd.type) {
+      case "get_session_stats":
+        await statsGate.promise;
+        return { success: true, data: { totalMessages: 2 } };
+      case "get_available_thinking_levels": return { success: true, data: { levels: ["off"] } };
+      case "get_available_models": return { success: true, data: { models: [] } };
+      case "get_commands": return { success: true, data: { commands: [] } };
+      default: return { success: true, data: {} };
+    }
+  };
+  channel.client.getLiveTurnSnapshot = () => ({
+    phase: "responding",
+    assistantMessage: { role: "assistant", content: [{ type: "text", text: snapshotStep }], timestamp: 3000 },
+    activeTools: [],
+  });
+
+  const { buildChannelBundle } = createChannelBundleBuilder({
+    fs,
+    historyStore,
+    readModelsConfig: () => ({ providers: {} }),
+  });
+
+  const bundlePromise = buildChannelBundle(channel, {
+    success: true,
+    data: { sessionFile, sessionId: "s1", isStreaming: true, backend: "antigravity-acp" },
+  });
+  // Wait for first initialChannelHistory read (1 message), then finalize step 1 onto disk and bump revision.
+  await new Promise((r) => setTimeout(r, 20));
+  fs.appendFileSync(
+    sessionFile,
+    JSON.stringify({ type: "message", id: "m2", parentId: "m1", timestamp: "2027-01-01T00:00:02.000Z", message: { role: "assistant", content: [{ type: "text", text: "step 1 done" }], timestamp: 2000 } }) + "\n",
+    "utf8",
+  );
+  snapshotStep = "step 2 in-flight";
+  bundleCache.invalidate();
+  statsGate.resolve();
+
+  const bundle = await bundlePromise;
+  assert.equal(bundle.messages.length, 2);
+  assert.equal(bundle.messages[1].content[0].text, "step 1 done");
+  assert.equal(bundle.liveTurn.assistantMessage.content[0].text, "step 2 in-flight");
+});
+
+test("mergeLivePoolSessions strips disk-backed untouched prepared drafts and normalizes Windows paths", () => {
+  const preparedDiskFile = process.platform === "win32" ? "D:\\sessions\\prepared-on-disk.jsonl" : "/sessions/prepared-on-disk.jsonl";
+  const activeDiskFile = process.platform === "win32" ? "D:\\sessions\\win-case.jsonl" : "/sessions/win-case.jsonl";
+  const activePoolFile = process.platform === "win32" ? "d:/sessions/WIN-CASE.jsonl" : "/sessions/win-case.jsonl";
+
+  const diskSessions = [
+    { file: preparedDiskFile, id: "prep-1", cwd: "D:\\proj", timestamp: "2027-01-01T00:00:00.000Z", backend: "pi", name: null, title: "(empty session)", mtime: 5000, size: 120 },
+    { file: activeDiskFile, id: "win-1", cwd: "D:\\proj", timestamp: "2027-01-01T00:00:00.000Z", backend: "antigravity-acp", name: null, title: "(empty session)", mtime: 1000, size: 400 },
+  ];
+
+  const pool = new Map([
+    [preparedDiskFile, { sessionFile: preparedDiskFile, cwd: "D:\\proj", backend: "pi", remoteOnly: true, freshEmpty: true, preparedFor: "phone-1", streaming: false, promptPending: false, client: { messages: [] } }],
+    [activePoolFile, { sessionFile: activePoolFile, cwd: "D:\\proj", backend: "antigravity-acp", streaming: true, runStartedAt: 9000, sessionTitle: "Normalized Title", metaSessionFile: activePoolFile }],
+  ]);
+
+  const channelManager = {
+    pool,
+    channelStates: () => [
+      { file: preparedDiskFile, cwd: "D:\\proj", backend: "pi", remoteDraft: true, prepared: true, busy: false, pendingUi: false, dead: false, active: false },
+      { file: activePoolFile, cwd: "D:\\proj", backend: "antigravity-acp", remoteDraft: true, prepared: false, busy: true, pendingUi: false, dead: false, active: false },
+    ],
+    poolStatus: () => [
+      { file: activePoolFile, cwd: "D:\\proj", phase: "tool", startedAt: 9000, title: "Normalized Title", backend: "antigravity-acp" },
+    ],
+  };
+
+  const merged = mergeLivePoolSessions(diskSessions, channelManager, () => 9500);
+  // Untouched disk-backed prepared draft must be stripped; Windows casing/slash variant must merge without duplicates.
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].file, activeDiskFile);
+  assert.equal(merged[0].mtime, 9000);
+  assert.equal(merged[0].title, "Normalized Title");
+  assert.equal(merged[0].name, "Normalized Title");
+});
+
+test("remote-view and remote-control propagate ACP swarmMode visibility cleanly without leaking to non-ACP sessions", () => {
+  const { remoteBundle, remoteSettings, mobileTurnPhase } = require("../src/main/remote-view");
+
+  const acpView = remoteBundle({
+    cwd: "D:/proj",
+    state: { sessionFile: "acp.jsonl", backend: "antigravity-acp", swarmMode: true, isStreaming: false },
+    messages: [],
+  });
+  assert.equal(acpView.state.swarmMode, true);
+  assert.equal(acpView.state.swarmModeSupported, true);
+
+  const nonAcpView = remoteBundle({
+    cwd: "D:/proj",
+    state: { sessionFile: "pi.jsonl", backend: "pi", swarmMode: true, isStreaming: false },
+    messages: [],
+  });
+  assert.equal(nonAcpView.state.swarmMode, false);
+  assert.equal(nonAcpView.state.swarmModeSupported, false);
+
+  assert.deepEqual(
+    remoteSettings({ backend: "antigravity-acp", swarmMode: false }, undefined, { partial: true }),
+    { backend: "antigravity-acp", swarmMode: false, swarmModeSupported: true },
+  );
+  assert.equal(mobileTurnPhase({ type: "tool_execution_start", toolName: "swarm" }, "D:/proj", 10).label, "蜂群调度");
+  assert.equal(mobileTurnPhase({ type: "tool_execution_start", toolName: "swarm_wait" }, "D:/proj", 11).label, "等待蜂群回复");
 });
