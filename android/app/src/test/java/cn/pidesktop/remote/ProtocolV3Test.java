@@ -726,4 +726,299 @@ public class ProtocolV3Test {
         JSONObject removedActive = SessionCache.applyIndexDelta(updated, obj("revision", 4, "removed", new JSONArray().put("b.jsonl")));
         assertEquals("", removedActive.optString("activeFile"));
     }
+
+    @Test public void happyEyeballsPlansLanAndCellularAndPipelinedHelloDevice() throws Exception {
+        String lan1 = "ws://192.168.1.42:8787/pi-desktop/remote-ws";
+        String lan2 = "ws://10.0.0.8:8787/pi-desktop/remote-ws";
+        String pub = "wss://sub.superlower.bond/pi-desktop/remote-ws";
+        List<String> relays = List.of(lan1, lan2, pub);
+
+        assertTrue(Wire.Host.isLanRelayUrl(lan1));
+        assertTrue(Wire.Host.isLanRelayUrl("ws://127.0.0.1:8787/ws"));
+        assertFalse(Wire.Host.isLanRelayUrl(pub));
+        assertFalse(Wire.Host.isLanRelayUrl("ws://example.invalid/ws"));
+
+        // Wi-Fi/LAN allowed: primary is LAN, stagger fallback is public wss://.
+        List<String> wifiPlan = Relay.planEndpoints(relays, true, "");
+        assertEquals(List.of(lan1, lan2, pub), wifiPlan);
+        assertEquals(pub, Relay.staggerPublicFallback(wifiPlan));
+
+        // Remembered public winner moves first and does not stagger another public fallback.
+        List<String> rememberedPub = Relay.planEndpoints(relays, true, pub);
+        assertEquals(pub, rememberedPub.get(0));
+        assertNull(Relay.staggerPublicFallback(rememberedPub));
+
+        // Cellular-only: skips private LAN ws:// candidates immediately (zero 8s blackhole).
+        List<String> cellPlan = Relay.planEndpoints(relays, false, lan1);
+        assertEquals(List.of(pub), cellPlan);
+        assertNull(Relay.staggerPublicFallback(cellPlan));
+
+        // LAN-only pairing on cellular still falls back to the only configured endpoints.
+        List<String> lanOnlyPlan = Relay.planEndpoints(List.of(lan1), false, "");
+        assertEquals(List.of(lan1), lanOnlyPlan);
+
+        // Pipelined hello_device merges startup hints cleanly.
+        JSONObject hints = obj("wantIndex", true, "indexRevision", 7, "lastEpoch", "ep-1",
+                "subscribeFile", "chat-1.jsonl", "lastSeq", 42L);
+        JSONObject hello = Relay.buildHelloDevice(hints, "Pixel 9", "15");
+        assertEquals("hello_device", hello.getString("type"));
+        assertEquals(3, hello.getInt("protocol"));
+        assertEquals(7, hello.getInt("indexRevision"));
+        assertEquals("ep-1", hello.getString("lastEpoch"));
+        assertEquals("chat-1.jsonl", hello.getString("subscribeFile"));
+        assertEquals(42L, hello.getLong("lastSeq"));
+        assertEquals("deflate", hello.getJSONObject("capabilities").getString("compress"));
+        assertEquals("Android 15", hello.getString("platform"));
+    }
+
+    @Test public void relaySeqIgnoresEphemeralAndOmittedSeqAndHandlesChunkedCatchup() {
+        assertEquals(10L, Relay.nextRelaySeq(10L, obj("type", "data", "ephemeral", true, "relaySeq", 99)));
+        assertEquals(10L, Relay.nextRelaySeq(10L, obj("type", "data")));
+        assertEquals(10L, Relay.nextRelaySeq(10L, obj("type", "data", "relaySeq", 0)));
+        assertEquals(10L, Relay.nextRelaySeq(10L, obj("type", "data", "relaySeq", 5)));
+        assertEquals(11L, Relay.nextRelaySeq(10L, obj("type", "data", "relaySeq", 11)));
+
+        // Multiple chunked catchup frames before device_ready deliver in order with zero gaps.
+        final int[] gaps = {0};
+        final int[] refreshes = {0};
+        final java.util.List<Long> delivered = new java.util.ArrayList<>();
+        Relay.SyncTracker tracker = new Relay.SyncTracker("dev-chunk", new Relay.SyncTracker.Sink() {
+            @Override public void onOnline(JSONObject readyPayload, JSONObject caps, boolean pipelined, boolean sameEpoch) {}
+            @Override public void onRejected() {}
+            @Override public void onDeliver(JSONObject payload) { delivered.add(payload.optLong("seq")); }
+            @Override public void onScheduleGap(long sinceSeq, boolean desktopResync) { gaps[0]++; }
+            @Override public void onRefreshNow() { refreshes[0]++; }
+            @Override public void onSetCompressDeflate(boolean enabled) {}
+        });
+        tracker.onPayload(obj("type", "device_ready", "deviceId", "dev-chunk", "protocol", 3,
+                "epoch", "e2", "seq", 1, "capabilities", obj("resync", true)));
+        tracker.resetConnection();
+        // Chunk 1 (seq 2..31) + Chunk 2 (seq 32..61) -> 60 items across 2 catchup chunks.
+        for (long s = 2; s <= 61; s++) {
+            tracker.onCatchupMessage(obj("type", "events", "epoch", "e2", "seq", s));
+        }
+        tracker.onPayload(obj("type", "device_ready", "deviceId", "dev-chunk", "protocol", 3,
+                "epoch", "e2", "seq", 62, "capabilities", obj("resync", true)));
+        assertEquals(0, gaps[0]);
+        assertEquals(0, refreshes[0]);
+        assertEquals(60, delivered.size());
+        assertEquals(Long.valueOf(2L), delivered.get(0));
+        assertEquals(Long.valueOf(61L), delivered.get(59));
+    }
+
+    @Test public void wirePooledDeflateAndInflateHandlesRepeatedFramesEdgeSizesAndCorruption() throws Exception {
+        Wire sender = makeWire();
+        Wire receiver = makeWire();
+        sender.setCompressDeflate(true);
+
+        // Repeated v2 encrypt/decrypt exercises ThreadLocal Deflater/Inflater reset across varying sizes.
+        for (int i = 0; i < 40; i++) {
+            String body = ("line-" + i + ": compressible payload content for deflate level 1 pool test\n").repeat(20 + i);
+            JSONObject env = sender.encrypt(obj("type", "session_snapshot", "iter", i, "text", body));
+            assertEquals(2, env.getInt("v"));
+            assertEquals(1, env.getInt("z"));
+            JSONObject dec = receiver.decrypt(env);
+            assertNotNull(dec);
+            assertEquals(i, dec.getInt("iter"));
+            assertEquals(body, dec.getString("text"));
+        }
+
+        // Empty and tiny raw deflate/inflate round-trip via pooled Deflater/Inflater.
+        byte[] empty = new byte[0];
+        assertArrayEquals(empty, Wire.inflateRaw(Wire.deflateRaw(empty)));
+        byte[] small = Wire.utf8("a");
+        assertArrayEquals(small, Wire.inflateRaw(Wire.deflateRaw(small)));
+
+        // Truncated/corrupted compressed bytes throw GeneralSecurityException and leave pooled Inflater usable!
+        byte[] good = Wire.deflateRaw(Wire.utf8("valid payload after error ".repeat(80)));
+        byte[] truncated = Arrays.copyOf(good, Math.max(1, good.length / 2));
+        assertThrows(GeneralSecurityException.class, () -> Wire.inflateRaw(truncated));
+        assertEquals("valid payload after error ".repeat(80), Wire.string(Wire.inflateRaw(good)));
+    }
+
+    @Test public void commandUpdatesAndStopActivitiesUseDirtyTrackingWithoutBumpingHistoryVersion() {
+        Conversation c = new Conversation(obj("file", "a"));
+        c.snapshot(obj("bundle", obj("state", obj("backend", "pi"), "messages", new JSONArray())));
+        int baseVer = c.historyVersion;
+        c.event(obj("type", "tool_execution_start", "command",
+                obj("label", "编译", "ref", "job-1", "running", true, "revision", 0)));
+        c.event(obj("type", "message_end", "message", obj("role", "assistant", "content", "继续输出")));
+        // Updating non-tail command row records dirtyCommandRows without forcing historyVersion++ full DiffUtil.
+        c.event(obj("type", "tool_execution_update", "command",
+                obj("label", "编译", "ref", "job-1", "running", true, "revision", 1)));
+        assertEquals(baseVer, c.historyVersion);
+        assertTrue(c.dirtyCommandRows.contains(0));
+
+        c.dirtyCommandRows.clear();
+        c.event(obj("type", "agent_settled", "aborted", true));
+        assertEquals(baseVer, c.historyVersion);
+        assertTrue(c.dirtyCommandRows.contains(0));
+        assertTrue(c.rows.get(0).commands.steps().get(0).stopped());
+    }
+
+    @Test public void resumePolicyAndUrlAwareProbeTimeouts() {
+        assertEquals(Relay.PROBE_LAN_MS, Relay.probeTimeoutMs("ws://192.168.1.10:8787/pi-desktop/remote-ws"));
+        assertEquals(Relay.PROBE_LAN_MS, Relay.probeTimeoutMs("ws://127.0.0.1:8787/ws"));
+        assertEquals(Relay.PROBE_WAN_MS, Relay.probeTimeoutMs("wss://sub.superlower.bond/pi-desktop/remote-ws"));
+        assertEquals(Relay.PROBE_WAN_MS, Relay.probeTimeoutMs(""));
+
+        // Offline network -> OFFLINE
+        assertEquals(Relay.ResumeAction.OFFLINE,
+                Relay.decideResume(false, false, true, false, 1000, 1000));
+        // Network switched while backgrounded -> immediate RECONNECT_SWITCHED (0ms probe stall)
+        assertEquals(Relay.ResumeAction.RECONNECT_SWITCHED,
+                Relay.decideResume(true, true, true, false, 1000, 1000));
+        // Online + same network + brief background (<5s) + recent inbound (<10s) -> KEEP_ALIVE (skip probe)
+        assertEquals(Relay.ResumeAction.KEEP_ALIVE,
+                Relay.decideResume(true, false, true, false, 2000, 4000));
+        // Online + same network + longer background (>=5s) -> PROBE
+        assertEquals(Relay.ResumeAction.PROBE,
+                Relay.decideResume(true, false, true, false, 5000, 4000));
+        // Online + same network + stale inbound (>=10s) -> PROBE
+        assertEquals(Relay.ResumeAction.PROBE,
+                Relay.decideResume(true, false, true, false, 1500, 10_000));
+        // Not online + already connecting on same network -> WAIT_IN_FLIGHT (do not cancel handshake)
+        assertEquals(Relay.ResumeAction.WAIT_IN_FLIGHT,
+                Relay.decideResume(true, false, false, true, 12_000, 15_000));
+        // Not online + not connecting -> RESTART
+        assertEquals(Relay.ResumeAction.RESTART,
+                Relay.decideResume(true, false, false, false, 60_000, 60_000));
+    }
+
+    @Test public void syncTrackerAvoidsRedundantResyncCancelsClosedGapsAndHandlesEphemeralFrames() {
+        final int[] refreshes = {0};
+        final int[] gaps = {0};
+        final int[] gapCancels = {0};
+        final List<String> delivered = new java.util.ArrayList<>();
+
+        Relay.SyncTracker tracker = new Relay.SyncTracker("dev-fast", new Relay.SyncTracker.Sink() {
+            @Override public void onOnline(JSONObject readyPayload, JSONObject caps, boolean pipelined, boolean sameEpoch) {}
+            @Override public void onRejected() {}
+            @Override public void onDeliver(JSONObject payload) { delivered.add(payload.optString("type")); }
+            @Override public void onScheduleGap(long sinceSeq, boolean desktopResync) { gaps[0]++; }
+            @Override public void onCancelGap() { gapCancels[0]++; }
+            @Override public void onRefreshNow() { refreshes[0]++; }
+            @Override public void onSetCompressDeflate(boolean enabled) {}
+        });
+
+        // 1. Ephemeral device_ready (no seq, with headSeq=10) sets baseline without triggering gap/refresh.
+        tracker.setHelloPipelined(true);
+        tracker.onPayload(obj("type", "device_ready", "deviceId", "dev-fast", "protocol", 3,
+                "epoch", "e1", "headSeq", 10, "capabilities", obj("resync", true, "compress", "deflate")));
+        assertEquals(10L, tracker.lastSeq());
+        assertEquals(0, gaps[0]);
+        assertEquals(0, refreshes[0]);
+
+        // Ephemeral screen_state without seq is delivered cleanly and never triggers gaps.
+        tracker.onPayload(obj("type", "screen_state", "screen", obj("supported", true, "enabled", true)));
+        assertTrue(delivered.contains("screen_state"));
+        assertEquals(0, gaps[0]);
+
+        // 2. Out-of-order seq 13 schedules a gap; receiving missing 11 and 12 cancels the pending gap timer!
+        tracker.onPayload(obj("type", "events", "epoch", "e1", "seq", 13));
+        assertEquals(1, gaps[0]);
+        assertTrue(tracker.hasOpenGap());
+        assertEquals(0, gapCancels[0]);
+        tracker.onPayload(obj("type", "events", "epoch", "e1", "seq", 11));
+        assertTrue(tracker.hasOpenGap());
+        assertEquals(0, gapCancels[0]);
+        tracker.onPayload(obj("type", "events", "epoch", "e1", "seq", 12));
+        assertFalse(tracker.hasOpenGap());
+        assertEquals(1, gapCancels[0]);
+
+        // 3. screen_state / session_index / session_index_delta / session_index_unchanged in catchup do NOT set pendingResyncRequired.
+        tracker.resetConnection();
+        tracker.onCatchupMessage(obj("type", "screen_state", "screen", obj("supported", true)));
+        tracker.onCatchupMessage(obj("type", "session_index", "index", obj("sessions", new JSONArray())));
+        tracker.onCatchupMessage(obj("type", "session_index_unchanged", "revision", 5));
+        tracker.onCatchupMessage(obj("type", "session_index_delta", "epoch", "e1", "seq", 14));
+        assertFalse("Routine catchup frames must not force full resync", tracker.hasPendingResyncRequired());
+
+        // 4. Even when resync_required arrives before device_ready, pipelined v3 hello_device suppresses duplicate refresh().
+        tracker.onResyncRequired();
+        assertTrue(tracker.hasPendingResyncRequired());
+        tracker.setHelloPipelined(true);
+        tracker.onPayload(obj("type", "device_ready", "deviceId", "dev-fast", "protocol", 3,
+                "epoch", "e1", "capabilities", obj("resync", true)));
+        assertFalse(tracker.hasPendingResyncRequired());
+        assertEquals("Pipelined v3 hello_device must suppress duplicate refresh()", 0, refreshes[0]);
+
+        // 5. Same-epoch device_ready with syncHead=true + headSeq advances lastSeq so next event causes zero false gap.
+        tracker.resetConnection();
+        tracker.setHelloPipelined(true);
+        tracker.onPayload(obj("type", "device_ready", "deviceId", "dev-fast", "protocol", 3,
+                "epoch", "e1", "syncHead", true, "headSeq", 20, "capabilities", obj("resync", true)));
+        assertEquals(20L, tracker.lastSeq());
+        tracker.onPayload(obj("type", "events", "epoch", "e1", "seq", 21));
+        assertEquals(1, gaps[0]); // unchanged from step 2
+
+        // 6. Ephemeral session_snapshot with headSeq advances lastSeq and cancels covered open gap (and ignores stale epoch).
+        tracker.onPayload(obj("type", "events", "epoch", "e1", "seq", 25)); // missing 22..24 -> gaps[0] == 2
+        assertEquals(2, gaps[0]);
+        assertTrue(tracker.hasOpenGap());
+        tracker.onPayload(obj("type", "session_snapshot", "epoch", "other-epoch", "headSeq", 99));
+        assertEquals(25L, tracker.lastSeq());
+        assertTrue(tracker.hasOpenGap());
+        tracker.onPayload(obj("type", "session_snapshot", "epoch", "e1", "headSeq", 25));
+        assertFalse(tracker.hasOpenGap());
+        assertEquals(2, gapCancels[0]);
+        tracker.onPayload(obj("type", "session_snapshot", "ephemeral", true, "epoch", "e1", "headSeq", 30));
+        assertEquals(30L, tracker.lastSeq());
+        tracker.onPayload(obj("type", "events", "epoch", "e1", "seq", 31));
+        assertEquals(2, gaps[0]);
+    }
+
+    @Test public void identicalReconnectSnapshotDoesNotBumpHistoryVersionAndComposerOverrideWorks() throws Exception {
+        JSONObject snap = obj("file", "chat.jsonl", "bundle", obj(
+                "state", obj("backend", "antigravity-acp", "isStreaming", false),
+                "messages", new JSONArray()
+                        .put(obj("role", "user", "content", "你好", "timestamp", 100, "clientMsgId", "c1",
+                                "remoteSelector", obj("entryId", "e1", "rawText", "原始你好")))
+                        .put(obj("role", "assistant", "content", "你好！有什么需要帮忙？", "timestamp", 200))));
+        Conversation c = new Conversation(obj("file", "chat.jsonl", "backend", "antigravity-acp"));
+        c.snapshot(snap);
+        int ver1 = c.historyVersion;
+        Conversation.Row firstRowRef = c.rows.get(0);
+        Conversation.Row secondRowRef = c.rows.get(1);
+
+        // Identical snapshot on reconnect keeps historyVersion and Row object identity intact (0ms DiffUtil).
+        c.snapshot(snap);
+        assertEquals(ver1, c.historyVersion);
+        assertSame(firstRowRef, c.rows.get(0));
+        assertSame(secondRowRef, c.rows.get(1));
+
+        // Pending dirtyCommandRows must force historyVersion++ even if rebuilt rows match prevRows.
+        c.dirtyCommandRows.add(0);
+        c.snapshot(snap);
+        assertEquals(ver1 + 1, c.historyVersion);
+        assertTrue(c.dirtyCommandRows.isEmpty());
+
+        // Changing remoteSelector.rawText must NOT be swallowed by Row.sameContent().
+        JSONObject rawTextSnap = obj("file", "chat.jsonl", "bundle", obj(
+                "state", obj("backend", "antigravity-acp", "isStreaming", false),
+                "messages", new JSONArray()
+                        .put(obj("role", "user", "content", "你好", "timestamp", 100, "clientMsgId", "c1",
+                                "remoteSelector", obj("entryId", "e1", "rawText", "更新后的原始文本")))
+                        .put(obj("role", "assistant", "content", "你好！有什么需要帮忙？", "timestamp", 200))));
+        c.snapshot(rawTextSnap);
+        assertEquals(ver1 + 2, c.historyVersion);
+        assertEquals("更新后的原始文本", c.rows.get(0).rawText);
+
+        // Snapshot with a new message bumps historyVersion normally.
+        JSONObject updatedSnap = obj("file", "chat.jsonl", "bundle", obj(
+                "state", obj("backend", "antigravity-acp", "isStreaming", false),
+                "messages", new JSONArray()
+                        .put(obj("role", "user", "content", "你好", "timestamp", 100, "clientMsgId", "c1",
+                                "remoteSelector", obj("entryId", "e1", "rawText", "更新后的原始文本")))
+                        .put(obj("role", "assistant", "content", "你好！有什么需要帮忙？", "timestamp", 200))
+                        .put(obj("role", "user", "content", "继续", "timestamp", 300))));
+        c.snapshot(updatedSnap);
+        assertEquals(ver1 + 3, c.historyVersion);
+        assertEquals(3, c.rows.size());
+
+        // Same-epoch reconnect hints can override composer=false.
+        JSONObject hello = Relay.buildHelloDevice(obj("wantIndex", true, "composer", false, "lastSeq", 0L), "Pixel", "15");
+        assertFalse(hello.getBoolean("composer"));
+        assertEquals(0L, hello.getLong("lastSeq"));
+    }
 }

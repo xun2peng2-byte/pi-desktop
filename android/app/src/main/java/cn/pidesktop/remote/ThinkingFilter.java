@@ -48,17 +48,17 @@ final class ThinkingFilter {
 
     /** Dedicated O(Δ) stateful incremental filter for streaming a single text part. */
     static final class StreamFilter {
+        private final StringBuilder safeOut = new StringBuilder();
         private String lastSource = "";
         private int safeSrcLen = 0;
-        private String safeOut = "";
         private int safeDepth = 0;
         private String safePending = "";
         private String lastOut = "";
 
         void reset() {
+            safeOut.setLength(0);
             lastSource = "";
             safeSrcLen = 0;
-            safeOut = "";
             safeDepth = 0;
             safePending = "";
             lastOut = "";
@@ -71,21 +71,34 @@ final class ThinkingFilter {
          */
         String process(String text) {
             String str = text == null ? "" : text;
-            if (str.equals(lastSource)) return lastOut;
-            if (safeSrcLen > 0 && (str.length() < safeSrcLen
-                    || !str.regionMatches(0, lastSource, 0, safeSrcLen))) {
-                reset();
+            if (str == lastSource || (str.length() == lastSource.length() && str.equals(lastSource))) return lastOut;
+            if (safeSrcLen > 0) {
+                boolean samePrefix = str.length() >= safeSrcLen && (safeSrcLen == lastSource.length()
+                        ? str.startsWith(lastSource)
+                        : str.regionMatches(0, lastSource, 0, safeSrcLen));
+                if (!samePrefix) reset();
             }
-            int nextSafeEnd = safeRawPrefixEnd(str);
+            int nextSafeEnd = safeRawPrefixEndFrom(str, safeSrcLen);
             State st = new State(safeDepth, safePending);
+            boolean safeGrew = false;
             if (nextSafeEnd > safeSrcLen) {
-                safeOut = safeOut + stripThinkingRaw(str.substring(safeSrcLen, nextSafeEnd), st, false);
+                String chunk = stripThinkingRaw(str.substring(safeSrcLen, nextSafeEnd), st, false);
+                if (!chunk.isEmpty()) {
+                    safeOut.append(chunk);
+                    safeGrew = true;
+                }
                 safeSrcLen = nextSafeEnd;
                 safeDepth = st.depth;
                 safePending = st.pending;
             }
-            String rem = safeSrcLen < str.length() ? str.substring(safeSrcLen) : "";
-            lastOut = rem.isEmpty() ? safeOut : safeOut + stripThinkingRaw(rem, st, true);
+            if (safeSrcLen >= str.length()) {
+                if (safeGrew || lastOut.length() != safeOut.length()) {
+                    lastOut = safeOut.toString();
+                }
+            } else {
+                String rem = stripThinkingRaw(str.substring(safeSrcLen), st, true);
+                lastOut = rem.isEmpty() ? safeOut.toString() : safeOut.toString() + rem;
+            }
             lastSource = str;
             return lastOut;
         }
@@ -136,11 +149,12 @@ final class ThinkingFilter {
         return isHeldTagPrefix(fragment, includeDcp) ? start : -1;
     }
 
-    /** Find the earliest unclosed &lt;dcp-id&gt; or &lt;dcp-system-reminder&gt; offset, or -1. */
-    private static int unclosedDcpStart(String str) {
-        if (!str.contains("<dcp-")) return -1;
+    /** Find the earliest unclosed &lt;dcp-id&gt; or &lt;dcp-system-reminder&gt; offset at or after {@code from}, or -1. */
+    private static int unclosedDcpStart(String str, int from) {
+        int first = str.indexOf("<dcp-", from);
+        if (first < 0) return -1;
         Matcher m = DCP_OPEN_RE.matcher(str);
-        int searchFrom = 0;
+        int searchFrom = first;
         while (m.find(searchFrom)) {
             String openTag = m.group();
             String closeTag = "<dcp-id>".equals(openTag) ? "</dcp-id>" : "</dcp-system-reminder>";
@@ -151,17 +165,29 @@ final class ThinkingFilter {
         return -1;
     }
 
+    private static int unclosedDcpStart(String str) {
+        return unclosedDcpStart(str, 0);
+    }
+
     /**
      * Longest safe raw prefix offset that cannot be invalidated by future appended bytes
      * (stops before any trailing incomplete &lt;... tag or unclosed &lt;dcp-...&gt; block).
      */
     static int safeRawPrefixEnd(String str) {
+        return safeRawPrefixEndFrom(str, 0);
+    }
+
+    private static int safeRawPrefixEndFrom(String str, int from) {
         int limit = str.length();
-        int lastLt = str.lastIndexOf('<');
-        if (lastLt >= 0 && str.indexOf('>', lastLt) < 0) {
-            limit = lastLt;
+        for (int i = limit - 1; i >= from; i--) {
+            char c = str.charAt(i);
+            if (c == '>') break;
+            if (c == '<') {
+                limit = i;
+                break;
+            }
         }
-        int dcpStart = unclosedDcpStart(str);
+        int dcpStart = unclosedDcpStart(str, from);
         if (dcpStart >= 0 && dcpStart < limit) {
             limit = dcpStart;
         }

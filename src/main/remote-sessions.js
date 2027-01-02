@@ -119,6 +119,8 @@ class RemoteSessionIndex {
     if (event.type === "extension_ui_request" && event.id) entry.attention = true;
     if (event.type === "auto_retry_failed") entry.error = "自动继续失败";
     if (event.type === "message_end" || event.type === "message_start" || event.type === "message_update") {
+      if (event.type === "message_update" && event.assistantMessageEvent
+          && !["text_delta", "text_end"].includes(event.assistantMessageEvent.type)) return false;
       const source = textOfMessage(event.message);
       if (!source || (event.type === "message_update" && beforePreview.length === PREVIEW_CHARS + 1
         && source.startsWith(beforePreview.slice(0, PREVIEW_CHARS)) && source.length > PREVIEW_CHARS)) return false;

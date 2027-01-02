@@ -782,14 +782,18 @@ function createChannelManager(deps) {
     const startedAt = Date.now();
     const syncState = () => {
       if (stateResponse) return Promise.resolve({ stateResponse });
-      // For background prewarm on ACP, get_state is pure in-memory: skip operationTail so user prompts never queue behind it.
-      if (background && channel.backend === GOOGLE) {
+      // For background prewarm or remote snapshot on ACP, get_state is pure in-memory: skip operationTail so prompts/snapshots never stall each other.
+      if ((background || remote) && channel.backend === GOOGLE) {
         return sessionSettingsApi.syncSessionSettings(channel, { invalidateBundle: false });
       }
       return runChannelOperation(channel, () => sessionSettingsApi.syncSessionSettings(channel, { invalidateBundle: false }));
     };
     if (remote && !cached) {
-      return (async () => {
+      const histRev = channel.historyRevision || 0;
+      if (!stateResponse && channel.remoteBundlePending && channel.remoteBundlePending.histRev === histRev) {
+        return channel.remoteBundlePending.promise;
+      }
+      const promise = (async () => {
         const synced = await syncState();
         if (!stateResponse && !synced.ok) {
           stopUnusableChannel(channel);
@@ -801,6 +805,13 @@ function createChannelManager(deps) {
         smokeLog(`channel bundle remote ${Date.now() - startedAt}ms sf=${channel.sessionFile}`);
         return decorateChannelBundle(channel, bundle);
       })();
+      if (!stateResponse) {
+        channel.remoteBundlePending = { histRev, promise };
+        promise.finally(() => {
+          if (channel.remoteBundlePending?.promise === promise) channel.remoteBundlePending = null;
+        }).catch(() => {});
+      }
+      return promise;
     }
     return channel.bundleCache.get(async () => {
       const synced = await syncState();

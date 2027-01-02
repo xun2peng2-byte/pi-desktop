@@ -280,9 +280,58 @@ function visibleMessageText(message) {
   }, "");
 }
 
+/**
+ * Extract a concise single-line Codex-style headline from reasoning text.
+ * Prefers the latest bold `**heading**` section marker; otherwise falls back to
+ * the first/latest concise clause stripped of markdown syntax.
+ */
+function extractReasoningHeadline(text, { running = false, maxLength = 60 } = {}) {
+  const source = stripDcpTags(text == null ? "" : String(text));
+  if (!source.trim()) return "";
+  const scan = running ? source.slice(-4000) : source.slice(0, 4000);
+  const lines = scan.split(/\r?\n/);
+  const boldLineRe = /^\s*\*\*([^*\r\n]{2,120})\*\*\s*$/;
+  let pickedBold = "";
+  for (let i = 0; i < lines.length; i++) {
+    const match = boldLineRe.exec(lines[i]);
+    if (!match) continue;
+    const candidate = match[1].replace(/[`_~]/g, "").replace(/\s+/g, " ").trim();
+    if (!candidate) continue;
+    pickedBold = candidate;
+    if (!running) break;
+  }
+  const clip = (value) => (value.length > maxLength ? `${value.slice(0, maxLength - 1)}…` : value);
+  if (pickedBold) return clip(pickedBold);
+
+  const cleanLine = (raw) => raw
+    .replace(/^\s*(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s+)/, "")
+    .replace(/\*\*|__|`/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!running) {
+    for (let i = 0; i < lines.length; i++) {
+      const cleaned = cleanLine(lines[i]);
+      if (cleaned) return clip(cleaned);
+    }
+    return "";
+  }
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const cleaned = cleanLine(lines[i]);
+    if (cleaned) return clip(cleaned);
+  }
+  return "";
+}
+
 // Keep the browser global lexical scope collision-free: app.js also exposes a
 // top-level `api` handle for the Electron preload bridge.
-const thinkingFilterApi = { stripThinking, stripThinkingParts, visibleMessageText, stripDcpTags, createStreamFilter };
+const thinkingFilterApi = {
+  stripThinking,
+  stripThinkingParts,
+  visibleMessageText,
+  stripDcpTags,
+  createStreamFilter,
+  extractReasoningHeadline,
+};
 if (typeof module !== "undefined" && module.exports) module.exports = thinkingFilterApi;
 if (typeof window !== "undefined") window.PiThinkingFilter = thinkingFilterApi;
 

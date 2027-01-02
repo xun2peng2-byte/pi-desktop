@@ -32,6 +32,9 @@ const SEARCH_LIST_CACHE_TTL_MS = 1500;
 
 // 会话列表元数据跨重启复用。正文变化时仍由 size + mtime 精确失效。
 const metaCache = new Map();
+const headerCache = new Map();
+const HEADER_CACHE_LIMIT = 256;
+const listSessionsInflight = new Map();
 let metaCacheFile = null;
 let metaCacheLoadPromise = null;
 let metaCacheDirty = false;
@@ -40,6 +43,14 @@ let configuredSessionsRoot = null;
 let sessionPathMapper = (value) => value;
 let searchSessionListCache = null;
 
+function rememberHeaderCache(file, mtimeMs, size, header) {
+  headerCache.delete(file);
+  headerCache.set(file, { mtimeMs, size, header });
+  while (headerCache.size > HEADER_CACHE_LIMIT) {
+    headerCache.delete(headerCache.keys().next().value);
+  }
+}
+
 function invalidateSessionListCache() {
   searchSessionListCache = null;
 }
@@ -47,6 +58,7 @@ function invalidateSessionListCache() {
 /** 同步可能整体替换文件，不能沿用旧索引的增量偏移。 */
 function invalidateSyncedSession(file) {
   metaCache.delete(file);
+  headerCache.delete(file);
   dropSearchText(file);
   metaCacheDirty = true;
   invalidateSessionListCache();
@@ -54,6 +66,7 @@ function invalidateSyncedSession(file) {
 
 function configureSessionPathMapper(mapper) {
   sessionPathMapper = mapper;
+  headerCache.clear();
   searchSessionListCache = null;
 }
 
@@ -109,14 +122,18 @@ function applySessionMetaLine(line, complete, metaRef) {
   try { entry = JSON.parse(line.toString("utf8")); }
   catch (error) { if (!complete) return; throw error; }
   if (!metaRef.value && entry.type === "session") {
+    const backend = sessionBackend(entry);
     metaRef.value = { id: entry.id || null, cwd: entry.cwd || null, timestamp: entry.timestamp || null,
-      backend: sessionBackend(entry),
+      backend,
+      ...(entry.acp && typeof entry.acp.sessionId === "string" ? { acpSessionId: entry.acp.sessionId } : {}),
+      ...(backend === "antigravity-acp" ? { lastSwarmMode: null } : {}),
       ...(entry.codex?.threadId ? { codexThreadId: entry.codex.threadId } : {}),
       name: null, firstTitle: null, hasMessages: false };
   }
   const meta = metaRef.value;
   if (!meta) return;
   if (entry.type === "session_info" && typeof entry.name === "string") meta.name = entry.name || null;
+  if (entry.type === "swarm_mode_change" && typeof entry.enabled === "boolean") meta.lastSwarmMode = entry.enabled;
   if (SESSION_CONTENT_TYPES.has(entry.type)) meta.hasMessages = true;
   if (!meta.firstTitle && entry.type === "message" && entry.message?.role === "user") {
     meta.firstTitle = sessionTitleFromMessage(entry.message) || null;
@@ -157,7 +174,7 @@ async function readSessionMeta(file, { size, previous = null } = {}) {
       while (cursor < buffer.length) {
         const meta = metaRef.value;
         if (meta && meta.firstTitle && meta.hasMessages) {
-          // 标题和有消息标记已齐备，只直接跳到剩余字节中的 session_info 记录，避免逐行切分。
+          // 标题和有消息标记已齐备，只直接跳到剩余字节中的 session_info / swarm_mode_change 记录，避免逐行切分。
           let matchPos = buffer.indexOf(SESSION_INFO_NEEDLE, cursor);
           while (matchPos !== -1) {
             const prevNl = buffer.lastIndexOf(10, matchPos);
@@ -168,6 +185,10 @@ async function readSessionMeta(file, { size, previous = null } = {}) {
             applySessionMetaLine(stripCr(buffer.subarray(lineStart, lineEnd)), complete, metaRef);
             if (nextNl === -1) break;
             matchPos = buffer.indexOf(SESSION_INFO_NEEDLE, nextNl + 1);
+          }
+          if (meta.backend === "antigravity-acp") {
+            const tailSwarm = lastSwarmModeFromBuffer(buffer.subarray(cursor));
+            if (typeof tailSwarm === "boolean") meta.lastSwarmMode = tailSwarm;
           }
           break;
         }
@@ -188,7 +209,9 @@ async function readSessionMeta(file, { size, previous = null } = {}) {
         const complete = offset + length < size;
         if (complete) scannedBytes = offset + length + 1;
         const meta = metaRef.value;
-        if (!line.length || (meta?.firstTitle && meta?.hasMessages && !line.includes(SESSION_INFO_NEEDLE))) return;
+        if (!line.length || (meta?.firstTitle && meta?.hasMessages
+          && !line.includes(SESSION_INFO_NEEDLE)
+          && !(meta.backend === "antigravity-acp" && line.includes(SWARM_MODE_NEEDLE)))) return;
         applySessionMetaLine(line, complete, metaRef);
       }, { start: scannedBytes, endExclusive: size });
     }
@@ -206,6 +229,7 @@ function configureSessionMetadataCache(file) {
   saveTimer = null;
   metaCacheFile = typeof file === "string" && file ? path.resolve(file) : null;
   metaCache.clear();
+  headerCache.clear();
   metaCacheLoadPromise = null;
   metaCacheDirty = false;
   metaCacheSavePromise = Promise.resolve();
@@ -303,26 +327,35 @@ async function listedSession(file) {
 
 /** Returns sessions sorted by recency (mtime desc). */
 async function listSessions() {
-  await loadMetadataCache();
   const root = getSessionsRoot();
-  const files = await findSessionFiles(root);
-  const seen = new Set(files);
-  for (const key of metaCache.keys()) {
-    if (!seen.has(key)) {
-      metaCache.delete(key);
-      dropSearchText(key);
-      metaCacheDirty = true;
+  const inflight = listSessionsInflight.get(root);
+  if (inflight) return inflight;
+  const task = (async () => {
+    await loadMetadataCache();
+    const files = await findSessionFiles(root);
+    const seen = new Set(files);
+    for (const key of metaCache.keys()) {
+      if (!seen.has(key)) {
+        metaCache.delete(key);
+        headerCache.delete(key);
+        dropSearchText(key);
+        metaCacheDirty = true;
+      }
     }
-  }
-  const entries = await mapConcurrent(files, sessionListEntry);
-  const sessions = entries.filter(Boolean);
-  sessions.sort((a, b) => b.mtime - a.mtime);
-  searchSessionListCache = { root, at: Date.now(), sessions };
-  if (metaCacheDirty && !saveTimer) {
-    saveTimer = setTimeout(() => { saveTimer = null; void flushMetadataCache(); }, 400);
-    saveTimer.unref?.();
-  }
-  return sessions;
+    const entries = await mapConcurrent(files, sessionListEntry);
+    const sessions = entries.filter(Boolean);
+    sessions.sort((a, b) => b.mtime - a.mtime);
+    searchSessionListCache = { root, at: Date.now(), sessions };
+    if (metaCacheDirty && !saveTimer) {
+      saveTimer = setTimeout(() => { saveTimer = null; void flushMetadataCache(); }, 400);
+      saveTimer.unref?.();
+    }
+    return sessions;
+  })().finally(() => {
+    if (listSessionsInflight.get(root) === task) listSessionsInflight.delete(root);
+  });
+  listSessionsInflight.set(root, task);
+  return task;
 }
 
 /** 只有可完整解析且带会话头的文件才参与空会话清理。半行可能仍在写入，保留原文件。 */
@@ -392,6 +425,31 @@ async function readAcpSwarmMode(file) {
 
 /** 只读文件头取会话的 cwd 与后端信息（跨项目/跨后端重挂时用于拉起对应引擎） */
 async function readSessionHeader(file) {
+  let stat = null;
+  try {
+    stat = await fsp.stat(file);
+  } catch {
+    return { cwd: null, backend: "pi", acpSessionId: null };
+  }
+  const cachedHeader = headerCache.get(file);
+  if (cachedHeader && cachedHeader.mtimeMs === stat.mtimeMs && cachedHeader.size === stat.size) {
+    return cachedHeader.header;
+  }
+  const cachedMeta = metaCache.get(file);
+  if (cachedMeta && cachedMeta.mtimeMs === stat.mtimeMs && cachedMeta.size === stat.size && cachedMeta.meta) {
+    const meta = cachedMeta.meta;
+    const backend = meta.backend || "pi";
+    if (backend !== "antigravity-acp" || "lastSwarmMode" in meta) {
+      const result = {
+        cwd: meta.cwd ? sessionPathMapper(meta.cwd) : null,
+        backend,
+        acpSessionId: typeof meta.acpSessionId === "string" ? meta.acpSessionId : null,
+        ...(typeof meta.lastSwarmMode === "boolean" ? { swarmMode: meta.lastSwarmMode, lastSwarmMode: meta.lastSwarmMode } : {}),
+      };
+      rememberHeaderCache(file, stat.mtimeMs, stat.size, result);
+      return result;
+    }
+  }
   const stream = fs.createReadStream(file, { encoding: "utf8", start: 0, end: 4096 });
   let first = "";
   try {
@@ -412,12 +470,14 @@ async function readSessionHeader(file) {
     if (backend === "antigravity-acp") {
       swarmMode = await readAcpSwarmMode(file);
     }
-    return {
+    const result = {
       cwd: header && header.cwd ? sessionPathMapper(header.cwd) : null,
       backend,
       acpSessionId,
       ...(typeof swarmMode === "boolean" ? { swarmMode, lastSwarmMode: swarmMode } : {}),
     };
+    rememberHeaderCache(file, stat.mtimeMs, stat.size, result);
+    return result;
   } catch {
     return { cwd: null, backend: "pi", acpSessionId: null };
   }

@@ -12,7 +12,7 @@ final class ComposerStartup {
     private final MainActivity activity;
     private JSONObject defaults;
     private List<String> projects = new ArrayList<>();
-    private boolean live, supported;
+    private boolean live, supported, liveComposer;
 
     ComposerStartup(MainActivity activity) { this.activity = activity; }
 
@@ -21,8 +21,10 @@ final class ComposerStartup {
         defaults = host == null ? null : StartPage.withPreference(host.composer,
                 host.preferredProvider, host.preferredModelId, host.preferredThinking);
         projects = StartPage.projects(defaults);
-        live = supported = false;
+        live = supported = liveComposer = false;
     }
+
+    boolean hasLiveComposer() { return liveComposer && supported && defaults != null; }
 
     /** Persist the user's explicit model/kernel/thinking choice into both in-memory defaults and HostStore. */
     void rememberPreference(Wire.Host host, Conversation source) {
@@ -49,8 +51,21 @@ final class ComposerStartup {
 
     /** The handshake is independent of the much larger session index. */
     void connected(JSONObject composer) {
-        supported = composer != null;
-        if (!supported) return;
+        connected(composer, false);
+    }
+
+    void connected(JSONObject composer, boolean sameEpoch) {
+        if (composer == null) {
+            if (sameEpoch && liveComposer && defaults != null) {
+                supported = true;
+                return;
+            }
+            supported = false;
+            liveComposer = false;
+            return;
+        }
+        supported = true;
+        liveComposer = true;
         Wire.Host host = activity.selected;
         defaults = host == null ? composer : StartPage.withPreference(composer,
                 host.preferredProvider, host.preferredModelId, host.preferredThinking);
@@ -86,7 +101,8 @@ final class ComposerStartup {
             else reset(chat, target, false);
         }
         chat.refreshMenu();
-        prepare(chat);
+        // Defer speculative prepare_session RPC until user actually interacts/submits on New Chat.
+        if (data.start.waiting()) prepare(chat);
         chat.render(false);
     }
 

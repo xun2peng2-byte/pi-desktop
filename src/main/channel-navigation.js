@@ -256,7 +256,7 @@ function createChannelNavigation(ctx) {
     let mounting = headlessMounts.get(sessionFile);
     if (!mounting) {
       mounting = (async () => {
-        const meta = await resolveSessionMeta(sessionFile);
+        const meta = options?.header?.cwd ? options.header : await resolveSessionMeta(sessionFile);
         const targetCwd = meta.cwd || state.currentCwd;
         const targetBackend = meta.backend || "pi";
         if (!targetCwd) throw new Error("找不到该会话所属的项目目录");

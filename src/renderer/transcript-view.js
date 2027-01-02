@@ -21,10 +21,10 @@
 
   const MODE_LABELS = { compact: "简洁", standard: "标准", detailed: "详细", verbose: "完全展开" };
   const MODE_DESCRIPTIONS = {
-    compact: "保留正文、当前重要操作和失败提示，隐藏常规读取与代码搜索",
-    standard: "显示进展说明、命令和改动摘要，隐藏常规读取与代码搜索",
-    detailed: "运行时逐项显示读取、搜索等步骤，历史步骤按批次收起",
-    verbose: "始终逐项显示所有步骤和说明，工具输出按需展开",
+    compact: "仅显示关键改动、命令与失败提示，完成后自动折叠工作过程",
+    standard: "自动聚合探索步骤，完成后收起为「已工作 Xs」，聚焦最终答复",
+    detailed: "运行时逐项展开每步操作，完成后自动折叠为「已工作 Xs」",
+    verbose: "始终逐项展开所有思考、探索与工具步骤，不自动收起",
   };
   const TIMING_LABELS = { completion: "回答结束后", "next-input": "下次有新消息时" };
 

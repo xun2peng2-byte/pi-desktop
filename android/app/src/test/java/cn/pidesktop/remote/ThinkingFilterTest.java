@@ -66,4 +66,27 @@ public class ThinkingFilterTest {
         filter.reset();
         assertEquals("again", filter.process("again"));
     }
+
+    @Test public void streamFilterMatchesOneShotStripOnLongMixedStreamWithRepeatedTags() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("<think>").append("深度推理段落 ".repeat(120)).append("</think>");
+        for (int i = 0; i < 40; i++) {
+            sb.append("段落 ").append(i).append("：正常正文内容，包含泛型 List<String> 与比较 a < b。\n");
+            if (i % 10 == 0) sb.append("<dcp-id>id-").append(i).append("</dcp-id>");
+            if (i % 15 == 0) sb.append("<reasoning>hidden-").append(i).append("</reasoning>");
+        }
+        String raw = sb.toString();
+        String expected = ThinkingFilter.strip(raw);
+
+        ThinkingFilter.StreamFilter filter = new ThinkingFilter.StreamFilter();
+        String last = "";
+        for (int end = 37; end < raw.length() + 37; end += 37) {
+            String prefix = raw.substring(0, Math.min(raw.length(), end));
+            last = filter.process(prefix);
+            assertFalse(last.contains("深度推理段落"));
+            assertFalse(last.contains("<dcp-id>"));
+            assertFalse(last.contains("hidden-"));
+        }
+        assertEquals(expected, last);
+    }
 }

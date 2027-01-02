@@ -95,4 +95,47 @@ public class MarkdownBlocksTest {
         }
         fail("Expected token (" + kind + ") for '" + text + "' in " + tokens);
     }
+
+    @Test public void incrementalOpenCodeFastPathMatchesSplitForDisplayAcrossLongStreams() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("前导说明文字。\n\n");
+        sb.append("```java\r\n");
+        for (int i = 0; i < 120; i++) {
+            sb.append("    public int step").append(i).append("(String s) { return s.length() + ").append(i).append("; }\r\n");
+        }
+        sb.append("```\r\n\r\n");
+        sb.append("| Col1 | Col2 |\n| --- | --- |\n| a | b |\n\n");
+        sb.append("  ```python\n");
+        for (int i = 0; i < 40; i++) {
+            sb.append("  def fn_").append(i).append("(x): return x + ").append(i).append("\n");
+        }
+        sb.append("  ```\n\n结尾。");
+        String md = sb.toString();
+        List<MarkdownBlocks.Block> expected = MarkdownBlocks.splitForDisplay(md);
+
+        for (int step : new int[]{11, 29, 73}) {
+            MarkdownBlocks.Incremental inc = new MarkdownBlocks.Incremental();
+            List<MarkdownBlocks.Block> last = List.of();
+            for (int end = step; end < md.length() + step; end += step) {
+                last = inc.update(md.substring(0, Math.min(md.length(), end)));
+            }
+            assertEquals("step=" + step, expected, last);
+            assertTrue("consumedOffset should advance past closed blocks", inc.consumedOffset() > 100);
+        }
+
+        // EOF closing fence without trailing newline followed by extra text on same line is NOT a fence close.
+        MarkdownBlocks.Incremental edge = new MarkdownBlocks.Incremental();
+        List<MarkdownBlocks.Block> atFence = edge.update("```js\nconst a = 1;\n```");
+        assertEquals(List.of(code("js", "const a = 1;")), atFence);
+        List<MarkdownBlocks.Block> notClose = edge.update("```js\nconst a = 1;\n```not_close\n```\n");
+        assertEquals(List.of(code("js", "const a = 1;\n```not_close")), notClose);
+
+        // SQL uppercase keywords and long identifiers highlight cleanly.
+        String sql = "SELECT VeryLongIdentifierNameForTesting FROM users WHERE COUNT_MAX > 0;";
+        List<MarkdownBlocks.SyntaxToken> sqlTokens = MarkdownBlocks.highlight("sql", sql);
+        assertHasToken(sql, sqlTokens, "SELECT", MarkdownBlocks.SYN_KEYWORD);
+        assertHasToken(sql, sqlTokens, "FROM", MarkdownBlocks.SYN_KEYWORD);
+        assertHasToken(sql, sqlTokens, "WHERE", MarkdownBlocks.SYN_KEYWORD);
+        assertHasToken(sql, sqlTokens, "VeryLongIdentifierNameForTesting", MarkdownBlocks.SYN_TYPE);
+    }
 }

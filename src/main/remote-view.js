@@ -333,9 +333,30 @@ function mobileMessage(message, cwd, withImages = true, complete = true, outcome
   return result;
 }
 
+function roughMessageBytes(view) {
+  let total = 256;
+  const content = view.content;
+  if (typeof content === "string") {
+    total += Buffer.byteLength(content, "utf8") + 16;
+  } else if (Array.isArray(content)) {
+    for (const part of content) {
+      if (!part) continue;
+      if (typeof part.text === "string") total += Buffer.byteLength(part.text, "utf8") + 48;
+      else if (typeof part.data === "string") total += part.data.length + 128;
+      else if (typeof part.path === "string") total += Buffer.byteLength(part.path, "utf8") + 64;
+      else total += 64;
+    }
+  }
+  if (view.remoteSelector?.rawText) total += Buffer.byteLength(view.remoteSelector.rawText, "utf8") + 64;
+  if (view.errorMessage) total += Buffer.byteLength(view.errorMessage, "utf8") + 32;
+  if (Array.isArray(view.commands)) total += view.commands.length * 160;
+  return total;
+}
+
 function mobilePage(messages, cwd, describe, options = null) {
   const rows = [];
   let left = MAX_PAGE_BYTES;
+  let exactSynced = false;
   const outcomes = new Map();
   const items = Array.isArray(messages) ? messages : [];
   for (let i = items.length - 1; i >= 0; i -= 1) {
@@ -346,13 +367,22 @@ function mobilePage(messages, cwd, describe, options = null) {
     }
     let view = mobileMessage(item, cwd, true, true, outcomes, describe, options);
     if (!view) continue;
-    let bytes = Buffer.byteLength(JSON.stringify(view));
+    let bytes = roughMessageBytes(view);
     if (bytes > left) {
-      view = mobileMessage(item, cwd, false, true, outcomes, describe, options);
+      if (!exactSynced && rows.length) {
+        let used = 0;
+        for (const existing of rows) used += Buffer.byteLength(JSON.stringify(existing));
+        left = MAX_PAGE_BYTES - used;
+        exactSynced = true;
+      }
       bytes = Buffer.byteLength(JSON.stringify(view));
       if (bytes > left) {
-        rows.unshift({ role: "assistant", content: "较早内容过长，请在电脑上查看完整记录。" });
-        break;
+        view = mobileMessage(item, cwd, false, true, outcomes, describe, options);
+        bytes = Buffer.byteLength(JSON.stringify(view));
+        if (bytes > left) {
+          rows.unshift({ role: "assistant", content: "较早内容过长，请在电脑上查看完整记录。" });
+          break;
+        }
       }
     }
     rows.unshift(view);
@@ -448,8 +478,32 @@ function mobileEvent(event, cwd, session, command, options = null) {
     case "message_start":
     case "message_end":
     case "message_update": {
-      const message = mobileMessage(event.message, cwd, true, event.type === "message_end", null, null, options);
       const change = event.assistantMessageEvent;
+      if (event.type === "message_update" && change) {
+        if (["text_start", "text_delta", "text_end"].includes(change.type)) {
+          const { type, contentIndex } = change;
+          let delta = change.delta;
+          let content = change.content;
+          if (type === "text_delta" && typeof delta === "string") {
+            delta = stripInlineAssistantText(delta, options?.thinkingState || null);
+            if (!delta) return null;
+          }
+          if (type === "text_end" && typeof content === "string") {
+            content = stripInlineAssistantText(content);
+          }
+          return { type: event.type, assistantMessageEvent: { type, contentIndex, delta, content } };
+        }
+        if (options?.streamThinking === true && ["thinking_start", "thinking_delta", "thinking_end"].includes(change.type)) {
+          const { type, contentIndex, delta } = change;
+          return {
+            type: event.type,
+            assistantMessageEvent: { type, contentIndex, ...(typeof delta === "string" ? { delta } : {}) },
+            timestamp: event.timestamp || Date.now(),
+          };
+        }
+        return null;
+      }
+      const message = mobileMessage(event.message, cwd, true, event.type === "message_end", null, null, options);
       if (message) {
         const eventClientId = typeof event.clientMsgId === "string" && event.clientMsgId
           ? event.clientMsgId
@@ -461,28 +515,6 @@ function mobileEvent(event, cwd, session, command, options = null) {
           return { type: event.type, deltaComplete: true, message: compact };
         }
         return { type: event.type, message };
-      }
-      if (!change) return null;
-      if (["text_start", "text_delta", "text_end"].includes(change.type)) {
-        const { type, contentIndex } = change;
-        let delta = change.delta;
-        let content = change.content;
-        if (type === "text_delta" && typeof delta === "string") {
-          delta = stripInlineAssistantText(delta, options?.thinkingState || null);
-          if (!delta) return null;
-        }
-        if (type === "text_end" && typeof content === "string") {
-          content = stripInlineAssistantText(content);
-        }
-        return { type: event.type, assistantMessageEvent: { type, contentIndex, delta, content } };
-      }
-      if (options?.streamThinking === true && ["thinking_start", "thinking_delta", "thinking_end"].includes(change.type)) {
-        const { type, contentIndex, delta } = change;
-        return {
-          type: event.type,
-          assistantMessageEvent: { type, contentIndex, ...(typeof delta === "string" ? { delta } : {}) },
-          timestamp: event.timestamp || Date.now(),
-        };
       }
       return null;
     }
@@ -639,4 +671,4 @@ function appendMobileEvent(events, event) {
   events.push(event);
 }
 
-module.exports = { mobilePage, mobileEvent, mobileTurnPhase, remoteBundle, remoteSettings, appendMobileEvent };
+module.exports = { mobilePage, mobileEvent, mobileTurnPhase, publicModel, remoteBundle, remoteSettings, appendMobileEvent };

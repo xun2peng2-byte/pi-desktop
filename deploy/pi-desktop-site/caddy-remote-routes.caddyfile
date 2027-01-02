@@ -16,5 +16,7 @@ handle_path /remote/* {
 
 @pi_desktop_remote_ws path /remote-ws
 handle @pi_desktop_remote_ws {
-	reverse_proxy pi-desktop-remote-relay:8080
+	reverse_proxy pi-desktop-remote-relay:8080 {
+		flush_interval -1
+	}
 }

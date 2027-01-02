@@ -472,3 +472,80 @@ test("支持轻量设置的手机切换模型不重传全量快照，跨内核�
   assert.equal(legacyPayloads.some(p => p.type === "session_snapshot"), true);
   manager.stopPairing();
 });
+
+test("断线重连保留 lastRelaySeq，按设备路由单播传输，并支持背压等待与热修补 navCache", async () => {
+  FakeSocket.instances.length = 0;
+  let navCalls = 0;
+  const h = harness({
+    navCacheTtlMs: 5000,
+    getNavigation: async () => {
+      navCalls += 1;
+      return {
+        projects: ["C:/repo"],
+        sessions: [
+          { file: "one.jsonl", cwd: "C:/repo", title: "会话一", mtime: 20 },
+          { file: "two.jsonl", cwd: "C:/repo", title: "会话二", mtime: 10 },
+        ],
+      };
+    },
+  });
+  h.manager.configure({
+    relayUrl: "ws://localhost:8080/remote-ws",
+    lanRelayUrl: "ws://192.168.1.5:8080/remote-ws",
+    webUrl: "http://localhost:8080/remote/",
+  });
+  const status = await h.manager.startPairing();
+  const [lanSocket, wanSocket] = FakeSocket.instances;
+  lanSocket.emit("open");
+  wanSocket.emit("open");
+  const key = await importPairingKey(pairingFromUrl(status.pairUrl).secret);
+
+  // Presence: ph-lan on LAN socket, ph-wan on WAN socket.
+  await h.manager.onSocketMessage(lanSocket.url, lanSocket, JSON.stringify({
+    type: "presence",
+    devices: [{ role: "desktop", deviceId: "desktop" }, { role: "mobile", deviceId: "ph-lan000001" }],
+  }));
+  await h.manager.onSocketMessage(wanSocket.url, wanSocket, JSON.stringify({
+    type: "presence",
+    devices: [{ role: "desktop", deviceId: "desktop" }, { role: "mobile", deviceId: "ph-wan000001" }],
+  }));
+
+  // Record relaySeq=42 on WAN socket, then drop & reconnect -> hello must carry lastRelaySeq=42!
+  const encHello = await encryptPayload(key, { type: "hello_device", deviceId: "ph-wan000001", wantIndex: true });
+  await h.manager.onSocketMessage(wanSocket.url, wanSocket, JSON.stringify({ type: "data", relaySeq: 42, data: encHello }));
+  assert.equal(h.manager.lastRelaySeqByUrl.get(wanSocket.url), 42);
+  wanSocket.emit("close");
+  h.manager.connectAll();
+  const reconnectedWan = FakeSocket.instances.at(-1);
+  reconnectedWan.emit("open");
+  const reconnectHello = JSON.parse(reconnectedWan.sent[0]);
+  assert.equal(reconnectHello.type, "hello");
+  assert.equal(reconnectHello.lastRelaySeq, 42);
+
+  // Re-establish presence on reconnected WAN socket and verify unicast routing hits only target socket.
+  await h.manager.onSocketMessage(reconnectedWan.url, reconnectedWan, JSON.stringify({
+    type: "presence",
+    devices: [{ role: "desktop", deviceId: "desktop" }, { role: "mobile", deviceId: "ph-wan000001" }],
+  }));
+  lanSocket.sent.length = 0;
+  reconnectedWan.sent.length = 0;
+  await h.manager.deliver({ type: "events", ephemeral: true, deviceId: "ph-lan000001", events: [] }, { toDeviceId: "ph-lan000001", ephemeral: true });
+  assert.equal(lanSocket.sent.length, 1);
+  assert.equal(reconnectedWan.sent.length, 0);
+  assert.equal(JSON.parse(lanSocket.sent[0]).ephemeral, true);
+
+  // Bulk backpressure waits briefly while bufferedAmount exceeds threshold, then drains.
+  lanSocket.bufferedAmount = 512 * 1024;
+  setTimeout(() => { lanSocket.bufferedAmount = 0; }, 15);
+  await h.manager.deliver({ type: "command_result", ephemeral: true, deviceId: "ph-lan000001", localId: "b1", response: { success: true } }, { bulk: true, toDeviceId: "ph-lan000001" });
+  assert.equal(lanSocket.sent.length, 2);
+
+  // session_meta_update patches navCache in-place without forcing a redundant getNavigation() disk scan.
+  const callsBeforeMeta = navCalls;
+  h.manager.forwardChannelEvent({ sessionFile: "one.jsonl", cwd: "C:/repo", backend: "pi", event: { type: "session_meta_update", title: "新标题" } });
+  await sleep(30);
+  await h.manager.readNavigation({ force: false });
+  assert.equal(navCalls, callsBeforeMeta);
+  assert.equal(h.manager.navCache.value.sessions[0].title, "新标题");
+  h.manager.stopPairing();
+});

@@ -6,6 +6,7 @@ const { randomUUID } = require("node:crypto");
 const { encryptPayload, decryptPayload, importPairingKey } = require("./remote-crypto");
 
 const CONNECT_MS = 10000;
+const STAGGER_MS = 350;
 const REQUEST_MS = 60000;
 const IDLE_MS = 10 * 60 * 1000;
 const WATCHDOG_MS = 30000;
@@ -49,6 +50,7 @@ class RemoteHostClient {
     this.sessions = new Map();
     this.seen = new Set();
     this.tail = Promise.resolve();
+    this.preferredRelayIndex = 0;
     this.closed = false;
   }
 
@@ -66,15 +68,185 @@ class RemoteHostClient {
 
   async open() {
     this.key ||= await importPairingKey(this.host.secret);
-    let failure;
-    for (const url of this.host.relayUrls) {
-      try { return await this.handshake(url); }
-      catch (error) {
-        failure = error;
-        if (error.code !== OFFLINE) break;
-      }
+    const urls = Array.isArray(this.host.relayUrls) ? this.host.relayUrls : [];
+    if (urls.length <= 1) return this.handshake(urls[0]);
+    const ordered = [];
+    const startIdx = this.preferredRelayIndex >= 0 && this.preferredRelayIndex < urls.length ? this.preferredRelayIndex : 0;
+    for (let i = 0; i < urls.length; i += 1) {
+      const idx = (startIdx + i) % urls.length;
+      ordered.push({ idx, url: urls[idx] });
     }
-    throw failure;
+    return this.raceRelays(ordered);
+  }
+
+  raceRelays(ordered) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let launched = 0;
+      let finished = 0;
+      let lastFailure = null;
+      const staggerTimers = [];
+      const activeAttempts = new Set();
+
+      const clearTimers = () => {
+        for (const timer of staggerTimers) clearTimeout(timer);
+        staggerTimers.length = 0;
+      };
+
+      const finishWin = (winner, reply) => {
+        if (settled) {
+          winner.abort();
+          return;
+        }
+        settled = true;
+        clearTimers();
+        for (const attempt of activeAttempts) {
+          if (attempt !== winner) attempt.abort();
+        }
+        activeAttempts.clear();
+        this.preferredRelayIndex = winner.idx;
+        this.attachLiveSocket(winner.socket, reply);
+        resolve(reply);
+      };
+
+      const finishFail = (attempt, error) => {
+        activeAttempts.delete(attempt);
+        if (settled) return;
+        lastFailure = error;
+        finished += 1;
+        // Fatal auth/revocation errors fail immediately without waiting on other relays.
+        if (error && error.code !== OFFLINE) {
+          settled = true;
+          clearTimers();
+          for (const other of activeAttempts) other.abort();
+          activeAttempts.clear();
+          reject(error);
+          return;
+        }
+        if (launched < ordered.length) {
+          launchNext();
+          return;
+        }
+        if (finished >= ordered.length) {
+          settled = true;
+          clearTimers();
+          reject(lastFailure || offline("无法连接中继服务"));
+        }
+      };
+
+      const launchNext = () => {
+        if (settled || launched >= ordered.length) return;
+        const entry = ordered[launched++];
+        const attempt = this.probeHandshake(entry.url, entry.idx);
+        activeAttempts.add(attempt);
+        attempt.promise.then(
+          (reply) => finishWin(attempt, reply),
+          (error) => finishFail(attempt, error),
+        );
+        if (launched < ordered.length) {
+          const timer = setTimeout(() => launchNext(), STAGGER_MS);
+          staggerTimers.push(timer);
+        }
+      };
+
+      launchNext();
+    });
+  }
+
+  probeHandshake(url, idx) {
+    if (this.closed) return { idx, socket: null, abort() {}, promise: Promise.reject(new Error("连接已关闭")) };
+    const socket = new this.WebSocket(url);
+    let done = false;
+    let timer = null;
+    let incoming = Promise.resolve();
+    let resolvePromise;
+    let rejectPromise;
+    const promise = new Promise((res, rej) => {
+      resolvePromise = res;
+      rejectPromise = rej;
+    });
+    const cleanup = (error) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try { socket.close(); } catch { /* ignore */ }
+      rejectPromise(error);
+    };
+    const abort = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try { socket.close(); } catch { /* ignore */ }
+    };
+    timer = setTimeout(() => cleanup(offline("那台电脑没有响应，请确认它已联网并运行 PI Desktop")), CONNECT_MS);
+    socket.addEventListener("open", () => {
+      if (done) return;
+      this.greetSocket(socket).catch((error) => cleanup(error));
+    });
+    socket.addEventListener("message", (event) => {
+      if (done) {
+        // Once promoted to live socket, forward to normal handler.
+        if (this.socket === socket) {
+          this.lastMessage = Date.now();
+          incoming = incoming.then(() => this.receive(socket, event.data)).catch((error) => this.drop(socket, error));
+        }
+        return;
+      }
+      incoming = incoming.then(async () => {
+        if (done) return;
+        const message = JSON.parse(String(event.data));
+        if (message.type === "ping") return socket.send(JSON.stringify({ type: "pong" }));
+        if (message.type === "relay_error") throw offline(message.error === "desktop is not connected" ? "那台电脑不在线" : `中继拒绝连接：${message.error}`);
+        if (message.type === "peer" && message.role === "desktop" && !message.connected) throw offline("那台电脑不在线");
+        if (message.type !== "data") return;
+        const { id, payload } = await decryptPayload(this.key, message.data);
+        if (done || this.seen.has(id)) return;
+        this.seen.add(id);
+        if (this.seen.size > MAX_SEEN) this.seen.delete(this.seen.values().next().value);
+        if (payload.deviceId && payload.deviceId !== this.host.deviceId) return;
+        if (payload.type === "revoked") throw new Error("那台电脑已撤销此设备的访问权限");
+        if (payload.type === "device_rejected") throw new Error(payload.error || "那台电脑拒绝了连接");
+        if (payload.type !== "device_ready") return;
+        if (!payload.composer) throw new Error("那台电脑的 PI Desktop 版本过旧，请先更新");
+        done = true;
+        clearTimeout(timer);
+        resolvePromise(payload);
+      }).catch((error) => cleanup(error));
+    });
+    socket.addEventListener("close", () => {
+      if (done && this.socket === socket) this.drop(socket, offline("与那台电脑的连接已断开"));
+      else cleanup(offline("与那台电脑的连接已断开"));
+    });
+    socket.addEventListener("error", () => {
+      if (done && this.socket === socket) this.drop(socket, offline("无法连接中继服务"));
+      else cleanup(offline("无法连接中继服务"));
+    });
+    return { idx, socket, abort, promise };
+  }
+
+  attachLiveSocket(socket, reply) {
+    this.socket = socket;
+    this.ready = reply;
+    this.lastMessage = Date.now();
+    this.watchdog = setInterval(() => {
+      if (Date.now() - this.lastMessage > SILENT_MS) this.drop(socket, offline("与那台电脑的连接已超时"));
+    }, WATCHDOG_MS);
+    this.watchdog.unref?.();
+  }
+
+  async greetSocket(socket) {
+    const deviceId = this.host.deviceId;
+    socket.send(JSON.stringify({ type: "hello", sessionId: this.host.sessionId, role: "mobile", deviceId, lastRelaySeq: 0 }));
+    const data = await encryptPayload(this.key, {
+      type: "hello_device",
+      name: this.deviceName,
+      platform: process.platform,
+      composer: true,
+      capabilities: { compress: "deflate" },
+      deviceId,
+    });
+    if (socket.readyState !== 1) throw offline("与那台电脑的连接已断开");
+    socket.send(JSON.stringify({ type: "data", data }));
   }
 
   async handshake(url) {
@@ -94,12 +266,7 @@ class RemoteHostClient {
       if (reply.type === "revoked") throw new Error("那台电脑已撤销此设备的访问权限");
       if (reply.type === "device_rejected") throw new Error(reply.error || "那台电脑拒绝了连接");
       if (!reply.composer) throw new Error("那台电脑的 PI Desktop 版本过旧，请先更新");
-      this.ready = reply;
-      this.lastMessage = Date.now();
-      this.watchdog = setInterval(() => {
-        if (Date.now() - this.lastMessage > SILENT_MS) this.drop(socket, offline("与那台电脑的连接已超时"));
-      }, WATCHDOG_MS);
-      this.watchdog.unref?.();
+      this.attachLiveSocket(socket, reply);
       return reply;
     } catch (error) {
       this.drop(socket, error);
@@ -110,7 +277,13 @@ class RemoteHostClient {
   async greet(socket) {
     const deviceId = this.host.deviceId;
     socket.send(JSON.stringify({ type: "hello", sessionId: this.host.sessionId, role: "mobile", deviceId, lastRelaySeq: 0 }));
-    await this.transmit({ type: "hello_device", name: this.deviceName, platform: process.platform, composer: true });
+    await this.transmit({
+      type: "hello_device",
+      name: this.deviceName,
+      platform: process.platform,
+      composer: true,
+      capabilities: { compress: "deflate" },
+    });
   }
 
   drop(socket, error) {
@@ -143,7 +316,8 @@ class RemoteHostClient {
 
   async transmit(payload) {
     const socket = this.socket;
-    const data = await encryptPayload(this.key, { ...payload, deviceId: this.host.deviceId });
+    const compress = payload.type !== "hello_device" && this.ready?.capabilities?.compress === "deflate";
+    const data = await encryptPayload(this.key, { ...payload, deviceId: this.host.deviceId }, undefined, { compress });
     if (!socket || this.socket !== socket || socket.readyState !== 1) throw offline("与那台电脑的连接已断开");
     socket.send(JSON.stringify({ type: "data", data }));
   }
@@ -255,9 +429,12 @@ class RemoteHostClient {
   /** 运行状态以会话清单为准，它包含已接收但还没开始输出的任务。 */
   async status(file) {
     await this.connect();
-    if (this.session(file).socket !== this.socket) await this.exclusive(() => this.snapshot(file));
+    const subscribed = this.session(file).socket === this.socket;
     const entry = (await this.index()).sessions.find(item => item.file === file);
-    if (entry?.running && !entry.attention) return { running: true, questions: [] };
+    if (entry?.running && !entry.attention) {
+      if (!subscribed) await this.exclusive(() => this.snapshot(file));
+      return { running: true, questions: [] };
+    }
     const { bundle, interactions } = await this.exclusive(() => this.snapshot(file));
     return { running: !!entry?.running, messages: bundle.messages,
       questions: (interactions || []).filter(item => QUESTION_METHODS.has(item.method)) };

@@ -25,13 +25,22 @@ import static cn.pidesktop.remote.Ui.*;
 /** Coordinates update checks and installation. Only background installs require idle input. */
 final class AppUpdates {
     static final ExecutorService IO = Executors.newSingleThreadExecutor();
+    private static final long STARTUP_CHECK_DELAY_MS = 6000L;
     private static WeakReference<MainActivity> active = new WeakReference<>(null);
     private static volatile boolean idle = true;
+    private static volatile boolean readyLoaded;
+    private static volatile boolean periodicJobScheduled;
+    private static volatile UpdateFeed cachedReady;
     private final MainActivity a;
     private TextView banner, status, primary, permission;
     private static final boolean PREVIEW = "preview".equals(BuildConfig.BUILD_TYPE);
     private boolean busy, continueInstall;
     private String message = "";
+    private final Runnable delayedAutoCheck = this::runDelayedAutoCheck;
+
+    private void runDelayedAutoCheck() {
+        if (visible() == a && automatic(a) && !busy && !continueInstall) run(false, false);
+    }
 
     AppUpdates(MainActivity a) { this.a = a; }
 
@@ -45,15 +54,38 @@ final class AppUpdates {
 
     static UpdateFeed ready(Context context) {
         if (PREVIEW) return null;
+        if (readyLoaded) return cachedReady;
+        return refreshReadyCache(context);
+    }
+
+    /** Fast non-blocking UI-thread read of the in-memory cached release state (zero prefs/JSON/stat I/O). */
+    static UpdateFeed readyCached() {
+        return PREVIEW ? null : cachedReady;
+    }
+
+    private static UpdateFeed refreshReadyCache(Context context) {
+        if (PREVIEW) {
+            cachedReady = null;
+            readyLoaded = true;
+            return null;
+        }
+        UpdateFeed result = null;
         String json = prefs(context).getString("ready", "");
         if (!json.isEmpty()) {
             try {
                 UpdateFeed release = UpdateFeed.parse(json);
                 if (release.newer(BuildConfig.VERSION_CODE, Build.VERSION.SDK_INT)
-                        && apk(context).length() == release.size()) return release;
+                        && apk(context).length() == release.size()) result = release;
             } catch (Exception ignored) { /* check again */ }
         }
-        return null;
+        cachedReady = result;
+        readyLoaded = true;
+        return result;
+    }
+
+    private static void setReadyCache(UpdateFeed release) {
+        cachedReady = release;
+        readyLoaded = true;
     }
 
     static boolean automatic(Context context) { return !PREVIEW && prefs(context).getBoolean("automatic", true); }
@@ -82,6 +114,7 @@ final class AppUpdates {
         if (!release.newer(BuildConfig.VERSION_CODE, Build.VERSION.SDK_INT)) {
             next.remove("ready").apply();
             file.delete();
+            setReadyCache(null);
             return null;
         }
         if (release.equals(cached)) {
@@ -89,8 +122,9 @@ final class AppUpdates {
                 release.verify(in, null);
                 UpdateInstaller.validate(context, file, release);
                 next.apply();
+                setReadyCache(release);
                 return release;
-            } catch (Exception damaged) { file.delete(); }
+            } catch (Exception damaged) { file.delete(); setReadyCache(null); }
         }
         File temp = new File(context.getCacheDir(), "pi-update-tmp.apk");
         try {
@@ -98,6 +132,7 @@ final class AppUpdates {
             UpdateInstaller.validate(context, temp, release);
             java.nio.file.Files.move(temp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE);
             next.putString("ready", json).apply();
+            setReadyCache(release);
             return release;
         } finally { temp.delete(); }
     }
@@ -105,20 +140,39 @@ final class AppUpdates {
     void start() {
         idle = false;
         active = new WeakReference<>(a);
-        if (!PREVIEW) UpdateJob.schedule(a, false);
-        refresh();
-        if (automatic(a) && !busy && !continueInstall) run(false, false);
+        // Hydrate ready cache and schedule periodic JobScheduler off the UI thread (once per process).
+        if (!PREVIEW && (!periodicJobScheduled || !readyLoaded)) {
+            final Context app = a.getApplicationContext();
+            final boolean needSchedule = !periodicJobScheduled;
+            final boolean needReady = !readyLoaded;
+            if (needSchedule) periodicJobScheduled = true;
+            IO.execute(() -> {
+                if (needSchedule) UpdateJob.schedule(app, false);
+                if (needReady) {
+                    refreshReadyCache(app);
+                    a.main.post(() -> { if (!a.isDestroyed()) refresh(); });
+                }
+            });
+        }
+        if (readyLoaded || PREVIEW) refresh();
+        // Delay automatic update check so cold-start HTTPS never competes with Relay WebSocket handshake.
+        a.main.removeCallbacks(delayedAutoCheck);
+        if (!PREVIEW) a.main.postDelayed(delayedAutoCheck, STARTUP_CHECK_DELAY_MS);
     }
 
     void stop(boolean safe) {
         if (visible() != a) return;
+        a.main.removeCallbacks(delayedAutoCheck);
         active.clear();
         idle = safe && !MessageService.active() && !continueInstall;
-        UpdateFeed release = ready(a);
-        if (release != null && canInstallInBackground(a, release)) UpdateJob.schedule(a, true);
+        UpdateFeed release = readyCached();
+        if (release != null && canInstallInBackground(a, release)) {
+            final Context app = a.getApplicationContext();
+            IO.execute(() -> UpdateJob.schedule(app, true));
+        }
     }
 
-    boolean hasUpdate() { return ready(a) != null; }
+    boolean hasUpdate() { return readyCached() != null; }
 
     boolean announced() { return hasUpdate() || (banner != null && banner.getVisibility() == View.VISIBLE); }
 
@@ -182,7 +236,9 @@ final class AppUpdates {
             enabledState[0] = !enabledState[0];
             syncToggle.run();
             prefs(a).edit().putBoolean("automatic", enabledState[0]).apply();
-            UpdateJob.schedule(a, false);
+            periodicJobScheduled = true;
+            final Context app = a.getApplicationContext();
+            IO.execute(() -> UpdateJob.schedule(app, false));
             if (enabledState[0]) run(true, false);
             refresh();
         });
@@ -232,7 +288,10 @@ final class AppUpdates {
                     result = check(context, manual) == null ? "已是最新版本" : "";
                 }
             } catch (Exception error) {
-                if (install) prefs(context).edit().remove("ready").apply();
+                if (install) {
+                    prefs(context).edit().remove("ready").apply();
+                    setReadyCache(null);
+                }
                 result = install ? "无法安装，请重新检查更新。" : manual ? "检查或验证失败，请检查网络后重试。" : "";
             }
             String text = result;
@@ -241,7 +300,7 @@ final class AppUpdates {
                 busy = false;
                 message = text;
                 refresh();
-                UpdateFeed release = ready(a);
+                UpdateFeed release = readyCached();
                 if (!install && release != null && canInstallInBackground(a, release)) UpdateJob.schedule(a, true);
             });
         });
@@ -254,7 +313,7 @@ final class AppUpdates {
     }
 
     void refresh() {
-        UpdateFeed release = ready(a);
+        UpdateFeed release = readyCached();
         if (banner != null) {
             banner.setVisibility(release == null ? View.GONE : View.VISIBLE);
             if (release != null) banner.setText(a.getString(R.string.update_ready, release.version()));

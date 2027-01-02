@@ -23,6 +23,7 @@ import static cn.pidesktop.remote.Wire.obj;
  *   adb shell am start -n cn.pidesktop.remote.preview/cn.pidesktop.remote.MainActivity --es preview_demo model_sheet
  *   adb shell am start -n cn.pidesktop.remote.preview/cn.pidesktop.remote.MainActivity --es preview_demo plus_sheet
  *   adb shell am start -n cn.pidesktop.remote.preview/cn.pidesktop.remote.MainActivity --es preview_demo swarm
+ *   adb shell am start -n cn.pidesktop.remote.preview/cn.pidesktop.remote.MainActivity --es preview_demo usage
  *   adb shell am start -n cn.pidesktop.remote.preview/cn.pidesktop.remote.MainActivity --es preview_demo welcome
  */
 @Keep
@@ -68,6 +69,15 @@ public final class PreviewDemo {
                 case "swarm" -> {
                     Conversation conv = demoChatConversation(true);
                     a.enterPreviewDemo(normalized, host, idx, conv, cmdDetails, false, null);
+                }
+                case "usage" -> {
+                    Conversation conv = demoChatConversation(false);
+                    a.enterPreviewDemo(normalized, host, idx, conv, cmdDetails, false, null);
+                    a.main.postDelayed(() -> {
+                        if (!a.isFinishing() && !a.isDestroyed()) {
+                            new UsagePanel(a.ui, host.name, PreviewDemo::demoUsageQuery).show(() -> {});
+                        }
+                    }, 160);
                 }
                 default -> {
                     Conversation conv = demoChatConversation(false);
@@ -341,5 +351,158 @@ public final class PreviewDemo {
                 "codex", obj("available", true),
                 "pi", obj("available", true)
         );
+    }
+
+    private static void demoUsageQuery(String range, java.util.function.Consumer<JSONObject> callback) {
+        try {
+            long now = System.currentTimeMillis();
+            double scale = switch (range) {
+                case "today" -> 0.18;
+                case "30d" -> 3.8;
+                case "all" -> 9.4;
+                default -> 1.0;
+            };
+            String period = switch (range) {
+                case "today" -> "hour";
+                case "all" -> "month";
+                default -> "day";
+            };
+            long total = Math.round(42_800_000L * scale);
+            long input = Math.round(5_200_000L * scale);
+            long output = Math.round(1_800_000L * scale);
+            long cacheRead = Math.round(31_600_000L * scale);
+            long cacheWrite = Math.max(0L, total - input - output - cacheRead);
+            long reqs = Math.max(1L, Math.round(342 * scale));
+            double cost = Math.round(18.42 * scale * 100.0) / 100.0;
+            long sessions = Math.max(1L, Math.round(28 * scale));
+            int activeDays = switch (range) {
+                case "today" -> 1;
+                case "30d" -> 24;
+                case "all" -> 68;
+                default -> 7;
+            };
+
+            JSONObject summary = obj(
+                    "total", total, "input", input, "output", output,
+                    "cacheRead", cacheRead, "cacheWrite", cacheWrite,
+                    "requests", reqs, "unpriced", 0, "cost", cost,
+                    "successRate", 99.1, "cacheRate", 85.9,
+                    "avgFirstTokenMs", 1240, "avgTotalDurationMs", 8600,
+                    "avgTokensPerSecond", 41.2, "avgGenerationTokensPerSecond", 68.4,
+                    "success", Math.max(1L, reqs - 3), "failed", Math.min(3L, reqs - 1),
+                    "fastRequests", Math.round(reqs * 0.16), "fastTokens", Math.round(total * 0.15),
+                    "fastCost", Math.round(cost * 0.12 * 100.0) / 100.0,
+                    "sessions", sessions, "activeDays", activeDays,
+                    "longestStreakDays", Math.min(activeDays, 12),
+                    "avgTokensPerRequest", (double) total / reqs,
+                    "avgOutputPerRequest", (double) output / reqs,
+                    "avgCostPerRequest", cost / reqs,
+                    "outputInputRatio", (double) output / Math.max(1L, input + cacheRead + cacheWrite),
+                    "firstTokenSamples", reqs, "totalDurationSamples", reqs,
+                    "tpsSamples", Math.max(1L, Math.round(reqs * 0.92)),
+                    "tpsOutputTokens", output, "tpsDurationMs", output * 1000.0 / 68.4,
+                    "medianGenerationTokensPerSecond", 64.2, "peakGenerationTokensPerSecond", 112.5,
+                    "overallTpsSamples", reqs, "overallTpsOutputTokens", output,
+                    "overallTpsDurationMs", output * 1000.0 / 41.2,
+                    "medianTokensPerSecond", 38.5, "peakTokensPerSecond", 79.0,
+                    "peakBucket", obj("label", "today".equals(range) ? "15:00" : "4/18",
+                            "total", Math.round(8_400_000L * scale), "requests", Math.max(1L, Math.round(74 * scale)),
+                            "cost", Math.round(3.62 * scale * 100.0) / 100.0),
+                    "peakHour", obj("hour", 15, "label", "15:00",
+                            "total", Math.round(6_200_000L * scale), "requests", Math.max(1L, Math.round(52 * scale)))
+            );
+
+            JSONArray models = new JSONArray()
+                    .put(obj("name", "claude-sonnet-4-5", "total", Math.round(total * 0.575),
+                            "requests", Math.max(1L, Math.round(reqs * 0.43)), "cost", Math.round(cost * 0.608 * 100.0) / 100.0,
+                            "unpriced", 0, "input", Math.round(input * 0.54), "output", Math.round(output * 0.58),
+                            "cacheRead", Math.round(cacheRead * 0.58), "cacheWrite", Math.round(cacheWrite * 0.57),
+                            "cacheRate", 88.2, "successRate", 99.3, "share", 57.5, "costShare", 60.8,
+                            "avgFirstTokenMs", 1180, "avgTotalDurationMs", 8200,
+                            "avgTokensPerSecond", 43.0, "avgGenerationTokensPerSecond", 68.4,
+                            "peakGenerationTokensPerSecond", 112.5))
+                    .put(obj("name", "gpt-5.4", "total", Math.round(total * 0.276),
+                            "requests", Math.max(1L, Math.round(reqs * 0.36)), "cost", Math.round(cost * 0.279 * 100.0) / 100.0,
+                            "unpriced", 0, "input", Math.round(input * 0.30), "output", Math.round(output * 0.28),
+                            "cacheRead", Math.round(cacheRead * 0.27), "cacheWrite", Math.round(cacheWrite * 0.28),
+                            "cacheRate", 84.1, "successRate", 99.0, "share", 27.6, "costShare", 27.9,
+                            "avgFirstTokenMs", 1090, "avgTotalDurationMs", 7600,
+                            "avgTokensPerSecond", 46.5, "avgGenerationTokensPerSecond", 74.2,
+                            "peakGenerationTokensPerSecond", 104.8))
+                    .put(obj("name", "gemini-2.5-pro", "total", Math.round(total * 0.149),
+                            "requests", Math.max(1L, Math.round(reqs * 0.21)), "cost", Math.round(cost * 0.113 * 100.0) / 100.0,
+                            "unpriced", 0, "input", Math.round(input * 0.16), "output", Math.round(output * 0.14),
+                            "cacheRead", Math.round(cacheRead * 0.15), "cacheWrite", Math.round(cacheWrite * 0.15),
+                            "cacheRate", 79.4, "successRate", 98.6, "share", 14.9, "costShare", 11.3,
+                            "avgFirstTokenMs", 1420, "avgTotalDurationMs", 9800,
+                            "avgTokensPerSecond", 35.8, "avgGenerationTokensPerSecond", 58.9,
+                            "peakGenerationTokensPerSecond", 89.2));
+
+            JSONArray providers = new JSONArray()
+                    .put(obj("name", "Anthropic", "total", Math.round(total * 0.575),
+                            "requests", Math.max(1L, Math.round(reqs * 0.43)), "cost", Math.round(cost * 0.608 * 100.0) / 100.0,
+                            "unpriced", 0, "cacheRate", 88.2, "share", 57.5, "avgGenerationTokensPerSecond", 68.4))
+                    .put(obj("name", "OpenAI", "total", Math.round(total * 0.276),
+                            "requests", Math.max(1L, Math.round(reqs * 0.36)), "cost", Math.round(cost * 0.279 * 100.0) / 100.0,
+                            "unpriced", 0, "cacheRate", 84.1, "share", 27.6, "avgGenerationTokensPerSecond", 74.2))
+                    .put(obj("name", "Google", "total", Math.round(total * 0.149),
+                            "requests", Math.max(1L, Math.round(reqs * 0.21)), "cost", Math.round(cost * 0.113 * 100.0) / 100.0,
+                            "unpriced", 0, "cacheRate", 79.4, "share", 14.9, "avgGenerationTokensPerSecond", 58.9));
+
+            JSONArray agents = new JSONArray()
+                    .put(obj("name", "Antigravity", "total", Math.round(total * 0.64),
+                            "requests", Math.max(1L, Math.round(reqs * 0.58)), "cost", Math.round(cost * 0.62 * 100.0) / 100.0,
+                            "unpriced", 0, "cacheRate", 87.0, "share", 64.0, "avgGenerationTokensPerSecond", 69.8))
+                    .put(obj("name", "Codex", "total", Math.round(total * 0.36),
+                            "requests", Math.max(1L, Math.round(reqs * 0.42)), "cost", Math.round(cost * 0.38 * 100.0) / 100.0,
+                            "unpriced", 0, "cacheRate", 83.8, "share", 36.0, "avgGenerationTokensPerSecond", 66.1));
+
+            JSONArray modes = new JSONArray()
+                    .put(obj("mode", "standard", "total", Math.round(total * 0.85), "requests", Math.round(reqs * 0.84),
+                            "cost", Math.round(cost * 0.88 * 100.0) / 100.0, "unpriced", 0, "share", 85.0))
+                    .put(obj("mode", "fast", "total", Math.round(total * 0.15), "requests", Math.round(reqs * 0.16),
+                            "cost", Math.round(cost * 0.12 * 100.0) / 100.0, "unpriced", 0, "share", 15.0));
+
+            String[] labels = "today".equals(range)
+                    ? new String[]{"09:00", "10:00", "11:00", "13:00", "14:00", "15:00", "16:00"}
+                    : "all".equals(range)
+                    ? new String[]{"26/07", "26/08", "26/09", "26/10", "26/11", "26/12", "27/01"}
+                    : new String[]{"4/14", "4/15", "4/16", "4/17", "4/18", "4/19", "4/20"};
+            double[] weights = {0.13, 0.11, 0.16, 0.12, 0.20, 0.15, 0.13};
+            double[] tpsVals = {62.4, 65.1, 70.3, 66.8, 72.1, 69.5, 64.9};
+            JSONArray trend = new JSONArray();
+            for (int i = 0; i < labels.length; i++) {
+                trend.put(obj(
+                        "label", labels[i],
+                        "total", Math.round(total * weights[i]),
+                        "requests", Math.max(1L, Math.round(reqs * weights[i])),
+                        "cost", Math.round(cost * weights[i] * 100.0) / 100.0,
+                        "avgTokensPerSecond", tpsVals[i] * 0.62,
+                        "avgGenerationTokensPerSecond", tpsVals[i]
+                ));
+            }
+
+            JSONArray hourly = new JSONArray();
+            double[] hWeights = {
+                    0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.01, 0.02,
+                    0.04, 0.07, 0.09, 0.08, 0.05, 0.08, 0.11, 0.14,
+                    0.10, 0.07, 0.04, 0.03, 0.02, 0.02, 0.01, 0.01
+            };
+            for (int h = 0; h < 24; h++) {
+                hourly.put(obj("hour", h, "total", Math.round(total * hWeights[h]),
+                        "requests", Math.round(reqs * hWeights[h]),
+                        "cost", Math.round(cost * hWeights[h] * 100.0) / 100.0));
+            }
+
+            JSONObject data = obj(
+                    "range", range, "period", period, "generatedAt", now,
+                    "summary", summary, "models", models, "providers", providers,
+                    "agents", agents, "modes", modes, "trend", trend, "hourly", hourly,
+                    "sourceErrors", new JSONArray()
+            );
+            callback.accept(obj("success", true, "data", data));
+        } catch (Exception e) {
+            callback.accept(null);
+        }
     }
 }

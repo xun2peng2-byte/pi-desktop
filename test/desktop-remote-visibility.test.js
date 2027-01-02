@@ -846,3 +846,95 @@ test("remote-view and remote-control propagate ACP swarmMode visibility cleanly 
   assert.equal(mobileTurnPhase({ type: "tool_execution_start", toolName: "swarm" }, "D:/proj", 10).label, "蜂群调度");
   assert.equal(mobileTurnPhase({ type: "tool_execution_start", toolName: "swarm_wait" }, "D:/proj", 11).label, "等待蜂群回复");
 });
+
+test("live message_update invalidations skip redundant disk re-reads in remote buildChannelBundle", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-bundle-liveonly-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const sessionFile = path.join(dir, "acp-live.jsonl");
+  fs.writeFileSync(
+    sessionFile,
+    [
+      JSON.stringify({ type: "session", version: 3, id: "s1", timestamp: "2027-01-01T00:00:00.000Z", cwd: dir, acp: { backend: "antigravity-acp", sessionId: "s1" } }),
+      JSON.stringify({ type: "message", id: "m1", parentId: null, timestamp: "2027-01-01T00:00:01.000Z", message: { role: "user", content: "hi", timestamp: 1001 } }),
+    ].join("\n") + "\n",
+    "utf8",
+  );
+
+  const bundleCache = new AsyncRevisionCache({ maxAgeMs: 30000 });
+  const levelsGate = deferred();
+  let pageReads = 0;
+  const historyStore = new SessionHistoryStore();
+  const origReadInitialPage = historyStore.readInitialPage.bind(historyStore);
+  historyStore.readInitialPage = async (...args) => {
+    pageReads += 1;
+    return origReadInitialPage(...args);
+  };
+
+  const channel = {
+    cwd: dir,
+    backend: "antigravity-acp",
+    sessionFile,
+    streaming: true,
+    promptPending: false,
+    runPhase: "responding",
+    runStartedAt: 1000,
+    dead: false,
+    pendingUi: new Map(),
+    bundleCache,
+    client: {
+      streaming: true,
+      acpState: { models: [] },
+      getLiveTurnSnapshot: () => ({ phase: "responding", assistantMessage: { role: "assistant", content: [{ type: "text", text: "streaming..." }], timestamp: 2000 }, activeTools: [] }),
+      sendCommand: async (cmd) => {
+        if (cmd.type === "get_available_thinking_levels") {
+          await levelsGate.promise;
+          return { success: true, data: { levels: ["off"] } };
+        }
+        return { success: true, data: {} };
+      },
+    },
+  };
+  const runtime = createChannelRuntime({
+    pool: new Map([[sessionFile, channel]]),
+    state: { activeKey: null, currentCwd: dir, maintenanceActive: false, navigationSeq: 0 },
+    usageStore: { observeEvent() {} },
+    isChannelBusy,
+    isChannelIdle,
+    rememberLastSelectedModel() {},
+    rememberChannelSettings() {},
+    detectPrematureEnd: () => ({ trigger: false }),
+    continuePrompt: () => "",
+    restartContinuePrompt: () => "",
+    canScheduleRecovery: () => false,
+    autoContinueMax: 0,
+    sendToRenderer() {},
+    smokeLog() {},
+    onChannelEvent() {},
+    now: () => 2000,
+    runChannelOperation: (_c, op) => op(),
+    clearPendingUi() {},
+    getReapPool: () => () => {},
+    getEnsureSpare: () => () => {},
+    getReleaseSpareIfRedundant: () => () => {},
+  });
+
+  // Prime cache so message_update triggers bundleCache.invalidate() with liveOnlyRevision.
+  await bundleCache.get(async () => ({ cached: true }));
+  const { buildChannelBundle } = createChannelBundleBuilder({
+    fs,
+    historyStore,
+    readModelsConfig: () => ({ providers: {} }),
+  });
+
+  const pending = buildChannelBundle(channel, {
+    success: true,
+    data: { sessionFile, sessionId: "s1", isStreaming: true, backend: "antigravity-acp" },
+  }, { remote: true });
+  await new Promise((r) => setTimeout(r, 15));
+  runtime.forwardChannelEvent(channel, { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "more" } });
+  levelsGate.resolve();
+
+  const bundle = await pending;
+  assert.equal(pageReads, 1, "live message_update must not trigger redundant initialChannelHistory re-reads");
+  assert.equal(bundle.liveTurn.assistantMessage.content[0].text, "streaming...");
+});

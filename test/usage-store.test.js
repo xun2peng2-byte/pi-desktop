@@ -17,6 +17,7 @@ const {
   recordKey,
   recordFingerprint,
   calculateTokensPerSecond,
+  calculateOverallTokensPerSecond,
   TIMING_FILE_NAME,
   TIMING_SCHEMA_VERSION,
 } = require("../src/main/usage");
@@ -684,4 +685,12 @@ test("损坏行与无 usage 消息被跳过", () => {
   ].map((e) => (typeof e === "string" ? e : JSON.stringify(e)));
   const { records } = parseSessionLines(lines, "F:/s.jsonl");
   assert.equal(records.length, 0);
+});
+
+test("全程 TPS 仅统计正输出且正耗时的请求，拒绝 0 耗时与缺耗时", () => {
+  assert.equal(calculateOverallTokensPerSecond(120, 4000), 30);
+  assert.equal(calculateOverallTokensPerSecond(120, 0), null);
+  assert.equal(calculateOverallTokensPerSecond(120, -10), null);
+  assert.equal(calculateOverallTokensPerSecond(120, null), null);
+  assert.equal(calculateOverallTokensPerSecond(0, 4000), null);
 });

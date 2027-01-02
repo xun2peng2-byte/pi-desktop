@@ -57,8 +57,12 @@ final class Navigator {
         drawer.setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED);
         drawer.addDrawerListener(new DrawerLayout.SimpleDrawerListener() {
             @Override public void onDrawerStateChanged(int state) {
-                if (state != DrawerLayout.STATE_IDLE) a.dismissKeyboard();
+                if (state != DrawerLayout.STATE_IDLE) {
+                    a.dismissKeyboard();
+                    a.onSidebarOpening();
+                }
             }
+            @Override public void onDrawerOpened(View view) { a.onSidebarOpening(); }
             @Override public void onDrawerClosed(View view) { a.closeSearch(); }
         });
         page.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
@@ -227,11 +231,13 @@ final class Navigator {
 
     void open() {
         a.dismissKeyboard();
+        a.onSidebarOpening();
         if (drawable()) drawer.openDrawer(side);
     }
 
     void openImmediate() {
         a.dismissKeyboard();
+        a.onSidebarOpening();
         if (drawable()) drawer.openDrawer(side, false);
     }
 

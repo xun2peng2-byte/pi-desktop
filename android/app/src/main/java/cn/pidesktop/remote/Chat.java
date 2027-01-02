@@ -46,7 +46,7 @@ import static cn.pidesktop.remote.Wire.obj;
 
 /** Owns one conversation page: minimalist ChatGPT top bar, start screen, transcript, and floating pill composer. */
 final class Chat {
-    private static final int LOAD_TIMEOUT_MS = 20000, STREAM_FRAME_MS = 32;
+    private static final int LOAD_TIMEOUT_MS = 20000, STREAM_FRAME_MS = 16;
 
     final LinearLayout layout;
     final Conversation data;
@@ -94,7 +94,6 @@ final class Chat {
     private ComposerMenu composerMenu;
     private AttachmentUpload upload;
     private final Runnable repaint = this::paintEvents;
-    private final Runnable frameTrigger = this::postFrame;
     private final Runnable loadTimeout = this::loadTimeout;
 
     private static final class PendingSubmission {
@@ -449,6 +448,9 @@ final class Chat {
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
             @Override public void afterTextChanged(Editable s) {
                 draftState.text = s.toString();
+                if (s.length() > 0 && data.start != null && data.isPending() && data.issue.isEmpty()) {
+                    a.startup.prepare(Chat.this);
+                }
                 updatePrimaryControls();
             }
         });
@@ -479,7 +481,10 @@ final class Chat {
         headerDivider.animate().alpha(visible ? 1f : 0f).setDuration(140).start();
     }
 
+    MainActivity activity() { return a; }
+
     private void applyStarter(StartPage.Starter starter) {
+        if (data.start != null && data.isPending() && data.issue.isEmpty()) a.startup.prepare(this);
         input.setText(starter.prompt());
         input.setSelection(input.length());
         inputFocus();
@@ -497,6 +502,7 @@ final class Chat {
 
     /** Programmatic helper for top bar tap & PreviewDemo visual verification. */
     Ui.Sheet openModelSheet() {
+        if (data.start != null && data.isPending() && data.issue.isEmpty()) a.startup.prepare(this);
         if (composerMenu != null) composerMenu.close();
         composerMenu = new ComposerMenu(a, this, ComposerMenu.Kind.MODEL);
         composerMenu.open();
@@ -505,6 +511,7 @@ final class Chat {
 
     /** Programmatic helper for "+" tap & PreviewDemo visual verification. */
     Ui.Sheet openPlusSheet() {
+        if (data.start != null && data.isPending() && data.issue.isEmpty()) a.startup.prepare(this);
         if (composerMenu != null) composerMenu.close();
         composerMenu = new ComposerMenu(a, this, ComposerMenu.Kind.ADD);
         composerMenu.open();
@@ -539,7 +546,6 @@ final class Chat {
     void dispose() {
         if (composerMenu != null) composerMenu.close();
         if (upload != null) upload.cancel();
-        a.main.removeCallbacks(frameTrigger);
         layout.removeCallbacks(repaint);
         a.main.removeCallbacks(loadTimeout);
         data.flushText();
@@ -661,7 +667,7 @@ final class Chat {
             if (e == null) continue;
             data.enqueue(e);
             String type = e.optString("type");
-            if (!type.equals("message_update")) statusChanged = true;
+            if (!isTranscriptOnlyEvent(type)) statusChanged = true;
             if (type.equals("extension_ui_request")) { urgent = true; approvalArrived = true; }
             if (type.equals("agent_settled") || type.equals("__rpc_exit__")) {
                 urgent = true;
@@ -679,13 +685,19 @@ final class Chat {
         if (urgent) render(false);
         else if (!scheduled) {
             scheduled = true;
-            long since = SystemClock.uptimeMillis() - lastPaintMs;
-            if (since >= STREAM_FRAME_MS) layout.postOnAnimation(repaint);
-            else a.main.postDelayed(frameTrigger, STREAM_FRAME_MS - since);
+            // Align directly to the next VSync (~16ms) with zero postDelayed double-hop.
+            layout.postOnAnimation(repaint);
         }
     }
 
-    private void postFrame() { layout.postOnAnimation(repaint); }
+    private static boolean isTranscriptOnlyEvent(String type) {
+        return switch (type) {
+            case "message_update", "turn_phase", "acp_phase",
+                    "tool_execution_start", "tool_execution_update", "tool_execution_end",
+                    "acp_plan_update" -> true;
+            default -> false;
+        };
+    }
 
     private void paintEvents() {
         scheduled = false;
@@ -909,7 +921,6 @@ final class Chat {
         }
         scheduled = false;
         statusChanged = false;
-        a.main.removeCallbacks(frameTrigger);
         layout.removeCallbacks(repaint);
         lastPaintMs = SystemClock.uptimeMillis();
         data.flushText();
@@ -930,6 +941,7 @@ final class Chat {
         }
 
         boolean blank = data.rows.isEmpty() && !data.hasMore && data.queue.isEmpty();
+        boolean blankChanged = lastBlank == null || lastBlank != blank;
         updateBlankTransition(blank);
 
         if (blank) {
@@ -952,7 +964,7 @@ final class Chat {
         }
 
         transcript.update(latest);
-        if (!blank && transcriptList != null) {
+        if (!blank && transcriptList != null && (latest || blankChanged)) {
             transcriptList.post(() -> {
                 if (Boolean.FALSE.equals(lastBlank) && transcriptList != null) {
                     setHeaderDividerVisible(transcriptList.canScrollVertically(-1));
@@ -1285,7 +1297,7 @@ final class Chat {
         Ui.Sheet sheet = u.new Sheet(data.title.isEmpty() ? "会话选项" : data.title);
         sheet.detail(a.selected.name + " · " + a.connectionLabel() + "\n" + data.cwd + "\n"
                 + Conversation.kernel(data.backend) + " · " + data.modelLabel());
-        sheet.item("refresh", "重新同步", "从电脑端拉取最新会话状态", false, () -> { if (a.usable()) a.refresh(); else a.connect(); });
+        sheet.item("refresh", "重新同步", "从电脑端拉取最新会话状态", false, () -> { if (a.usable()) a.forceRefresh(); else a.connect(); });
         sheet.item("usage", "用量统计", "查看当前电脑的额度与 Token 消耗", false, a.tools::usage);
         sheet.item("settings", a.tools.powerLabel(), "防休眠与屏幕保活设置", false, a.tools::power);
         if (a.usable() && data.ready) {
@@ -1652,6 +1664,7 @@ final class Chat {
     }
 
     void toggleMenu(ComposerMenu.Kind kind) {
+        if (data.start != null && data.isPending() && data.issue.isEmpty()) a.startup.prepare(this);
         if (composerMenu != null) {
             boolean same = composerMenu.kind == kind && (composerMenu.showing() || composerMenu.justClosed());
             composerMenu.close();

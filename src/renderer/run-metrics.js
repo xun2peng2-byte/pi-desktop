@@ -635,10 +635,15 @@
     let tokPerSec = finite(rs?.tokPerSec)
       ?? finite(block.tokPerSec)
       ?? finite(sb?.tokPerSec)
-      ?? finite(ab?.tokPerSec);
-    if (tokPerSec == null && outputTokens != null && outputTokens > 0 && durationMs != null && durationMs > 0) {
-      const decodeMs = firstTokenMs != null && durationMs > firstTokenMs ? durationMs - firstTokenMs : durationMs;
-      const effectiveMs = decodeMs >= 250 ? decodeMs : durationMs >= 250 ? durationMs : decodeMs;
+      ?? finite(ab?.tokPerSec)
+      ?? finite(ab?.runStats?.tokPerSec);
+    // Avoid dividing output tokens by a wall-clock turn span that includes tool execution runs.
+    const tpsDurationMs = sb?.hasTools
+      ? (finite(rs?.llmDurationMs) ?? finite(sb?.llmDurationMs) ?? finite(ab?.durationMs) ?? finite(acpTiming?.totalDurationMs))
+      : durationMs;
+    if (tokPerSec == null && outputTokens != null && outputTokens > 0 && tpsDurationMs != null && tpsDurationMs > 0) {
+      const decodeMs = firstTokenMs != null && tpsDurationMs > firstTokenMs ? tpsDurationMs - firstTokenMs : tpsDurationMs;
+      const effectiveMs = decodeMs >= 250 ? decodeMs : tpsDurationMs >= 250 ? tpsDurationMs : decodeMs;
       if (effectiveMs > 0) tokPerSec = (outputTokens * 1000) / effectiveMs;
     }
 

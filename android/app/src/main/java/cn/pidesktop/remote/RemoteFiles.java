@@ -27,6 +27,9 @@ final class RemoteFiles {
     private final LruCache<String, RemoteFile> cache = new LruCache<>(3 * 1024 * 1024) {
         @Override protected int sizeOf(String path, RemoteFile file) { return file.content.length() + 256; }
     };
+    private final LruCache<String, Bitmap> bitmapCache = new LruCache<>(8 * 1024 * 1024) {
+        @Override protected int sizeOf(String key, Bitmap bmp) { return Math.max(1024, bmp.getAllocationByteCount()); }
+    };
     private final Map<String, ArrayList<Thumbnail>> queued = new LinkedHashMap<>();
     private final Map<String, ArrayList<Thumbnail>> loading = new LinkedHashMap<>();
     private FileSheet sheet;
@@ -44,6 +47,7 @@ final class RemoteFiles {
         disposed = true;
         if (sheet != null) sheet.dismiss();
         cache.evictAll();
+        bitmapCache.evictAll();
         queued.clear();
         loading.clear();
     }
@@ -170,32 +174,44 @@ final class RemoteFiles {
             }
             setOnClickListener(v -> show(path).display(info, null));
             int maxDim = compactThumb ? 256 : 1024;
+            String bmpKey = (compactThumb ? "T:" : "F:") + path + ":" + info.content.length() + ":" + info.content.hashCode();
+            Bitmap cachedBmp = bitmapCache.get(bmpKey);
+            if (cachedBmp != null && !cachedBmp.isRecycled()) {
+                attachBitmap(info, cachedBmp);
+                return;
+            }
             decode = Photos.IO.submit(() -> {
                 Bitmap bitmap = Photos.fromBase64(info.content, maxDim);
+                if (bitmap != null) bitmapCache.put(bmpKey, bitmap);
                 a.main.post(() -> {
                     if (disposed || shown || !isAttachedToWindow()) return;
-                    shown = true;
-                    if (bitmap == null) {
-                        if (placeholder != null) placeholder.setText(a.getString(R.string.preview_file, info.name));
-                        return;
-                    }
-                    if (placeholder != null) removeView(placeholder);
-                    if (placeholderIcon != null) removeView(placeholderIcon);
-                    ImageView image = new ImageView(a);
-                    if (compactThumb) {
-                        image.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                        addView(image, new LayoutParams(M, M));
-                    } else {
-                        image.setAdjustViewBounds(true);
-                        image.setMaxHeight(u.dp(340));
-                        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                        addView(image, new LayoutParams(M, W));
-                    }
-                    image.setImageBitmap(bitmap);
-                    setOnClickListener(v -> show(path).display(info, bitmap));
-                    resized.run();
+                    attachBitmap(info, bitmap);
                 });
             });
+        }
+
+        private void attachBitmap(RemoteFile info, Bitmap bitmap) {
+            if (shown) return;
+            shown = true;
+            if (bitmap == null) {
+                if (placeholder != null) placeholder.setText(a.getString(R.string.preview_file, info.name));
+                return;
+            }
+            if (placeholder != null) removeView(placeholder);
+            if (placeholderIcon != null) removeView(placeholderIcon);
+            ImageView image = new ImageView(a);
+            if (compactThumb) {
+                image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                addView(image, new LayoutParams(M, M));
+            } else {
+                image.setAdjustViewBounds(true);
+                image.setMaxHeight(u.dp(340));
+                image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                addView(image, new LayoutParams(M, W));
+            }
+            image.setImageBitmap(bitmap);
+            setOnClickListener(v -> show(path).display(info, bitmap));
+            resized.run();
         }
     }
 }

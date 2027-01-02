@@ -50,7 +50,23 @@ function isAcpSession() {
   return state.session?.backend === "antigravity-acp" || state.session?.model?.provider === "antigravity-acp";
 }
 
-/** 运行中工具行实时耗时更新：仅改已有文本节点，零 DOM 重建、零强制布局。 */
+/** Codex 风格耗时文案：<1 秒 / 18 秒 / 2 分 5 秒 / 1 小时 2 分。 */
+function formatCodexDuration(secs) {
+  if (secs == null || !Number.isFinite(secs) || secs < 0) return "";
+  if (secs < 1) return "<1 秒";
+  const total = Math.round(secs);
+  if (total < 60) return `${total} 秒`;
+  if (total < 3600) {
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    return s ? `${m} 分 ${s} 秒` : `${m} 分`;
+  }
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  return m ? `${h} 小时 ${m} 分` : `${h} 小时`;
+}
+
+/** 运行中工具行实时耗时更新：仅改已有文本节点，零 DOM 重建、零强制布局；<2s 不显示免跳动。 */
 function tickLiveToolTimers() {
   if (!state || !state.toolBlocks || !state.toolBlocks.size) return;
   const now = Date.now();
@@ -58,8 +74,13 @@ function tickLiveToolTimers() {
     if (!block || block.status !== "running" || !block.startedAt || !block.el) continue;
     const metaEl = block.el.querySelector(":scope > .tool-item-header > .tool-meta.is-live");
     if (!metaEl) continue;
-    const text = fmtDuration(Math.max(0, now - block.startedAt) / 1000);
-    if (metaEl.textContent !== text) metaEl.textContent = text;
+    const secs = Math.max(0, now - block.startedAt) / 1000;
+    const hide = secs < 2;
+    if (metaEl.hidden !== hide) metaEl.hidden = hide;
+    if (!hide) {
+      const text = formatCodexDuration(secs);
+      if (metaEl.textContent !== text) metaEl.textContent = text;
+    }
   }
 }
 
@@ -77,20 +98,12 @@ function runStatsFolded(block) {
   return !!block.foldedIntoActions && block.finalized && !block.aborted && !block.error;
 }
 
-/** 把 runStats 块渲染成当前时刻的耗时/成本；重复调用只做最小 DOM 更新。 */
-function renderRunStatsEl(el, block) {
-  // 常规视图用输入框上方的整轮计时器，保留最终费用、中断和错误信息。
-  el.hidden = runStatsFolded(block) || (!block.finalized && !transcriptPolicy().showToolDetails);
-  if (el.hidden) return;
-  const end = block.endedAt || Date.now();
-  const secs = (end - block.startedAt) / 1000;
-  const parts = [`<span class="rs-time">${fmtDuration(secs)}</span>`];
-  if (block.cost) parts.push(`<span class="rs-cost">$${block.cost.toFixed(4)}</span>`);
-  if (block.finalized && block.aborted) parts.push('<span class="rs-stop">已中断</span>');
-  else if (block.finalized && block.error) parts.push('<span class="rs-stop rs-error">出错</span>');
-  const dot = block.finalized ? "" : '<span class="rs-dot"></span>';
-  const html = dot + parts.join(' <span class="rs-sep">·</span> ');
-  if (el.innerHTML !== html) el.innerHTML = html;
+/**
+ * 独立 .run-stats 行在 Codex 风格下隐藏：
+ * 轮次耗时已统一融入「已工作 Xs ›」与回答底部悬停遥测，避免用户气泡下方悬空一行等宽数字。
+ */
+function renderRunStatsEl(el) {
+  el.hidden = true;
 }
 
 /** 更新本轮耗时；统一调度器在前 10 秒按 100ms、之后按 1s 触发。 */
@@ -198,7 +211,8 @@ function newAssistantBlock(message, streaming) {
 
 const COMMAND_TERMINAL_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2"/></svg>';
 const TOOL_DISCLOSURE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>';
-const TURN_FILES_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="3.5"/><path d="M9 9h6m-3-3v6m-3 4h6"/></svg>';
+const TURN_WORKED_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M8 4.8V8l2.2 1.4"/></svg>';
+const TURN_FILES_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2H4.5A1.5 1.5 0 0 0 3 3.5v9A1.5 1.5 0 0 0 4.5 14h7a1.5 1.5 0 0 0 1.5-1.5V5.5L9.5 2Z"/><path d="M9.5 2v3.5H13"/><path d="M6 8.5h4M8 6.5v4"/></svg>';
 const TURN_GIT_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2"/></svg>';
 const TURN_ROLLBACK_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3 2.5 6.5 6 10"/><path d="M3 6.5h6a4 4 0 0 1 0 8H7"/></svg>';
 
@@ -245,23 +259,25 @@ function toolRowPreview(name, keyArg) {
 }
 
 // 路径只在展示层缩短，完整目标保留在提示和预览按钮上。窄窗口先让目录让位。
-function toolTargetHtml(name, preview, block = null) {
+function toolTargetHtml(name, preview, block = null, { omitSep = false } = {}) {
   if (!preview) return "";
-  const sep = '<span class="tool-sep" aria-hidden="true"></span>';
+  const sep = omitSep ? "" : '<span class="tool-sep" aria-hidden="true"></span>';
+  const shimmer = block && block.status === "running" ? " codex-shimmer" : "";
   if (!["read", "read_image", "edit", "write", "apply_patch"].includes(name)) {
-    return `${sep}<span class="tool-preview">${escapeHtml(preview)}</span>`;
+    return `${sep}<span class="tool-preview${shimmer}">${escapeHtml(preview)}</span>`;
   }
-  const parts = inspectorRelativePath(preview, state.cwd).split("/");
+  const rel = typeof inspectorRelativePath === "function" ? inspectorRelativePath(preview, state.cwd) : String(preview).replace(/\\/g, "/");
+  const parts = rel.split("/");
   const file = parts.pop();
   const directory = parts.length > 2 ? ["…", ...parts.slice(-2)] : parts;
   const prefix = directory.length ? `${directory.join("/")}/` : "";
   const loc = Array.isArray(block?.locations) ? block.locations[0] : null;
   const openPath = loc?.path || preview;
   const lineAttr = Number.isFinite(loc?.line) && loc.line > 0 ? ` data-fp-line="${loc.line}"` : "";
-  const anchorAttr = block && window.FilePreviewDock && isAcpSession() && block.status === "done"
+  const anchorAttr = block && typeof window !== "undefined" && window.FilePreviewDock && block.status === "done"
     ? ` data-tool-fp-open="${escapeHtml(openPath)}"${lineAttr}${name === "read" ? "" : " data-fp-source"}`
     : "";
-  return `${sep}<span class="tool-preview tool-path">` +
+  return `${sep}<span class="tool-preview tool-path${shimmer}">` +
     `<span class="tool-path-dir" dir="rtl"><bdi dir="ltr">${escapeHtml(prefix)}</bdi></span>` +
     `<span class="tool-path-name${anchorAttr ? " is-clickable" : ""}"${anchorAttr}>${escapeHtml(file)}</span></span>`;
 }
@@ -285,10 +301,29 @@ function commandRowPreview(raw) {
 }
 
 function commandRowLabel(block) {
-  if (block.cancelled) return "命令已取消";
-  if (block.status === "error") return "命令执行失败";
+  if (block.cancelled) return "已中断";
+  if (block.status === "error") return "运行失败";
   if (block.status === "done") return "已运行";
   return block.status === "running" ? "正在运行" : "等待运行";
+}
+
+function editRowLabel(block, patch = null) {
+  const running = block.status === "running" || block.status === "waiting";
+  const text = typeof patch === "string" ? patch : "";
+  const isDelete = block.name === "apply_patch" && (/\*\*\* Delete File:|^\+\+\+ \/dev\/null/m.test(text));
+  if (isDelete) return running ? "正在删除" : "已删除";
+  const isCreate = block.name === "write" || (block.name === "apply_patch" && (/\*\*\* Add File:|^--- \/dev\/null/m.test(text)));
+  if (isCreate) return running ? "正在创建" : "已创建";
+  return running ? "正在编辑" : "已编辑";
+}
+
+function explorationRowLabel(item) {
+  const bucket = typeof classifyExplorationBucket === "function" ? classifyExplorationBucket(item) : null;
+  const running = item.status === "running" || item.status === "waiting";
+  if (bucket === "file") return running ? "正在读取" : "读取";
+  if (bucket === "search") return running ? "正在搜索" : "搜索";
+  if (bucket === "list") return running ? "正在浏览" : "列出";
+  return toolRowLabel(item.name);
 }
 
 /** DSH 行内分隔符固定为「 · 」：`Bash · rg -n tool …`。 */
@@ -306,7 +341,139 @@ function transcriptPolicy() {
 
 
 function showToolInChat(item) {
-  return transcriptPolicy().showToolDetails || item.status === "error" || item.cancelled || !isLocalLookup(item);
+  if (transcriptPolicy().mode === "compact") {
+    return item.status === "running" || item.status === "waiting" || item.status === "error" || item.cancelled || !isLocalLookup(item);
+  }
+  return true;
+}
+
+function isExplorationItem(item) {
+  return typeof classifyExplorationBucket === "function" && classifyExplorationBucket(item) !== null;
+}
+
+function explorationBasename(raw) {
+  const cleaned = String(raw || "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!cleaned) return "";
+  const parts = cleaned.split("/").filter(Boolean);
+  return parts[parts.length - 1] || cleaned;
+}
+
+function explorationTargetText(item) {
+  const args = item?.args || {};
+  const bucket = typeof classifyExplorationBucket === "function" ? classifyExplorationBucket(item) : null;
+  if (bucket === "file") {
+    const p = args.path || args.file_path || args.filePath || args.Path || item.target || (Array.isArray(item.locations) && item.locations[0]?.path) || "";
+    if (p) return explorationBasename(p);
+    const cmd = args.command || args.cmd || args.CommandLine || "";
+    return cmd ? clipRowText(commandRowPreview(cmd), 48) : "";
+  }
+  if (bucket === "search") {
+    let q = args.pattern || args.query || args.queries || args.glob || args.text || item.target || "";
+    if (Array.isArray(q)) q = q.filter((entry) => typeof entry === "string").join(", ");
+    if (q) return clipRowText(String(q).replace(/\s+/g, " "), 42);
+    const cmd = args.command || args.cmd || args.CommandLine || "";
+    return cmd ? clipRowText(commandRowPreview(cmd), 42) : "";
+  }
+  if (bucket === "list") {
+    const d = args.path || args.dir || args.directory || args.Path || item.target || "";
+    if (d && d !== ".") return explorationBasename(d);
+    return "";
+  }
+  return "";
+}
+
+function explorationStats(items) {
+  const fileKeys = new Set();
+  let unnamedFiles = 0;
+  let searches = 0;
+  let lists = 0;
+  let failed = 0;
+  let live = false;
+  for (const item of items || []) {
+    if (!item) continue;
+    if (item.status === "error" || item.cancelled) failed++;
+    if (item.status === "running" || item.status === "waiting") live = true;
+    const bucket = typeof classifyExplorationBucket === "function" ? classifyExplorationBucket(item) : null;
+    if (bucket === "file") {
+      const args = item.args || {};
+      const key = String(args.path || args.file_path || args.filePath || args.Path || item.target || "").trim().replace(/\\/g, "/");
+      if (key) fileKeys.add(key.toLowerCase());
+      else unnamedFiles++;
+    } else if (bucket === "search") {
+      searches++;
+    } else if (bucket === "list") {
+      lists++;
+    }
+  }
+  return {
+    files: fileKeys.size + unnamedFiles,
+    searches,
+    lists,
+    failed,
+    live,
+    count: (items || []).length,
+  };
+}
+
+/**
+ * Codex 风格探索合并文案：
+ * - 单项：正在读取/已读取 <basename>、正在搜索/已搜索 "<query>"、正在浏览/已浏览 <dir>
+ * - 多项：正在探索/已探索 N 个文件、M 次搜索（、K 个目录），省略为 0 的计数项。
+ */
+function explorationSummaryText(items, { running = false } = {}) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) return "";
+  if (list.length === 1) {
+    const item = list[0];
+    const bucket = typeof classifyExplorationBucket === "function" ? classifyExplorationBucket(item) : null;
+    const target = explorationTargetText(item);
+    if (bucket === "file") {
+      return target ? `${running ? "正在读取" : "已读取"} ${target}` : (running ? "正在读取文件" : "已读取文件");
+    }
+    if (bucket === "search") {
+      return target ? `${running ? "正在搜索" : "已搜索"} "${target}"` : (running ? "正在搜索代码" : "已搜索代码");
+    }
+    if (bucket === "list") {
+      return target ? `${running ? "正在浏览" : "已浏览"} ${target}` : (running ? "正在浏览目录" : "已浏览目录");
+    }
+  }
+  const stats = explorationStats(list);
+  const parts = [];
+  if (stats.files > 0) parts.push(`${stats.files} 个文件`);
+  if (stats.searches > 0) parts.push(`${stats.searches} 次搜索`);
+  if (stats.lists > 0) parts.push(`${stats.lists} 个目录`);
+  const prefix = running ? "正在探索" : "已探索";
+  return parts.length ? `${prefix} ${parts.join("、")}` : prefix;
+}
+
+function segmentActivityItems(items) {
+  const segments = [];
+  for (const item of items || []) {
+    if (isExplorationItem(item)) {
+      const prev = segments[segments.length - 1];
+      if (prev && prev.kind === "exploration") prev.items.push(item);
+      else segments.push({ kind: "exploration", items: [item] });
+    } else {
+      segments.push({ kind: "tool", item });
+    }
+  }
+  return segments;
+}
+
+function isPureExplorationItems(items) {
+  return Array.isArray(items) && items.length > 0 && items.every(isExplorationItem);
+}
+
+function isMixedExplorationItems(items) {
+  if (!Array.isArray(items) || items.length < 2) return false;
+  let hasExp = false;
+  let hasOther = false;
+  for (const item of items) {
+    if (isExplorationItem(item)) hasExp = true;
+    else hasOther = true;
+    if (hasExp && hasOther) return true;
+  }
+  return false;
 }
 
 /** 完全展开模式不收起整轮过程：标题仍作为分隔保留，但不再提供折叠。 */
@@ -316,14 +483,29 @@ function turnProcessExpanded(block) {
   return !!block?.expanded && !(policy.mode === "compact" && block.deferredCollapse);
 }
 
-/** 手动展开整轮时，单批操作直接跟在整轮标题下，避免连着显示两次相同的摘要。 */
+/**
+ * 扁平化规则（Codex 极简左轨）：
+ * - 纯探索批次保持单行可折叠「正在探索/已探索 …」（除非 verbose 全展开）。
+ * - 混合批次（探索 + 命令/编辑）或已展开整轮过程内的操作批次扁平化外层标题，避免套娃双标题。
+ */
 function activityGroupFlat(group) {
   const policy = transcriptPolicy();
+  if (policy.stepGrouping === "none") return true;
+  const visibleItems = (group?.items || []).filter(showToolInChat);
+  if (isPureExplorationItems(visibleItems)) {
+    return policy.stepGrouping === "history" && group?.presentationLive === true;
+  }
+  if (isMixedExplorationItems(visibleItems)) {
+    return policy.mode !== "compact" || (!!group?.processOwner && turnProcessExpanded(group.processOwner));
+  }
+  if (group?.processOwner && turnProcessExpanded(group.processOwner)) {
+    return true;
+  }
   if (!policy.showToolDetails && group?.expanded && group.processOwner?.manualChoice) {
     return !group.processOwner.items.some((other) =>
       other !== group && other.kind === "activity" && other.items.some(showToolInChat));
   }
-  return policy.stepGrouping === "none" || (policy.stepGrouping === "history" && group?.presentationLive === true);
+  return policy.stepGrouping === "history" && group?.presentationLive === true;
 }
 
 function activityGroupExpanded(group) {
@@ -331,9 +513,9 @@ function activityGroupExpanded(group) {
 }
 
 function hasProcessNote(item) {
-  if (item.kind !== "assistant" || transcriptPolicy().showToolDetails) return true;
-  // 简洁模式的正文常驻，不需要另加折叠入口。
-  if (transcriptPolicy().mode === "compact") return false;
+  if (item.kind !== "assistant") return true;
+  if (item.absorbedIntoActivity) return false;
+  if (transcriptPolicy().showToolDetails) return true;
   return !!PiThinkingFilter.visibleMessageText(item.message).trim() || messageHasStructuredContent(item.message);
 }
 
@@ -342,26 +524,43 @@ function turnProcessMetrics(block) {
   let operations = 0;
   let failed = 0;
   const categories = new Set();
+  const visibleTools = [];
   for (const item of block.items || []) {
     if (item.kind === "activity") {
       const metrics = activityGroupActivity(item);
       operations += metrics.count;
       failed += metrics.failed;
       for (const category of metrics.categories) categories.add(category);
+      for (const tool of metrics.items) visibleTools.push(tool);
     } else if (hasProcessNote(item)) {
       notes++;
     }
   }
-  return { notes, operations, failed, categories: [...categories] };
+  return {
+    notes,
+    operations,
+    failed,
+    categories: [...categories],
+    explorationOnly: visibleTools.length > 0 && isPureExplorationItems(visibleTools),
+    explorationItems: visibleTools.filter(isExplorationItem),
+  };
 }
 
 function commandSummary(count) {
   return count === 1 ? "已运行命令" : `已运行 ${count} 条命令`;
 }
 
-function turnProcessLabel({ categories, operations, failed, notes }) {
+function turnProcessLabel(metrics, block = null) {
+  const { categories, operations, failed, notes, explorationOnly, explorationItems } = metrics;
+  if (!operations && !notes) return "";
+  if (block && typeof block.durationSec === "number" && Number.isFinite(block.durationSec) && block.durationSec >= 0) {
+    return `已工作 ${formatCodexDuration(block.durationSec)}`;
+  }
   if (!operations) return notes ? "查看过程说明" : "";
   if (failed) return `共 ${operations} 项操作`;
+  if (explorationOnly && explorationItems?.length) {
+    return explorationSummaryText(explorationItems, { running: false });
+  }
   if (categories.length === 1 && categories[0] === "commands") {
     return commandSummary(operations);
   }
@@ -370,12 +569,29 @@ function turnProcessLabel({ categories, operations, failed, notes }) {
   return `已完成 ${operations} 项操作`;
 }
 
+function isSuppressedProcessAssistant(item) {
+  if (!item || item.kind !== "assistant") return false;
+  if (item.absorbedIntoActivity) return true;
+  if (item.processOwner?.hasOperations && !transcriptPolicy().showToolDetails) {
+    const hasProse = !!PiThinkingFilter.visibleMessageText(item.message).trim();
+    if (!hasProse && !messageHasStructuredContent(item.message)) return true;
+  }
+  return false;
+}
+
 function syncTurnProcessItem(item, el, expanded) {
-  const compactProse = transcriptPolicy().mode === "compact" && item.kind === "assistant"
-    && !el.classList.contains("assistant-without-prose");
   el.classList.add("turn-process-item");
   el.toggleAttribute("data-process-expanded", expanded);
-  el.hidden = (!expanded && !compactProse) || (item.kind === "activity" && !item.items.some(showToolInChat));
+  const suppressed = isSuppressedProcessAssistant(item);
+  el.hidden = !expanded || suppressed || (item.kind === "activity" && !item.items.some(showToolInChat));
+  if (expanded && item.kind === "assistant" && Array.isArray(item.partEls)) {
+    const hideReasoning = !!item.absorbedIntoActivity || (!!item.absorbReasoning && !transcriptPolicy().showToolDetails);
+    for (const rec of item.partEls) {
+      if (rec && rec.type === "thinking" && rec.el && !rec.expanded) {
+        rec.el.hidden = !!rec.empty || hideReasoning;
+      }
+    }
+  }
 }
 
 function refreshTurnProcess(block) {
@@ -404,14 +620,15 @@ function refreshTurnProcess(block) {
   }
   const metrics = turnProcessMetrics(block);
   el.hidden = !metrics.operations && !metrics.notes;
-  const icon = ACTIVITY_CATEGORIES[metrics.categories[0]]?.icon || "think";
-  el.querySelector(".turn-process-icon").innerHTML = toolIconSvg(icon);
-  el.querySelector(".turn-process-label").textContent = turnProcessLabel(metrics);
+  const iconEl = el.querySelector(".turn-process-icon");
+  if (iconEl) iconEl.innerHTML = TURN_WORKED_ICON;
+  el.querySelector(".turn-process-label").textContent = turnProcessLabel(metrics, block);
   const failure = el.querySelector(".turn-process-failure");
   failure.hidden = !metrics.failed;
   failure.textContent = failure.hidden ? "" : `${metrics.failed} 项失败`;
   for (const item of block.items) {
-    if (item.el) syncTurnProcessItem(item, item.el, expanded);
+    if (item.kind === "activity" && item.el) refreshActivityGroup(item);
+    else if (item.el) syncTurnProcessItem(item, item.el, expanded);
   }
 }
 
@@ -514,7 +731,7 @@ function renderTurnFiles(el, block) {
   const showAllFiles = block.showAllFiles === true;
   const hiddenFileCount = Math.max(0, files.length - TURN_FILES_PREVIEW_LIMIT);
   const visibleFiles = showAllFiles ? files : files.slice(0, TURN_FILES_PREVIEW_LIMIT);
-  el.className = `turn-files${files.length ? "" : " empty"}`;
+  el.className = `turn-files turn-files-compact${files.length ? "" : " empty"}`;
   const totals = files.reduce((sum, file) => ({
     add: sum.add + (file.add || 0),
     del: sum.del + (file.del || 0),
@@ -558,7 +775,7 @@ function renderTurnFiles(el, block) {
       '</button>'
     : "";
   const rollbackLabel = block.rolledBack ? "已撤销" : block.rollbackPending ? "撤销中…" : "撤销";
-  const reviewAction = files.length ? '<button type="button" class="btn turn-files-review" data-turn-review aria-controls="session-inspector">查看变更</button>' : "";
+  const reviewAction = files.length ? '<button type="button" class="btn turn-files-review" data-turn-review aria-controls="session-inspector">审阅差异</button>' : "";
   const rollbackAction = block.rollbackSelector
     ? `<button type="button" class="turn-files-git turn-files-rollback${block.rolledBack ? " rolled-back" : ""}" data-turn-rollback ` +
       `${block.rollbackPending || block.rolledBack ? "disabled " : ""}data-tip="${rollbackLabel}本轮文件改动" aria-label="${rollbackLabel}本轮文件改动">` +
@@ -575,9 +792,9 @@ function renderTurnFiles(el, block) {
     : "";
   el.innerHTML =
     '<div class="turn-files-heading">' +
-    `<span class="turn-files-icon">${TURN_FILES_ICON}</span>` +
+    `<span class="turn-files-icon" aria-hidden="true">${TURN_FILES_ICON}</span>` +
     '<div class="turn-files-summary">' +
-    `<span class="turn-files-title">${files.length ? `已编辑 ${files.length} 个文件` : "未修改文件"}</span>` +
+    `<span class="turn-files-title">${files.length ? `已修改 ${files.length} 个文件` : "未修改文件"}</span>` +
     (files.length && hasStats
       ? '<span class="turn-files-stats" aria-label="总行数变更">' +
         `<span class="add">+${totals.add}</span><span class="del">-${totals.del}</span>` +
@@ -656,6 +873,45 @@ function isPlanCardBlock(block) {
   return !!block && block.kind === "tool" && block.name === "exit_plan_mode";
 }
 
+/** 计算本轮工作耗时（秒），优先取 runStats，其次取轮次起止时间戳。 */
+function resolveTurnProcessDurationSec(userBlock, turnBlocks, finalBlock, statsBlock) {
+  if (statsBlock && typeof statsBlock.durationMs === "number" && Number.isFinite(statsBlock.durationMs) && statsBlock.durationMs >= 0) {
+    return statsBlock.durationMs / 1000;
+  }
+  if (statsBlock && statsBlock.startedAt != null && statsBlock.endedAt != null && statsBlock.endedAt >= statsBlock.startedAt) {
+    return (statsBlock.endedAt - statsBlock.startedAt) / 1000;
+  }
+  let earliest = timestampMs(userBlock?.ts ?? userBlock?.timestamp ?? statsBlock?.startedAt);
+  let latest = timestampMs(finalBlock?.message?.timestamp ?? finalBlock?.timestamp ?? statsBlock?.endedAt);
+  for (const b of turnBlocks || []) {
+    const tStart = timestampMs(b.startedAt ?? b.message?.timestamp ?? b.timestamp);
+    const tEnd = timestampMs(b.endedAt ?? b.message?.timestamp ?? b.timestamp);
+    if (tStart != null && (earliest == null || tStart < earliest)) earliest = tStart;
+    if (tEnd != null && (latest == null || tEnd > latest)) latest = tEnd;
+  }
+  if (earliest != null && latest != null && latest >= earliest) {
+    return (latest - earliest) / 1000;
+  }
+  return null;
+}
+
+/** 仅最新一轮的回答操作条标记 .is-latest-turn，历史轮次保持 hover 浮现。 */
+function syncLatestTurnActions(blocks) {
+  let latest = null;
+  for (let i = (blocks || []).length - 1; i >= 0; i--) {
+    if (blocks[i] && blocks[i].kind === "turnActions") {
+      latest = blocks[i];
+      break;
+    }
+  }
+  for (const b of blocks || []) {
+    if (!b || b.kind !== "turnActions") continue;
+    const isLatest = b === latest;
+    if (b.isLatestTurn !== isLatest) b.isLatestTurn = isLatest;
+    if (b.el) b.el.classList.toggle("is-latest-turn", isLatest);
+  }
+}
+
 /** 分页拼接、历史回放和实时收尾共用。看到提问只说明找到了起点，不代表已经结束。 */
 function decorateCompletedTurnBlocks(blocks, userBlock, { historical = false, isStreaming = state.isStreaming } = {}) {
   const userIndex = blocks.indexOf(userBlock);
@@ -720,16 +976,50 @@ function decorateCompletedTurnBlocks(blocks, userBlock, { historical = false, is
     .filter((block) => !answerBlocks.has(block) && !isPlanCardBlock(block) && block.kind !== "runStats" && block.kind !== "interactive");
   let processBlock = null;
   if (processItems.length) {
+    const durationSec = resolveTurnProcessDurationSec(userBlock, turnBlocks, finalBlock, statsBlock);
     processBlock = {
       id: nextBlockId(),
       kind: "turnProcess",
       items: processItems,
+      durationSec,
       expanded: deferCollapse,
       deferredCollapse: deferCollapse,
       presentationLive: deferCollapse,
       foldable: !interrupted,
     };
-    for (const item of processItems) item.processOwner = processBlock;
+    for (const item of processItems) {
+      item.processOwner = processBlock;
+      if (item.kind === "assistant" && PiThinkingFilter.visibleMessageText(item.message).trim()) {
+        item.isCommentary = true;
+        if (item.el) item.el.classList.add("is-commentary");
+      }
+    }
+    const processMetrics = turnProcessMetrics(processBlock);
+    processBlock.hasOperations = processMetrics.operations > 0;
+    if (processMetrics.operations > 0 || processMetrics.notes > 0) {
+      // 含工作过程的轮次：把过程与最终回复内的推理吸收进「已工作 Xs」，避免展开时间线或顶层堆叠裸「已思考 >」。
+      finalBlock.absorbReasoning = true;
+      if (Array.isArray(finalBlock.partEls)) {
+        for (const rec of finalBlock.partEls) {
+          if (rec && rec.type === "thinking" && rec.el && !rec.expanded) {
+            rec.el.hidden = true;
+          }
+        }
+      }
+      if (processBlock.hasOperations) {
+        for (const item of processItems) {
+          if (item.kind !== "assistant") continue;
+          item.absorbReasoning = true;
+          if (Array.isArray(item.partEls)) {
+            for (const rec of item.partEls) {
+              if (rec && rec.type === "thinking" && rec.el && !rec.expanded) {
+                rec.el.hidden = !transcriptPolicy().showToolDetails || !!item.absorbedIntoActivity;
+              }
+            }
+          }
+        }
+      }
+    }
     const firstAnswer = turnBlocks.some((block) => block.kind === "interactive")
       ? turnBlocks.find((block) => answerBlocks.has(block) || block.kind === "interactive")
       : null;
@@ -765,13 +1055,14 @@ function decorateCompletedTurnBlocks(blocks, userBlock, { historical = false, is
     : null;
   if (filesBlock) blocks.splice(blocks.indexOf(artifactsBlock || finalBlock) + 1, 0, filesBlock);
   const actionsBlock = hasProse
-    ? { id: nextBlockId(), kind: "turnActions", answers, statsBlock }
+    ? { id: nextBlockId(), kind: "turnActions", answers, statsBlock, isLatestTurn: false }
     : null;
   if (actionsBlock && statsBlock) {
     statsBlock.foldedIntoActions = true;
     if (statsBlock.el) renderRunStatsEl(statsBlock.el, statsBlock);
   }
   if (actionsBlock) blocks.splice(blocks.indexOf(filesBlock || artifactsBlock || finalBlock) + 1, 0, actionsBlock);
+  syncLatestTurnActions(blocks);
   return { processBlock, finalBlock, artifactsBlock, filesBlock, actionsBlock };
 }
 
@@ -800,6 +1091,7 @@ function mountCompletedTurnDecoration(userBlock) {
   mountTurnDecoration(decoration.artifactsBlock);
   mountTurnDecoration(decoration.filesBlock);
   mountTurnDecoration(decoration.actionsBlock);
+  syncLatestTurnActions(state.blocks);
   if (decoration.finalBlock.el) decoration.finalBlock.el.classList.add("turn-final");
 }
 
@@ -932,6 +1224,9 @@ function activityGroupActivity(group) {
 
 function activityGroupSummary(group, activity = activityGroupActivity(group)) {
   if (!activity.count) return "";
+  if (isPureExplorationItems(activity.items)) {
+    return explorationSummaryText(activity.items, { running: !!activity.live });
+  }
   if (activity.live) return ACTIVITY_CATEGORIES[activityCategory(activity.live)].live;
   if (activity.failed) return "操作记录";
   if (activity.categories.length === 1 && activity.categories[0] === "commands") {
@@ -948,39 +1243,62 @@ function activityCategorySummary(categories) {
 }
 
 /**
- * 默认只显示动作摘要，命令原文和工具参数在主动展开后查看。
+ * 统一跨内核 Codex 步骤标题：
+ * - 纯探索批次显示「正在探索 / 已探索 N 个文件、M 次搜索」（单项显示目标名）。
+ * - 命令/编辑/工具不再按内核分叉，也不再把运行中命令伪装成「正在思考」。
  */
 function activityGroupHeading(group, activity = activityGroupActivity(group)) {
   const items = activity.items;
-  const acp = isAcpSession();
-  if ((transcriptPolicy().showToolDetails || acp) && items.length === 1) {
-    const [item] = items;
+  if (!items.length) return { icon: "think", title: "", detail: "" };
+  if (isPureExplorationItems(items)) {
+    const running = !!activity.live;
+    const singleBucket = items.length === 1 ? classifyExplorationBucket(items[0]) : null;
+    const icon = singleBucket === "file" ? "read" : "search";
     return {
-      icon: toolIconName(item.name),
-      title: toolRowLabel(item.name),
-      detail: item.target || activityDetail(item) || toolKeyArg(item.args, item.name),
+      icon,
+      title: explorationSummaryText(items, { running }),
+      detail: "",
     };
   }
+  if (items.length === 1) {
+    const [item] = items;
+    if (item.name === "bash" || SHELL_TOOLS.has(activityToolName(item))) {
+      const rawCommand = typeof item.args?.command === "string" ? item.args.command : (typeof item.args?.CommandLine === "string" ? item.args.CommandLine : "");
+      return {
+        icon: "bash",
+        title: commandRowLabel(item),
+        detail: transcriptPolicy().showToolDetails
+          ? (item.target || activityDetail(item) || commandRowPreview(rawCommand))
+          : commandRowPreview(rawCommand || item.target || ""),
+      };
+    }
+    if (item.name === "edit" || item.name === "write" || item.name === "apply_patch") {
+      return {
+        icon: "edit",
+        title: editRowLabel(item, typeof toolPatch === "function" ? toolPatch(item) : null),
+        detail: item.target || toolKeyArg(item.args, item.name) || activityDetail(item),
+      };
+    }
+    if (transcriptPolicy().showToolDetails) {
+      return {
+        icon: toolIconName(item.name),
+        title: toolRowLabel(item.name),
+        detail: item.target || activityDetail(item) || toolKeyArg(item.args, item.name),
+      };
+    }
+  }
   const category = activity.live ? activityCategory(activity.live) : activity.categories[0];
-  const thinking = !acp && transcriptPolicy().mode === "standard" && group.presentationLive && !group.closed && category === "commands";
   return {
     icon: category ? ACTIVITY_CATEGORIES[category].icon : "think",
-    title: thinking ? "正在思考" : activityGroupSummary(group, activity),
-    detail: (transcriptPolicy().showToolDetails || acp) && activity.live
+    title: activityGroupSummary(group, activity),
+    detail: transcriptPolicy().showToolDetails && activity.live
       ? (activity.live.target || activityDetail(activity.live))
       : "",
   };
 }
 
-function activityGroupMetaText(group, metrics) {
-  if (!isAcpSession() || !metrics.count) return "";
-  const parts = [];
-  if (metrics.count > 1) parts.push(`${metrics.count} 项`);
-  if (group.startedAt != null && group.endedAt != null && group.endedAt >= group.startedAt) {
-    const secs = (group.endedAt - group.startedAt) / 1000;
-    if (secs >= 0.05) parts.push(fmtDuration(secs));
-  }
-  return parts.join(" · ");
+function activityGroupMetaText() {
+  return "";
 }
 
 function scheduleActivityBodySync(group, { follow = false } = {}) {
@@ -993,7 +1311,7 @@ function scheduleActivityBodySync(group, { follow = false } = {}) {
     group._pendingFollow = false;
     const el = group.el;
     if (!el || !el.isConnected) return;
-    const body = el.querySelector(".activity-body");
+    const body = el.querySelector(":scope > .activity-body");
     if (!body) return;
     if (shouldFollow && !group.closed && group.followBody) {
       body.scrollTop = body.scrollHeight;
@@ -1009,58 +1327,66 @@ function refreshActivityGroup(group) {
   const el = group && group.el;
   if (!el) return;
   const metrics = activityGroupActivity(group);
+  const pureExploration = isPureExplorationItems(metrics.items);
   const flat = activityGroupFlat(group);
   const expanded = flat || !!group.expanded;
   const heading = activityGroupHeading(group, metrics);
-  // 整轮过程收起后批次是过程项：重绘时保留 turn-process-item，hidden 才不会被样式盖掉。
-  const className = `activity-group st-${metrics.status}${group.closed ? " closed" : ""}${expanded ? " expanded" : ""}${flat ? " flat" : ""}${group.processOwner ? " turn-process-item" : ""}${el.classList.contains("chat-block-static") ? " chat-block-static" : ""}`;
+  const processExpanded = !group.processOwner || turnProcessExpanded(group.processOwner);
+  // 整轮过程收起后批次是过程项：重绘时保留 turn-process-item 与 data-process-expanded。
+  const className = `activity-group st-${metrics.status}${group.closed ? " closed" : ""}${expanded ? " expanded" : ""}${flat ? " flat" : ""}${pureExploration ? " is-exploration" : ""}${group.processOwner ? " turn-process-item" : ""}${el.classList.contains("chat-block-static") ? " chat-block-static" : ""}`;
   if (el.className !== className) el.className = className;
-  el.hidden = !metrics.count || (!!group.processOwner && !turnProcessExpanded(group.processOwner));
-  const summary = el.querySelector(".activity-summary");
-  if (summary && summary.textContent !== heading.title) summary.textContent = heading.title;
-  const leadingIcon = el.querySelector(".activity-leading-icon");
+  if (group.processOwner) el.toggleAttribute("data-process-expanded", processExpanded);
+  el.hidden = !metrics.count || !processExpanded;
+  const summary = el.querySelector(":scope > .activity-header > .activity-summary");
+  if (summary) {
+    if (summary.textContent !== heading.title) summary.textContent = heading.title;
+    summary.classList.toggle("codex-shimmer", !!metrics.live && !expanded);
+  }
+  const leadingIcon = el.querySelector(":scope > .activity-header .activity-leading-icon");
   if (leadingIcon && leadingIcon.dataset.icon !== heading.icon) {
     leadingIcon.innerHTML = toolIconSvg(heading.icon);
     leadingIcon.dataset.icon = heading.icon;
   }
-  // 详细模式或 ACP 会话下补充当前目标，展开后行内已有完整信息。
-  const current = el.querySelector(".activity-current");
+  const current = el.querySelector(":scope > .activity-header > .activity-current");
   if (current) {
     const detail = expanded ? "" : heading.detail;
     const label = current.querySelector(".activity-current-text");
     current.hidden = !detail;
-    if (label && label.textContent !== detail) label.textContent = detail;
+    if (label) {
+      if (label.textContent !== detail) label.textContent = detail;
+      label.classList.toggle("codex-shimmer", !!metrics.live && !expanded && !!detail);
+    }
   }
   const todo = activityTodoProgress(group);
-  const todoMeta = el.querySelector(".activity-todo-meta");
+  const todoMeta = el.querySelector(":scope > .activity-header > .activity-todo-meta");
   if (todoMeta) {
     todoMeta.hidden = !todo;
     todoMeta.textContent = todo ? `任务 ${todo.done}/${todo.total}` : "";
   }
-  const metaBadge = el.querySelector(".activity-meta");
+  const metaBadge = el.querySelector(":scope > .activity-header > .activity-meta");
   if (metaBadge) {
     const metaText = activityGroupMetaText(group, metrics);
     metaBadge.hidden = !metaText;
     if (metaText && metaBadge.textContent !== metaText) metaBadge.textContent = metaText;
   }
-  const header = el.querySelector(".activity-header");
+  const header = el.querySelector(":scope > .activity-header");
   if (header) {
     header.hidden = flat;
     header.setAttribute("aria-expanded", expanded ? "true" : "false");
     header.setAttribute("aria-controls", `${group.id}-body`);
     header.setAttribute("aria-label", `${expanded ? "收起" : "展开"}：${summary?.textContent || "工作步骤"}${metrics.failed ? `，${metrics.failed} 项操作失败` : ""}`);
   }
-  const failure = el.querySelector(".activity-failure");
+  const failure = el.querySelector(":scope > .activity-header > .activity-failure");
   if (failure) { failure.hidden = !metrics.failed; failure.textContent = metrics.failed ? `${metrics.failed} 项失败` : ""; }
   if (metrics.items.length !== group.items.length) {
-    // 从详细模式切回时移除已挂载的查阅行，包括之前手动展开的输出。
+    // 切到简洁模式时移除已挂载的查阅行，包括之前手动展开的输出。
     for (const item of group.items) {
       if (!item.el || showToolInChat(item)) continue;
       item.el.remove();
       item.el = null;
     }
   }
-  if (expanded) mountActivityItems(group, metrics.items);
+  if (expanded) mountActivityItems(group, metrics.items, { flat });
   if (expanded && !flat && el.isConnected) {
     scheduleActivityBodySync(group, { follow: !group.closed && !!group.followBody });
   }
@@ -1075,23 +1401,127 @@ function playRowEntrance(block, index) {
   el.addEventListener("animationend", () => el.classList.remove("tool-row-enter"), { once: true });
 }
 
-function mountActivityItems(group, items) {
-  const body = group.el && group.el.querySelector(".activity-body");
+function renderSubExplorationGroup(group, key, items) {
+  if (!group._subExplorationMap) group._subExplorationMap = new Map();
+  let sub = group._subExplorationMap.get(key);
+  if (!sub) {
+    const el = document.createElement("div");
+    el.className = "activity-group is-exploration is-sub-exploration";
+    el.innerHTML =
+      '<button type="button" class="activity-header" aria-expanded="false">' +
+      `<span class="activity-icon" aria-hidden="true"><span class="activity-leading-icon"></span><span class="activity-chevron">${TOOL_DISCLOSURE_ICON}</span></span>` +
+      '<span class="activity-summary"></span>' +
+      '<span class="activity-failure" hidden></span>' +
+      '</button><div class="activity-body" role="region" aria-label="探索步骤"></div>';
+    sub = { el, expanded: false, items: [] };
+    el.querySelector(".activity-header").addEventListener("click", (event) => {
+      event.stopPropagation();
+      preserveChatScroll(el, () => {
+        sub.expanded = !sub.expanded;
+        updateSubExplorationGroup(group, sub, sub.items);
+      });
+    });
+    group._subExplorationMap.set(key, sub);
+  }
+  updateSubExplorationGroup(group, sub, items);
+  return sub.el;
+}
+
+function updateSubExplorationGroup(group, sub, items) {
+  sub.items = items;
+  const el = sub.el;
+  const stats = explorationStats(items);
+  const running = !group.closed && stats.live;
+  const status = running ? "running" : stats.failed ? "error" : "done";
+  const singleBucket = items.length === 1 ? classifyExplorationBucket(items[0]) : null;
+  const icon = singleBucket === "file" ? "read" : "search";
+  const title = explorationSummaryText(items, { running });
+  const className = `activity-group is-exploration is-sub-exploration st-${status}${group.closed ? " closed" : ""}${sub.expanded ? " expanded" : ""}`;
+  if (el.className !== className) el.className = className;
+  const header = el.querySelector(":scope > .activity-header");
+  if (header) {
+    header.setAttribute("aria-expanded", sub.expanded ? "true" : "false");
+    header.setAttribute("aria-label", `${sub.expanded ? "收起" : "展开"}：${title}`);
+  }
+  const leadingIcon = el.querySelector(":scope > .activity-header .activity-leading-icon");
+  if (leadingIcon && leadingIcon.dataset.icon !== icon) {
+    leadingIcon.innerHTML = toolIconSvg(icon);
+    leadingIcon.dataset.icon = icon;
+  }
+  const summary = el.querySelector(":scope > .activity-header > .activity-summary");
+  if (summary) {
+    if (summary.textContent !== title) summary.textContent = title;
+    summary.classList.toggle("codex-shimmer", running && !sub.expanded);
+  }
+  const failure = el.querySelector(":scope > .activity-header > .activity-failure");
+  if (failure) {
+    failure.hidden = !stats.failed;
+    failure.textContent = stats.failed ? `${stats.failed} 项失败` : "";
+  }
+  const body = el.querySelector(":scope > .activity-body");
+  if (!body) return;
+  if (!sub.expanded) {
+    body.hidden = true;
+    return;
+  }
+  body.hidden = false;
+  items.forEach((item, index) => {
+    if (!item.el) item.el = buildBlockEl(item);
+    if (item.el.parentNode !== body || body.children[index] !== item.el) {
+      body.insertBefore(item.el, body.children[index] || null);
+    }
+  });
+  while (body.children.length > items.length) {
+    body.lastElementChild.remove();
+  }
+}
+
+function mountActivityItems(group, items, { flat = false } = {}) {
+  const body = group.el && group.el.querySelector(":scope > .activity-body");
   if (!body) return;
   // 首次展开时让各行依次淡入；再次展开不再重播，避免重复刷屏。
   const entrance = !group.entrancePlayed;
   group.entrancePlayed = true;
-  items.forEach((item, index) => {
-    if (!item.el) {
-      item.el = buildBlockEl(item);
-      if (entrance || !group.closed) playRowEntrance(item, entrance ? index : 0);
+  const coalesceRuns = flat && transcriptPolicy().stepGrouping !== "none" && !isPureExplorationItems(items);
+  const desired = [];
+  if (coalesceRuns) {
+    const segments = segmentActivityItems(items);
+    segments.forEach((segment, segIndex) => {
+      if (segment.kind === "exploration") {
+        const first = segment.items[0];
+        const key = first.toolCallId || first.id || `exp-${segIndex}`;
+        desired.push(renderSubExplorationGroup(group, key, segment.items));
+      } else {
+        const item = segment.item;
+        if (!item.el) {
+          item.el = buildBlockEl(item);
+          if (entrance || !group.closed) playRowEntrance(item, entrance ? segIndex : 0);
+        }
+        desired.push(item.el);
+      }
+    });
+  } else {
+    items.forEach((item, index) => {
+      if (!item.el) {
+        item.el = buildBlockEl(item);
+        if (entrance || !group.closed) playRowEntrance(item, entrance ? index : 0);
+      }
+      desired.push(item.el);
+    });
+  }
+  const desiredSet = new Set(desired);
+  for (const child of [...body.children]) {
+    if (!desiredSet.has(child)) child.remove();
+  }
+  desired.forEach((node, index) => {
+    if (node.parentNode !== body || body.children[index] !== node) {
+      body.insertBefore(node, body.children[index] || null);
     }
-    if (item.el.parentNode !== body) body.insertBefore(item.el, body.children[index] || null);
   });
 }
 
 function updateActivityScrollFades(group) {
-  const body = group.el?.querySelector(".activity-body");
+  const body = group.el?.querySelector(":scope > .activity-body");
   if (!body) return;
   group.el.classList.toggle("scroll-above", body.scrollTop > 1);
   group.el.classList.toggle("scroll-below", body.scrollHeight - body.clientHeight - body.scrollTop > 1);
@@ -1100,7 +1530,7 @@ function updateActivityScrollFades(group) {
 function renderActivityGroup(el, group) {
   group.el = el;
   // 保留成员的 DOM 与展开状态；切换展示档位只改变呈现，不重建消息。
-  if (!el.querySelector(".activity-header")) el.innerHTML =
+  if (!el.querySelector(":scope > .activity-header")) el.innerHTML =
     `<button type="button" class="activity-header" aria-expanded="${group.expanded ? "true" : "false"}">` +
     `<span class="activity-icon" aria-hidden="true"><span class="activity-leading-icon"></span><span class="activity-chevron">${TOOL_DISCLOSURE_ICON}</span></span>` +
     '<span class="activity-summary"></span>' +
@@ -1116,25 +1546,27 @@ function renderActivityGroup(el, group) {
       preserveChatScroll(el, () => {
         group.expanded = !group.expanded;
         group.followBody = group.expanded && !group.closed;
-        if (!group.expanded) el.querySelector(".activity-header").focus({ preventScroll: true });
+        if (!group.expanded) el.querySelector(":scope > .activity-header").focus({ preventScroll: true });
         refreshActivityGroup(group);
         if (group.expanded) {
-          const body = el.querySelector(".activity-body");
+          const body = el.querySelector(":scope > .activity-body");
           body.scrollTop = group.closed ? 0 : body.scrollHeight;
           updateActivityScrollFades(group);
         }
       });
     };
     el.addEventListener("click", (event) => {
-      if (event.target.closest(".activity-header")) toggle();
+      const header = event.target.closest(".activity-header");
+      if (header && header.parentElement === el) toggle();
     });
     el.addEventListener("keydown", (event) => {
-      if (!event.target.closest(".activity-header") || !["Enter", " "].includes(event.key)) return;
+      const header = event.target.closest(".activity-header");
+      if (!header || header.parentElement !== el || !["Enter", " "].includes(event.key)) return;
       event.preventDefault();
       toggle();
     });
-    el.querySelector(".activity-body").addEventListener("scroll", () => {
-      const body = el.querySelector(".activity-body");
+    el.querySelector(":scope > .activity-body").addEventListener("scroll", () => {
+      const body = el.querySelector(":scope > .activity-body");
       group.followBody = !group.closed && body.scrollHeight - body.clientHeight - body.scrollTop <= 2;
       updateActivityScrollFades(group);
     }, { passive: true });
@@ -1609,8 +2041,9 @@ function renderToolCard(el, block) {
     renderArtifactToolCard(el, block);
     return;
   }
-  const isCommand = block.name === "bash";
+  const isCommand = block.name === "bash" || SHELL_TOOLS.has(activityToolName(block));
   const isChangeDisclosure = block.name === "edit" || block.name === "write" || block.name === "apply_patch";
+  const isExploration = isExplorationItem(block);
   // 重渲染（运行中状态更新）不能打断正在播放的入场动效。
   const entering = el.classList.contains("tool-row-enter");
   el.className = `tool-card${isCommand ? " tool-card-command" : ""}${isChangeDisclosure ? " tool-card-edit" : ""} st-${block.status || "waiting"}${entering ? " tool-row-enter" : ""}`;
@@ -1623,7 +2056,7 @@ function renderToolCard(el, block) {
   const patch = toolPatch(block);
   const failedPatch = block.name === "apply_patch" && block.status === "error";
 
-  // diff 统计徽章（+增 −删）
+  // diff 统计徽章（+增 -删）
   let stats = null;
   if (patch && !failedPatch) stats = diffStats(patch);
   else if (block.name === "write" && block.args && typeof block.args.content === "string" && block.args.content) {
@@ -1633,7 +2066,7 @@ function renderToolCard(el, block) {
     stats && (stats.add || stats.del)
       ? `<span class="diff-badge">` +
         (stats.add ? `<span class="add">+${stats.add}</span>` : "") +
-        (stats.del ? `<span class="del">−${stats.del}</span>` : "") +
+        (stats.del ? `<span class="del">-${stats.del}</span>` : "") +
         `</span>`
       : "";
 
@@ -1645,27 +2078,35 @@ function renderToolCard(el, block) {
         ? '<span class="tool-status error">✗</span>'
         : '<span class="tool-status">…</span>';
 
-  const standardCommand = isCommand && transcriptPolicy().mode === "standard" && !isAcpSession();
+  const rowVerb = isExploration
+    ? explorationRowLabel(block)
+    : isCommand
+      ? commandRowLabel(block)
+      : isChangeDisclosure
+        ? editRowLabel(block, patch)
+        : toolRowLabel(block.name);
   const mcpInfo = typeof parseMcpToolName === "function" ? parseMcpToolName(block.name) : null;
   const mcpPillHtml = mcpInfo ? `<span class="tool-mcp-pill" data-tip="MCP · ${escapeHtml(mcpInfo.server)}">${escapeHtml(mcpInfo.server)}</span>` : "";
-  const nameHtml = `<span class="tool-name">${escapeHtml(standardCommand ? commandRowLabel(block) : toolRowLabel(block.name))}</span>${mcpPillHtml}`;
+  const shimmerName = block.status === "running" ? " codex-shimmer" : "";
+  const nameHtml = `<span class="tool-name${shimmerName}">${escapeHtml(rowVerb)}</span>${mcpPillHtml}`;
 
   let metaHtml = "";
   if (block.status === "running" && block.startedAt) {
     const liveSecs = Math.max(0, (Date.now() - block.startedAt) / 1000);
-    metaHtml = `<span class="tool-meta is-live">${escapeHtml(fmtDuration(liveSecs))}</span>`;
-  } else if (block.status === "done" || block.status === "error") {
+    metaHtml = `<span class="tool-meta is-live"${liveSecs < 2 ? " hidden" : ""}>${liveSecs >= 2 ? escapeHtml(formatCodexDuration(liveSecs)) : ""}</span>`;
+  } else if ((block.status === "done" || block.status === "error") && !(isChangeDisclosure && badgeHtml)) {
     const rowMeta = toolRowMeta(block.name, block);
     if (rowMeta) metaHtml = `<span class="tool-meta">${escapeHtml(rowMeta)}</span>`;
   }
   const exitPillHtml = block.exitCode != null && block.exitCode !== 0
-    ? `<span class="tool-exit-pill">exit ${escapeHtml(String(block.exitCode))}</span>`
+    ? `<span class="tool-exit-pill">退出码 ${escapeHtml(String(block.exitCode))}</span>`
     : "";
 
   el.classList.add("tool-card-inline", isCommand ? "tool-card-inline-command" : "tool-card-inline-disclosure");
   if (isChangeDisclosure) el.classList.add("tool-card-inline-edit");
   const rawCommand = typeof block.args?.command === "string" ? block.args.command : (typeof block.args?.CommandLine === "string" ? block.args.CommandLine : "");
   const preview = isCommand ? commandRowPreview(rawCommand || block.target || "") : toolRowPreview(block.name, keyArg);
+  const omitSep = isCommand || isChangeDisclosure || isExploration;
   const headerClass = isCommand ? "tool-command-header" : "tool-disclosure-header tool-inline-header";
   el.innerHTML =
     `<button type="button" class="tool-detail-header ${headerClass} tool-item-header">` +
@@ -1675,9 +2116,9 @@ function renderToolCard(el, block) {
     `<span class="tool-leading-chevron">${TOOL_DISCLOSURE_ICON}</span>` +
     "</span>" +
     nameHtml +
-    toolTargetHtml(block.name, preview, block) +
-    toolReviewBadge(block) +
+    toolTargetHtml(block.name, preview, block, { omitSep }) +
     badgeHtml +
+    toolReviewBadge(block) +
     exitPillHtml +
     metaHtml +
     '</button>' +

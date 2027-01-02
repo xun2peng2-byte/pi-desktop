@@ -154,6 +154,7 @@ function createChannelBundleBuilder({ fs, historyStore, readModelsConfig, getExt
       commandsPromise = channel.extrasPromise.then((e) => e.commands);
     }
     const revBefore = channel.bundleCache?.revision;
+    const histRevBefore = channel.historyRevision || 0;
     let [stateRes, history, statsRes, rawModels, commands, thinkingLevels] = await Promise.all([
       Promise.resolve(stateResponse),
       initialChannelHistory(channel),
@@ -194,16 +195,21 @@ function createChannelBundleBuilder({ fs, historyStore, readModelsConfig, getExt
       : models;
     applyBuiltinProviderNames(providerNames, combinedModels);
     const isStreaming = !!(channel.streaming || c.streaming || (stateRes && stateRes.success && stateRes.data && stateRes.data.isStreaming));
-    if (isStreaming && channel.bundleCache && channel.bundleCache.revision !== revBefore) {
+    const liveOnlyChange = (channel.historyRevision || 0) === histRevBefore
+      && channel.liveOnlyRevision === channel.bundleCache?.revision;
+    if (isStreaming && channel.bundleCache && channel.bundleCache.revision !== revBefore && !liveOnlyChange) {
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const revCheck = channel.bundleCache.revision;
+        const histCheck = channel.historyRevision || 0;
         history = await initialChannelHistory(channel);
         if (channel.sessionFile !== bundleSessionFile) {
           const error = new Error("会话状态在加载期间发生变化");
           error.stale = true;
           throw error;
         }
-        if (channel.bundleCache.revision === revCheck) break;
+        const retryLiveOnly = (channel.historyRevision || 0) === histCheck
+          && channel.liveOnlyRevision === channel.bundleCache.revision;
+        if (channel.bundleCache.revision === revCheck || retryLiveOnly) break;
       }
     }
     let liveTurn = null;

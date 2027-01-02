@@ -17,6 +17,7 @@ const {
   COMPACT,
   compactUsage,
   calculateTokensPerSecond,
+  calculateOverallTokensPerSecond,
   compactRecordFingerprint,
   compactRecordId,
   compactSession,
@@ -118,6 +119,11 @@ function emptyTotals() {
     tpsOutputTokens: 0,
     tpsDurationMs: 0,
     tpsSamples: 0,
+    peakTokensPerSecond: null,
+    overallTpsOutputTokens: 0,
+    overallTpsDurationMs: 0,
+    overallTpsSamples: 0,
+    peakOverallTokensPerSecond: null,
   };
 }
 
@@ -149,11 +155,47 @@ function addUsage(target, usage, firstTokenMs, totalDurationMs, success, quote) 
     target.totalDurationMs += total;
     target.totalDurationSamples += 1;
   }
-  if (calculateTokensPerSecond(u.output, first, total) != null) {
+  const genTps = calculateTokensPerSecond(u.output, first, total);
+  if (genTps != null) {
     target.tpsOutputTokens += u.output;
     target.tpsDurationMs += total - first;
     target.tpsSamples += 1;
+    if (target.peakTokensPerSecond == null || genTps > target.peakTokensPerSecond) {
+      target.peakTokensPerSecond = genTps;
+    }
   }
+  const overallTps = calculateOverallTokensPerSecond(u.output, total);
+  if (overallTps != null) {
+    target.overallTpsOutputTokens += u.output;
+    target.overallTpsDurationMs += total;
+    target.overallTpsSamples += 1;
+    if (target.peakOverallTokensPerSecond == null || overallTps > target.peakOverallTokensPerSecond) {
+      target.peakOverallTokensPerSecond = overallTps;
+    }
+  }
+}
+
+function medianNumber(values) {
+  if (!values.length) return null;
+  values.sort((a, b) => a - b);
+  const mid = values.length >> 1;
+  return values.length % 2 ? values[mid] : (values[mid - 1] + values[mid]) / 2;
+}
+
+function longestConsecutiveDays(dayIndices) {
+  if (!dayIndices.size) return 0;
+  const sorted = [...dayIndices].sort((a, b) => a - b);
+  let longest = 1;
+  let current = 1;
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i] === sorted[i - 1] + 1) {
+      current += 1;
+      if (current > longest) longest = current;
+    } else {
+      current = 1;
+    }
+  }
+  return longest;
 }
 
 function finalizeTotals(total) {
@@ -162,6 +204,9 @@ function finalizeTotals(total) {
   const avgTotalDurationMs = total.totalDurationSamples ? total.totalDurationMs / total.totalDurationSamples : null;
   const avgTokensPerSecond = total.tpsDurationMs > 0
     ? (total.tpsOutputTokens * 1000) / total.tpsDurationMs
+    : null;
+  const avgOverallTokensPerSecond = total.overallTpsDurationMs > 0
+    ? (total.overallTpsOutputTokens * 1000) / total.overallTpsDurationMs
     : null;
   return {
     input: total.input,
@@ -184,7 +229,15 @@ function finalizeTotals(total) {
     avgFirstTokenMs,
     avgTotalDurationMs,
     tpsSamples: total.tpsSamples,
+    tpsOutputTokens: total.tpsOutputTokens,
+    tpsDurationMs: total.tpsDurationMs,
     avgTokensPerSecond,
+    peakTokensPerSecond: total.peakTokensPerSecond,
+    overallTpsSamples: total.overallTpsSamples,
+    overallTpsOutputTokens: total.overallTpsOutputTokens,
+    overallTpsDurationMs: total.overallTpsDurationMs,
+    avgOverallTokensPerSecond,
+    peakOverallTokensPerSecond: total.peakOverallTokensPerSecond,
     // Keep the original field as a total-duration compatibility alias.
     avgLatencyMs: avgTotalDurationMs == null ? 0 : avgTotalDurationMs,
   };
@@ -966,6 +1019,11 @@ class UsageStore {
     const modes = new Map();
     const prices = new Map();
     const trend = new Map();
+    const sessionKeys = new Set();
+    const activeDayIndices = new Set();
+    const genTpsValues = [];
+    const overallTpsValues = [];
+    const hourly = Array.from({ length: 24 }, (_, hour) => ({ hour, total: 0, requests: 0, cost: 0 }));
     const period = to - from < 26 * 3600000 ? "hour" : to - from < 62 * 86400000 ? "day" : "month";
     const group = (map, key, extra = {}) => {
       if (!map.has(key)) map.set(key, { ...extra, ...emptyTotals() });
@@ -985,6 +1043,18 @@ class UsageStore {
       const quote = quoteUsage(usage, provider, model, pricingFor(provider, model), timestamp, overrides.size ? overrides : null);
       const priced = { ...usage, cost: quote.cost };
       const date = new Date(timestamp);
+      const hour = date.getHours();
+      const dayIndex = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000;
+      activeDayIndices.add(dayIndex);
+      const sessionKey = ref.session?.file || ref.record?.file;
+      if (sessionKey) sessionKeys.add(sessionKey);
+      hourly[hour].total += priced.totalTokens;
+      hourly[hour].requests += 1;
+      hourly[hour].cost += priced.cost.total;
+      const genTps = calculateTokensPerSecond(priced.output, timing.firstTokenMs, timing.totalDurationMs);
+      if (genTps != null) genTpsValues.push(genTps);
+      const overallTps = calculateOverallTokensPerSecond(priced.output, timing.totalDurationMs);
+      if (overallTps != null) overallTpsValues.push(overallTps);
       if (period === "hour") date.setMinutes(0, 0, 0);
       else {
         date.setHours(0, 0, 0, 0);
@@ -1104,8 +1174,16 @@ class UsageStore {
       period,
       trend: [...trend.values()].map((item) => ({ timestamp: item.timestamp, ...finalizeTotals(item) }))
         .sort((a, b) => a.timestamp - b.timestamp),
+      hourly,
       sourceErrors: this.sources.errors.map((id) => AGENTS[id]),
-      summary: finalizeTotals(total),
+      summary: {
+        ...finalizeTotals(total),
+        sessions: sessionKeys.size,
+        activeDays: activeDayIndices.size,
+        longestStreakDays: longestConsecutiveDays(activeDayIndices),
+        medianTokensPerSecond: medianNumber(genTpsValues),
+        medianOverallTokensPerSecond: medianNumber(overallTpsValues),
+      },
       providers: [...providerTotals.values()]
         .map((item) => ({ ...finalizeTotals(item), provider: item.provider, providerName: providerName(item.provider) }))
         .sort((a, b) => b.total - a.total),
@@ -1161,6 +1239,7 @@ module.exports = {
   recordKey,
   recordFingerprint,
   calculateTokensPerSecond,
+  calculateOverallTokensPerSecond,
   normalizeThinkingLevel,
   TIMING_FILE_NAME,
   TIMING_SCHEMA_VERSION,

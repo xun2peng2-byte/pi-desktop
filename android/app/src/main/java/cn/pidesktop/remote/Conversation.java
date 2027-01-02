@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -168,6 +169,19 @@ final class Conversation {
 
         boolean hasThinking() { return !thinking.isEmpty() || thinkingActive; }
 
+        boolean sameContent(Row o) {
+            if (this == o) return true;
+            if (o == null) return false;
+            return user == o.user && error == o.error && time == o.time
+                    && text.equals(o.text)
+                    && clientMsgId.equals(o.clientMsgId)
+                    && entryId.equals(o.entryId)
+                    && rawText.equals(o.rawText)
+                    && pictures.equals(o.pictures)
+                    && attachments.equals(o.attachments)
+                    && java.util.Objects.equals(commands, o.commands);
+        }
+
         String stableKey() {
             if (commands != null && !commands.steps().isEmpty()) {
                 String ref = commands.steps().get(0).ref();
@@ -220,6 +234,7 @@ final class Conversation {
     JSONArray acpModes = new JSONArray();
     JSONObject cursor;
     int historyVersion;
+    final LinkedHashSet<Integer> dirtyCommandRows = new LinkedHashSet<>();
     private Row streaming;
     private boolean started, pendingText;
     private int anonToolSeq;
@@ -563,9 +578,12 @@ final class Conversation {
         pendingText = false;
         streaming = null;
         started = false;
+        ArrayList<Row> prevRows = historyVersion > 0 ? new ArrayList<>(rows) : null;
+        boolean hadDirtyCommands = !dirtyCommandRows.isEmpty();
         ArrayList<Row> nextRows = historyRows(array(bundle, "messages"));
         rows.clear();
         rows.addAll(nextRows);
+        dirtyCommandRows.clear();
         JSONObject liveTurn = bundle.optJSONObject("liveTurn");
         if (liveTurn != null) {
             if (!state.has("isStreaming")) running = true;
@@ -573,11 +591,25 @@ final class Conversation {
         } else if (bundle.has("plan")) {
             applyPlan(bundle.optJSONArray("plan"));
         }
-        historyVersion++;
+        if (prevRows != null && !hadDirtyCommands && rowsEqual(prevRows, rows)) {
+            rows.clear();
+            rows.addAll(prevRows);
+            if (streaming != null && !rows.isEmpty()) streaming = rows.get(rows.size() - 1);
+        } else {
+            historyVersion++;
+        }
         syncQueue();
         approvals.clear();
         JSONArray list = array(payload, "interactions");
         for (int i = 0; i < list.length(); i++) approval(list.optJSONObject(i));
+    }
+
+    private static boolean rowsEqual(List<Row> a, List<Row> b) {
+        if (a.size() != b.size()) return false;
+        for (int i = 0; i < a.size(); i++) {
+            if (!a.get(i).sameContent(b.get(i))) return false;
+        }
+        return true;
     }
 
     /** Hydrate mid-stream partial assistant reply, active tools, phase, and plan from liveTurn. */
@@ -916,6 +948,7 @@ final class Conversation {
         rows.addAll(0, historyRows(array(page, "messages")));
         cursor = page.optJSONObject("cursor");
         hasMore = page.optBoolean("hasMore") && cursor != null;
+        dirtyCommandRows.clear();
         historyVersion++;
     }
 
@@ -961,7 +994,7 @@ final class Conversation {
                     ArrayList<Step> steps = new ArrayList<>(group.steps);
                     steps.set(j, next);
                     rows.set(i, commandRow(steps));
-                    if (i != rows.size() - 1) historyVersion++;
+                    if (i != rows.size() - 1) dirtyCommandRows.add(i);
                     return;
                 }
             }
@@ -977,7 +1010,7 @@ final class Conversation {
             steps.replaceAll(s -> s.running
                     ? new Step(s.ref, s.label, s.revision + 1, false, false, true, s.summary, s.target, s.elapsedMs) : s);
             rows.set(i, commandRow(steps));
-            historyVersion++;
+            dirtyCommandRows.add(i);
         }
     }
 

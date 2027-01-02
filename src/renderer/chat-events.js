@@ -546,6 +546,13 @@ function handleMessageStartEvent(event, meta = {}) {
     // 已收到下一次模型消息，说明恢复 prompt 确实启动；旧错误不再需要回滚。
     state.retryArtifact = null;
     state.activeMsgCount++;
+    // 若上一条流式助手块尚未收到 message_end 就开启了下一条，先收口旧块，避免双流式占位重叠。
+    if (state.currentAssistant && state.currentAssistant.streaming && !state.currentAssistant.frozen) {
+      const prev = state.currentAssistant;
+      prev.streaming = false;
+      if (typeof flushScheduledRender === "function") flushScheduledRender(prev);
+      state.currentAssistant = null;
+    }
     // 首条助手消息产生时 pi 才把会话文件落盘 → 尽快刷新列表换成真实数据
     if (typeof hasPendingStub === "function" ? hasPendingStub(state.activeFile) : pendingStubs.has(state.activeFile)) refreshSessionsDebounced();
     noteRunStepStart(); // 一步一个助手消息：tok/s 的计时起点
@@ -553,6 +560,9 @@ function handleMessageStartEvent(event, meta = {}) {
       ? upgradePendingAssistantBlock(message, meta)
       : null;
     if (upgraded) {
+      if (typeof syncPendingAssistantPhase === "function") {
+        syncPendingAssistantPhase(state.runPhase || "thinking");
+      }
       if (Array.isArray(message.content) ? message.content.length > 0 : !!message.content) {
         rerenderBlock(upgraded, { scroll: false });
       }
@@ -622,14 +632,19 @@ function handleMessageUpdateEvent(event, meta = {}) {
     forwardArtifactToolCall(message, assistantEv);
     return;
   }
-  if ((evType === "thinking_start" || evType === "thinking_delta") && typeof setRunPhase === "function" && state.runPhase !== "thinking") {
-    setRunPhase("thinking");
-  }
+  const suppressAcpThinking = typeof isAcpQuietThinkingSession === "function"
+    ? isAcpQuietThinkingSession()
+    : (typeof isAcpThinkingSuppressed === "function" && isAcpThinkingSuppressed());
   // 一旦确认已有可见正文，缓存到 block 上，避免后续高频流式分片反复正则扫描整段正文（O(N²) → O(1)）。
   let hasVisibleProse = !!block.hasVisibleProse;
   if (!hasVisibleProse && evType !== "thinking_start" && evType !== "thinking_delta" && evType !== "thinking_end") {
     hasVisibleProse = !!PiThinkingFilter.visibleMessageText(message).trim();
     if (hasVisibleProse) block.hasVisibleProse = true;
+  }
+  if (!suppressAcpThinking && !hasVisibleProse
+      && (evType === "thinking_start" || evType === "thinking_delta")
+      && typeof setRunPhase === "function" && state.runPhase !== "thinking") {
+    setRunPhase("thinking");
   }
   if (hasVisibleProse && (evType === "text_start" || evType === "text_delta") && typeof setRunPhase === "function" && state.runPhase !== "responding") {
     setRunPhase("responding");
@@ -638,28 +653,51 @@ function handleMessageUpdateEvent(event, meta = {}) {
     block.firstChunkMarked = true;
     window.__piChatPerf.markServerFirstChunk();
   }
-  if (!block.activityBoundaryApplied && assistantMessageVisible(message, { hasVisibleProse })) {
+  const closesActivity = typeof assistantClosesActivityGroup === "function"
+    ? assistantClosesActivityGroup(message, { hasVisibleProse })
+    : (!!hasVisibleProse || ["error", "aborted"].includes(message?.stopReason));
+  if (!block.activityBoundaryApplied && closesActivity) {
     closeCurrentActivityGroup();
     block.activityBoundaryApplied = true;
   }
   forwardArtifactToolCall(message, assistantEv);
   // 首段可读文字或首段原生思考到达立即同步刷出（零额外 rAF 帧延迟），后续高频分片合并到下一帧渲染。
   const firstProse = hasVisibleProse && !block.firstVisibleRendered;
-  const firstThinking = evType === "thinking_delta" && !block.firstThinkingRendered;
+  const firstThinking = !suppressAcpThinking && evType === "thinking_delta" && !block.firstThinkingRendered;
   if (firstThinking) block.firstThinkingRendered = true;
   scheduleRender(block, { immediate: firstProse, sync: firstProse || firstThinking });
 }
 
 function handleMessageEndEvent(event) {
-  const message = event.message;
+  let message = event.message;
   if (!message) return;
   if (message.role === "assistant") {
     let block = state.currentAssistant;
     if (block && block.frozen) return;
     trackAssistantEnd(message); // 无论块是否存在（迟连接漏 start）都累计本轮成本
-    const hasVisibleProse = !!PiThinkingFilter.visibleMessageText(message).trim();
+    let hasVisibleProse = !!PiThinkingFilter.visibleMessageText(message).trim();
+    // 若服务端下发中断/错误终态消息但 content 为空，保留已流式渲染的部分正文，绝不清空用户已看到的文字。
+    if (block && ["aborted", "error"].includes(message.stopReason) && !hasVisibleProse && block.message) {
+      const prevProse = !!PiThinkingFilter.visibleMessageText(block.message).trim();
+      if (prevProse) {
+        message = { ...message, content: block.message.content };
+        hasVisibleProse = true;
+      }
+    }
     const visible = assistantMessageVisible(message, { hasVisibleProse });
-    if (!block && visible) {
+    const closesActivity = typeof assistantClosesActivityGroup === "function"
+      ? assistantClosesActivityGroup(message, { hasVisibleProse })
+      : (!!hasVisibleProse || ["error", "aborted"].includes(message?.stopReason));
+    // 活动批次打开期间的纯思考过渡步骤静默并入该批次，防止工具继续追加后在底部留下错位孤立「已思考」。
+    const absorbedIntoActivity = !!(visible && !closesActivity && state.currentActivityGroup);
+    if (absorbedIntoActivity) {
+      const thinkingNote = (message.content || [])
+        .filter((part) => part && part.type === "thinking" && !part.redacted && String(part.thinking || "").trim())
+        .map((part) => String(part.thinking || "").trim())
+        .join("\n\n");
+      if (thinkingNote) (state.currentActivityGroup.absorbedThinking ||= []).push(thinkingNote);
+    }
+    if (!block && visible && !absorbedIntoActivity) {
       // 漏掉了 message_start（如中途切入流式会话）：用完整消息建块，否则输出永久丢失。
       block = newAssistantBlock(message, false);
       state.activeMsgCount++;
@@ -685,6 +723,7 @@ function handleMessageEndEvent(event) {
       block.stopReason = message.stopReason;
       block.status = message.stopReason === "error" ? "error" : message.stopReason === "aborted" ? "aborted" : "completed";
       block.usage = message.usage;
+      if (absorbedIntoActivity) block.absorbedIntoActivity = true;
       if (firstTokenMs != null) block.firstTokenMs = firstTokenMs;
       if (durationMs != null) block.durationMs = durationMs;
       if (window.PiRunMetrics && typeof PiRunMetrics.getTurnTelemetry === "function") {
@@ -692,10 +731,15 @@ function handleMessageEndEvent(event) {
       } else {
         block.runStats = { firstTokenMs, durationMs, tokPerSec: null, totalTokens: null };
       }
+      const hasToolCallPart = Array.isArray(message.content) && message.content.some((part) => part && part.type === "toolCall");
       if (runSummary && runSummary.statsBlock) {
         const sb = runSummary.statsBlock;
+        if (hasToolCallPart) sb.hasTools = true;
         if (firstTokenMs != null && sb.firstTokenMs == null) sb.firstTokenMs = firstTokenMs;
-        if (durationMs != null) sb.durationMs = (sb.durationMs || 0) + durationMs;
+        if (durationMs != null) {
+          sb.durationMs = (sb.durationMs || 0) + durationMs;
+          sb.llmDurationMs = (sb.llmDurationMs || 0) + durationMs;
+        }
         if (block.runStats?.tokPerSec != null) sb.tokPerSec = block.runStats.tokPerSec;
         if (block.runStats?.inputTokens != null) sb.inputTokens = (sb.inputTokens || 0) + block.runStats.inputTokens;
         if (block.runStats?.outputTokens != null) sb.outputTokens = (sb.outputTokens || 0) + block.runStats.outputTokens;
@@ -706,7 +750,7 @@ function handleMessageEndEvent(event) {
           ? PiChatSources.mergeSourceList([...(block.sources || []), ...state.turnSources])
           : state.turnSources.slice();
       }
-      if (visible) {
+      if (visible && !absorbedIntoActivity) {
         flushScheduledRender(block);
       } else {
         pendingRenders.delete(block);
@@ -716,14 +760,14 @@ function handleMessageEndEvent(event) {
       }
       state.currentAssistant = null;
     }
-    if (visible && (!block || !block.activityBoundaryApplied)) {
+    if (closesActivity && (!block || !block.activityBoundaryApplied)) {
       closeCurrentActivityGroup();
       if (block) block.activityBoundaryApplied = true;
     }
     // 迟连接时补齐未收到 start 事件的工具记录；可见文本后的调用归入新批次。
     for (const part of message.content || []) {
       if (part?.type === "toolCall" && part.id && !state.toolBlocks.has(part.id)) {
-        const toolBlock = toolBlockFromCall(part);
+        const toolBlock = toolBlockFromCall(part, message.timestamp);
         state.toolBlocks.set(part.id, toolBlock);
         if (isPlanCardBlock(toolBlock)) {
           closeCurrentActivityGroup();
@@ -742,22 +786,35 @@ function handleMessageEndEvent(event) {
     // 消息落地时复查文件 chip：轮次中「待生成」的文件此刻一般已写完，
     // 之前降级为普通样式的引用可升级为可点击 chip
     recheckUnresolvedFileChips();
-  } else if (message.role === "toolResult" && message.usage) {
-    const total = message.usage.cost?.total || 0;
-    if (runSummary?.statsBlock) runSummary.statsBlock.cost += total;
-    refreshStats();
-  }
-  if (message.role === "toolResult" && message.nestedCalls) {
-    const parent = state.toolBlocks.get(message.toolCallId);
+  } else if (message.role === "toolResult") {
+    if (message.usage) {
+      const total = message.usage.cost?.total || 0;
+      if (runSummary?.statsBlock) runSummary.statsBlock.cost += total;
+      refreshStats();
+    }
+    const parent = message.toolCallId ? state.toolBlocks.get(message.toolCallId) : null;
     if (parent) {
-      restoreNestedCalls(parent, message.nestedCalls);
-      if (typeof markSessionFileChangesDirty === "function") markSessionFileChangesDirty();
-      rerenderBlock(parent);
+      let dirty = false;
+      if (typeof restoreToolResultMeta === "function") {
+        const prevExit = parent.exitCode;
+        const prevTitle = parent.title;
+        const prevTarget = parent.target;
+        restoreToolResultMeta(parent, message);
+        dirty = parent.exitCode !== prevExit || parent.title !== prevTitle || parent.target !== prevTarget;
+      }
+      if (message.nestedCalls) {
+        restoreNestedCalls(parent, message.nestedCalls);
+        if (typeof markSessionFileChangesDirty === "function") markSessionFileChangesDirty();
+        dirty = true;
+      }
+      if (dirty) rerenderBlock(parent, { scroll: false });
     }
   }
 }
 
 function handleToolExecutionStartEvent(event) {
+  if (typeof removePendingAssistantBlock === "function") removePendingAssistantBlock();
+  if (runSummary && runSummary.statsBlock) runSummary.statsBlock.hasTools = true;
   let block = state.toolBlocks.get(event.toolCallId);
   if (!block) {
     block = { kind: "tool", toolCallId: event.toolCallId };

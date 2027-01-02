@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Allow cleartext sockets at the platform layer so private RFC1918/loopback LAN ws:// works.
+         Public relay URLs are strictly restricted to wss:// by Wire.Host.isValidRelayUrl(),
+         and app updates strictly use HTTPS in UpdateFeed. -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

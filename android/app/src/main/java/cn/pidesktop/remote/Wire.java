@@ -33,11 +33,15 @@ final class Wire {
     static final int DEFLATE_THRESHOLD = 1024;
     private static final int MAX_PLAIN_BYTES = 5 * 1024 * 1024;
     private static final int MAX_INFLATED_BYTES = 12 * 1024 * 1024;
+    private static final byte[] INFLATE_DUMMY = new byte[1];
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final ThreadLocal<Cipher> CIPHER = ThreadLocal.withInitial(() -> {
         try { return Cipher.getInstance("AES/GCM/NoPadding"); }
         catch (GeneralSecurityException e) { return null; }
     });
+    private static final ThreadLocal<Deflater> DEFLATER = ThreadLocal.withInitial(() -> new Deflater(Deflater.BEST_SPEED, true));
+    private static final ThreadLocal<Inflater> INFLATER = ThreadLocal.withInitial(() -> new Inflater(true));
+    private static final ThreadLocal<byte[]> IO_BUF = ThreadLocal.withInitial(() -> new byte[8192]);
     private final SecretKeySpec key;
     private final String device;
     private final LinkedHashSet<String> seen = new LinkedHashSet<>();
@@ -109,6 +113,17 @@ final class Wire {
                         || url.getUserInfo() != null || url.getRawFragment() != null) return false;
                 if ("wss".equalsIgnoreCase(scheme)) return true;
                 return "ws".equalsIgnoreCase(scheme) && isPrivateLanHost(host);
+            } catch (IllegalArgumentException invalid) {
+                return false;
+            }
+        }
+
+        /** True when candidate is a private/loopback LAN ws:// URL eligible for fast local racing. */
+        static boolean isLanRelayUrl(String candidate) {
+            if (candidate == null || candidate.isEmpty()) return false;
+            try {
+                URI url = URI.create(candidate);
+                return "ws".equalsIgnoreCase(url.getScheme()) && isPrivateLanHost(url.getHost());
             } catch (IllegalArgumentException invalid) {
                 return false;
             }
@@ -218,12 +233,13 @@ final class Wire {
     }
 
     static byte[] deflateRaw(byte[] input) {
-        Deflater deflater = new Deflater(Deflater.DEFAULT_COMPRESSION, true);
+        Deflater deflater = DEFLATER.get();
+        deflater.reset();
         try {
             deflater.setInput(input);
             deflater.finish();
             ByteArrayOutputStream out = new ByteArrayOutputStream(Math.max(256, input.length / 2));
-            byte[] buf = new byte[4096];
+            byte[] buf = IO_BUF.get();
             while (!deflater.finished()) {
                 int n = deflater.deflate(buf);
                 if (n > 0) out.write(buf, 0, n);
@@ -231,19 +247,19 @@ final class Wire {
             }
             return out.toByteArray();
         } finally {
-            deflater.end();
+            deflater.reset();
         }
     }
 
     static byte[] inflateRaw(byte[] compressed) throws GeneralSecurityException {
-        Inflater inflater = new Inflater(true);
+        Inflater inflater = INFLATER.get();
+        inflater.reset();
         try {
-            // Extra dummy byte required by zlib nowrap=true on all Android/JDK versions.
-            byte[] padded = Arrays.copyOf(compressed, compressed.length + 1);
-            inflater.setInput(padded);
+            inflater.setInput(compressed);
             ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(Math.max(256, compressed.length * 3), 65536));
-            byte[] buf = new byte[8192];
+            byte[] buf = IO_BUF.get();
             int total = 0;
+            boolean fedDummy = false;
             while (!inflater.finished()) {
                 int n = inflater.inflate(buf);
                 if (n > 0) {
@@ -253,7 +269,13 @@ final class Wire {
                 } else if (inflater.needsDictionary()) {
                     throw new GeneralSecurityException("不支持的压缩格式");
                 } else if (inflater.needsInput()) {
-                    break;
+                    // Extra dummy byte required by zlib nowrap=true on all Android/JDK versions.
+                    if (!fedDummy) {
+                        fedDummy = true;
+                        inflater.setInput(INFLATE_DUMMY);
+                    } else {
+                        break;
+                    }
                 }
             }
             if (!inflater.finished()) throw new GeneralSecurityException("压缩消息不完整");
@@ -261,7 +283,7 @@ final class Wire {
         } catch (DataFormatException error) {
             throw new GeneralSecurityException("压缩消息损坏", error);
         } finally {
-            inflater.end();
+            inflater.reset();
         }
     }
 

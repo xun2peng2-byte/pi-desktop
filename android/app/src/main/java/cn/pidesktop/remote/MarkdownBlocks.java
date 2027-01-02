@@ -105,17 +105,29 @@ final class MarkdownBlocks {
     /**
      * Incremental splitter for streaming assistant responses. Re-scans only the unfinalized tail
      * on append (O(delta) per frame instead of O(N)), freezing closed code blocks, completed tables,
-     * and finalized paragraphs.
+     * finalized paragraphs, and incrementally appending lines inside an open fenced code block.
      */
     static final class Incremental {
         private final List<Block> finalized = new ArrayList<>();
+        private final StringBuilder openCodeBuf = new StringBuilder();
         private String lastSource = "";
+        private List<Block> lastResult = List.of();
         private int consumedOffset;
+        private String openFence;
+        private String openLang = "";
+        private int openIndent;
+        private int scannedOffset;
 
         void reset() {
             finalized.clear();
+            openCodeBuf.setLength(0);
             lastSource = "";
+            lastResult = List.of();
             consumedOffset = 0;
+            openFence = null;
+            openLang = "";
+            openIndent = 0;
+            scannedOffset = 0;
         }
 
         List<Block> update(String markdown) {
@@ -123,63 +135,167 @@ final class MarkdownBlocks {
                 reset();
                 return List.of();
             }
-            if (!markdown.startsWith(lastSource) || consumedOffset > markdown.length()) {
+            if (markdown == lastSource || (markdown.length() == lastSource.length() && markdown.equals(lastSource))) {
+                return lastResult;
+            }
+            if (markdown.length() < lastSource.length()
+                    || !markdown.startsWith(lastSource)
+                    || consumedOffset > markdown.length()) {
                 reset();
             }
             lastSource = markdown;
-            String tail = consumedOffset == 0 ? markdown : markdown.substring(consumedOffset);
-            List<Block> tailBlocks = new ArrayList<>();
-            int[] advance = new int[]{0};
-            splitSegment(tail, tailBlocks, advance);
-            if (advance[0] > 0 && tailBlocks.size() > 1) {
-                // Freeze all blocks that finished strictly before advance[0] (keeping last block live).
-                // Recompute cleanly on prefix [0..advance[0]) so block boundaries stay exact.
-                String frozenPrefix = tail.substring(0, advance[0]);
-                List<Block> newlyFrozen = new ArrayList<>();
-                splitSegment(frozenPrefix, newlyFrozen, null);
-                finalized.addAll(newlyFrozen);
-                consumedOffset += advance[0];
-                tailBlocks.clear();
-                String rest = markdown.substring(consumedOffset);
-                if (!rest.isEmpty()) splitSegment(rest, tailBlocks, null);
+            int len = markdown.length();
+
+            // O(Δ) fast path while streaming inside an already-open fenced code block.
+            if (openFence != null) {
+                int pos = scannedOffset;
+                boolean closedFence = false;
+                while (pos < len) {
+                    int nl = markdown.indexOf('\n', pos);
+                    if (nl < 0) break;
+                    int cleanEnd = (nl > pos && markdown.charAt(nl - 1) == '\r') ? nl - 1 : nl;
+                    if (closes(markdown, pos, cleanEnd, openFence)) {
+                        String codeText = stripTrailingNewline(openCodeBuf);
+                        finalized.add(new Block(true, openLang, codeText));
+                        openCodeBuf.setLength(0);
+                        openFence = null;
+                        openLang = "";
+                        openIndent = 0;
+                        consumedOffset = nl + 1;
+                        scannedOffset = nl + 1;
+                        closedFence = true;
+                        break;
+                    }
+                    appendOutdented(openCodeBuf, markdown, pos, cleanEnd, openIndent);
+                    openCodeBuf.append('\n');
+                    pos = nl + 1;
+                    scannedOffset = pos;
+                }
+                if (!closedFence) {
+                    int tailEnd = (len > scannedOffset && markdown.charAt(len - 1) == '\r') ? len - 1 : len;
+                    String codeText;
+                    if (tailEnd > scannedOffset && closes(markdown, scannedOffset, tailEnd, openFence)) {
+                        codeText = stripTrailingNewline(openCodeBuf);
+                    } else if (tailEnd > scannedOffset) {
+                        int savedLen = openCodeBuf.length();
+                        appendOutdented(openCodeBuf, markdown, scannedOffset, tailEnd, openIndent);
+                        codeText = openCodeBuf.toString();
+                        openCodeBuf.setLength(savedLen);
+                    } else {
+                        codeText = stripTrailingNewline(openCodeBuf);
+                    }
+                    Block liveCode = new Block(true, openLang, codeText);
+                    List<Block> combined = new ArrayList<>(finalized.size() + 1);
+                    combined.addAll(finalized);
+                    combined.add(liveCode);
+                    lastResult = combined;
+                    return combined;
+                }
             }
-            if (finalized.isEmpty()) return tailBlocks;
+
+            List<Block> tailBlocks = new ArrayList<>();
+            OpenFenceInfo fenceInfo = new OpenFenceInfo();
+            int[] advance = new int[]{0};
+            if (consumedOffset < len) {
+                splitSegmentRange(markdown, consumedOffset, len, tailBlocks, advance, fenceInfo);
+            }
+
+            // If a new fenced code block opened with a complete header line, freeze everything before it
+            // and enter the O(Δ) open-code fast path so future lines never re-scan this code block.
+            if (fenceInfo.active && fenceInfo.bodyStart > consumedOffset && fenceInfo.bodyStart <= len
+                    && markdown.charAt(fenceInfo.bodyStart - 1) == '\n') {
+                if (fenceInfo.fenceStart > consumedOffset) {
+                    splitSegmentRange(markdown, consumedOffset, fenceInfo.fenceStart, finalized, null, null);
+                    consumedOffset = fenceInfo.fenceStart;
+                }
+                openFence = fenceInfo.fence;
+                openLang = fenceInfo.language;
+                openIndent = fenceInfo.indent;
+                openCodeBuf.setLength(0);
+                int pos = fenceInfo.bodyStart;
+                while (pos < len) {
+                    int nl = markdown.indexOf('\n', pos);
+                    if (nl < 0) break;
+                    int cleanEnd = (nl > pos && markdown.charAt(nl - 1) == '\r') ? nl - 1 : nl;
+                    appendOutdented(openCodeBuf, markdown, pos, cleanEnd, openIndent);
+                    openCodeBuf.append('\n');
+                    pos = nl + 1;
+                }
+                scannedOffset = pos;
+                Block liveCode = tailBlocks.get(tailBlocks.size() - 1);
+                List<Block> combined = new ArrayList<>(finalized.size() + 1);
+                combined.addAll(finalized);
+                combined.add(liveCode);
+                lastResult = combined;
+                return combined;
+            }
+
+            if (advance[0] > consumedOffset && tailBlocks.size() > 1) {
+                splitSegmentRange(markdown, consumedOffset, advance[0], finalized, null, null);
+                consumedOffset = advance[0];
+                tailBlocks.clear();
+                if (consumedOffset < len) {
+                    splitSegmentRange(markdown, consumedOffset, len, tailBlocks, null, null);
+                }
+            }
+            if (finalized.isEmpty()) {
+                lastResult = tailBlocks;
+                return tailBlocks;
+            }
             List<Block> combined = new ArrayList<>(finalized.size() + tailBlocks.size());
             combined.addAll(finalized);
             combined.addAll(tailBlocks);
+            lastResult = combined;
             return combined;
         }
 
         int consumedOffset() { return consumedOffset; }
     }
 
+    private static final class OpenFenceInfo {
+        boolean active;
+        int fenceStart;
+        int bodyStart;
+        int indent;
+        String fence = "";
+        String language = "";
+    }
+
     private static void splitSegment(String markdown, List<Block> out, int[] lastSafeCut) {
-        int len = markdown.length();
+        splitSegmentRange(markdown, 0, markdown.length(), out, lastSafeCut, null);
+    }
+
+    private static void splitSegmentRange(String markdown, int startOffset, int len,
+                                          List<Block> out, int[] lastSafeCut, OpenFenceInfo openInfo) {
         // Collect line spans [start, end, nextStart] without allocating regex arrays for huge strings.
         List<int[]> lines = new ArrayList<>();
-        int pos = 0;
+        int pos = startOffset;
         while (pos <= len) {
             int nl = markdown.indexOf('\n', pos);
-            int end = nl < 0 ? len : nl;
+            int end = (nl < 0 || nl >= len) ? len : nl;
             int cleanEnd = (end > pos && markdown.charAt(end - 1) == '\r') ? end - 1 : end;
-            lines.add(new int[]{pos, cleanEnd, nl < 0 ? len : nl + 1});
-            if (nl < 0) break;
+            int next = (nl < 0 || nl >= len) ? len : nl + 1;
+            lines.add(new int[]{pos, cleanEnd, next});
+            if (nl < 0 || nl >= len) break;
             pos = nl + 1;
         }
         StringBuilder part = new StringBuilder();
         String fence = null, language = "";
         int indent = 0;
-        int safeCut = 0;
+        int fenceStart = 0, fenceBodyStart = 0;
+        int safeCut = startOffset;
         for (int i = 0; i < lines.size(); i++) {
             int[] span = lines.get(i);
-            String line = markdown.substring(span[0], span[1]);
             if (fence == null) {
+                String line = markdown.substring(span[0], span[1]);
                 Matcher open = OPEN.matcher(line);
                 if (open.matches()) {
                     prose(out, part);
                     indent = open.group(1).length();
                     fence = open.group(2);
                     language = open.group(3);
+                    fenceStart = span[0];
+                    fenceBodyStart = span[2];
                     continue;
                 }
                 // Detect GFM table: header line with '|', immediately followed by delimiter line.
@@ -198,7 +314,7 @@ final class MarkdownBlocks {
                             table.append(rowLine).append('\n');
                             j++;
                         }
-                        String tableText = table.toString().replaceAll("\\s+$", "");
+                        String tableText = trimTrailingWhitespace(table);
                         out.add(new Block(false, "table", tableText));
                         // Only freeze a table once a complete non-table line (with newline) follows it.
                         if (j + 1 < lines.size()) safeCut = lines.get(j)[0];
@@ -207,29 +323,60 @@ final class MarkdownBlocks {
                     }
                 }
                 // Split long prose at blank-line paragraph boundaries so streaming only reparses the tail.
-                if (line.trim().isEmpty() && part.length() >= PROSE_CHUNK_CHARS && i + 1 < lines.size()) {
+                if (isBlankRange(markdown, span[0], span[1]) && part.length() >= PROSE_CHUNK_CHARS && i + 1 < lines.size()) {
                     prose(out, part);
                     safeCut = span[2];
                     continue;
                 }
-                part.append(line).append('\n');
-            } else if (closes(line, fence)) {
+                part.append(markdown, span[0], span[1]).append('\n');
+            } else if (closes(markdown, span[0], span[1], fence)) {
                 code(out, language, part);
                 fence = null;
                 if (span[2] < len) safeCut = span[2];
             } else {
-                part.append(outdent(line, indent)).append('\n');
+                appendOutdented(part, markdown, span[0], span[1], indent);
+                part.append('\n');
             }
         }
-        if (fence != null) code(out, language, part);
-        else prose(out, part);
+        if (fence != null) {
+            code(out, language, part);
+            if (openInfo != null) {
+                openInfo.active = true;
+                openInfo.fenceStart = fenceStart;
+                openInfo.bodyStart = fenceBodyStart;
+                openInfo.indent = indent;
+                openInfo.fence = fence;
+                openInfo.language = language;
+            }
+        } else {
+            prose(out, part);
+        }
         if (lastSafeCut != null) lastSafeCut[0] = safeCut;
     }
 
+    private static boolean isBlankRange(String s, int start, int end) {
+        for (int i = start; i < end; i++) {
+            if (s.charAt(i) > ' ') return false;
+        }
+        return true;
+    }
+
     private static boolean closes(String line, String fence) {
-        String text = line.trim();
-        return text.length() >= fence.length() && line.indexOf(text) <= 3
-                && text.chars().allMatch(c -> c == fence.charAt(0));
+        return closes(line, 0, line.length(), fence);
+    }
+
+    private static boolean closes(String s, int start, int end, String fence) {
+        int i = start;
+        while (i < end && s.charAt(i) <= ' ') i++;
+        if (i - start > 3) return false;
+        int j = end;
+        while (j > i && s.charAt(j - 1) <= ' ') j--;
+        if (j - i < fence.length()) return false;
+        char fc = fence.charAt(0);
+        for (int k = i; k < j; k++) {
+            if (s.charAt(k) != fc) return false;
+        }
+        return true;
     }
 
     private static String outdent(String line, int indent) {
@@ -238,15 +385,39 @@ final class MarkdownBlocks {
         return line.substring(start);
     }
 
+    private static void appendOutdented(StringBuilder out, String s, int start, int end, int indent) {
+        int skipped = 0;
+        int i = start;
+        while (skipped < indent && i < end && s.charAt(i) == ' ') {
+            i++;
+            skipped++;
+        }
+        if (i < end) out.append(s, i, end);
+    }
+
+    private static String trimTrailingWhitespace(StringBuilder sb) {
+        int end = sb.length();
+        while (end > 0 && Character.isWhitespace(sb.charAt(end - 1))) end--;
+        return end == 0 ? "" : sb.substring(0, end);
+    }
+
+    private static String stripTrailingNewline(StringBuilder sb) {
+        int len = sb.length();
+        return (len > 0 && sb.charAt(len - 1) == '\n') ? sb.substring(0, len - 1) : sb.toString();
+    }
+
     private static void prose(List<Block> blocks, StringBuilder part) {
-        String text = part.toString().replaceAll("^\\n+|\\s+$", "");
-        if (!text.isEmpty()) blocks.add(new Block(false, "", text));
+        int start = 0;
+        int len = part.length();
+        while (start < len && part.charAt(start) == '\n') start++;
+        int end = len;
+        while (end > start && Character.isWhitespace(part.charAt(end - 1))) end--;
+        if (end > start) blocks.add(new Block(false, "", part.substring(start, end)));
         part.setLength(0);
     }
 
     private static void code(List<Block> blocks, String language, StringBuilder part) {
-        String text = part.toString();
-        blocks.add(new Block(true, language, text.endsWith("\n") ? text.substring(0, text.length() - 1) : text));
+        blocks.add(new Block(true, language, stripTrailingNewline(part)));
         part.setLength(0);
     }
 
@@ -263,12 +434,13 @@ final class MarkdownBlocks {
             return Collections.emptyList();
         }
         boolean hashComment = isHashCommentLang(lang);
-        boolean dashComment = "sql".equals(lang) || "lua".equals(lang) || "haskell".equals(lang) || "hs".equals(lang);
-        boolean slashComment = !hashComment || lang.isEmpty() || "yaml".equals(lang) == false && !isPureHashLang(lang);
+        boolean sqlMode = "sql".equals(lang);
+        boolean dashComment = sqlMode || "lua".equals(lang) || "haskell".equals(lang) || "hs".equals(lang);
+        boolean slashComment = !hashComment || lang.isEmpty() || (!"yaml".equals(lang) && !isPureHashLang(lang));
         boolean jsonMode = "json".equals(lang) || "jsonc".equals(lang);
 
-        List<SyntaxToken> tokens = new ArrayList<>();
         int n = code.length();
+        List<SyntaxToken> tokens = new ArrayList<>(Math.min(Math.max(32, n / 8), 2048));
         int i = 0;
         while (i < n) {
             char c = code.charAt(i);
@@ -382,23 +554,36 @@ final class MarkdownBlocks {
             if (isIdentStart(c)) {
                 int j = i + 1;
                 while (j < n && isIdentPart(code.charAt(j))) j++;
-                String word = code.substring(i, j);
-                String lower = word.toLowerCase(Locale.ROOT);
+                int wordLen = j - i;
                 if (jsonMode) {
-                    if ("true".equals(word) || "false".equals(word) || "null".equals(word)) {
-                        tokens.add(new SyntaxToken(i, j, SYN_KEYWORD));
+                    if (wordLen == 4 || wordLen == 5) {
+                        String word = code.substring(i, j);
+                        if ("true".equals(word) || "false".equals(word) || "null".equals(word)) {
+                            tokens.add(new SyntaxToken(i, j, SYN_KEYWORD));
+                        }
                     }
-                } else if (PRIMITIVE_TYPES.contains(word)) {
-                    tokens.add(new SyntaxToken(i, j, SYN_TYPE));
-                } else if (KEYWORDS.contains(word) || ("sql".equals(lang) && KEYWORDS.contains(lower))) {
-                    tokens.add(new SyntaxToken(i, j, SYN_KEYWORD));
+                } else if (wordLen >= 2 && wordLen <= 12 && ((c >= 'a' && c <= 'z') || sqlMode)) {
+                    String word = code.substring(i, j);
+                    if (PRIMITIVE_TYPES.contains(word)) {
+                        tokens.add(new SyntaxToken(i, j, SYN_TYPE));
+                    } else if (KEYWORDS.contains(word) || (sqlMode && KEYWORDS.contains(word.toLowerCase(Locale.ROOT)))) {
+                        tokens.add(new SyntaxToken(i, j, SYN_KEYWORD));
+                    } else {
+                        int k = j;
+                        while (k < n && (code.charAt(k) == ' ' || code.charAt(k) == '\t')) k++;
+                        boolean isCall = k < n && code.charAt(k) == '(' && !CONTROL_NO_CALL.contains(word);
+                        if (isCall) {
+                            tokens.add(new SyntaxToken(i, j, SYN_METHOD));
+                        } else if (isTypeIdentifier(code, i, j)) {
+                            tokens.add(new SyntaxToken(i, j, SYN_TYPE));
+                        }
+                    }
                 } else {
                     int k = j;
                     while (k < n && (code.charAt(k) == ' ' || code.charAt(k) == '\t')) k++;
-                    boolean isCall = k < n && code.charAt(k) == '(' && !CONTROL_NO_CALL.contains(word);
-                    if (isCall) {
+                    if (k < n && code.charAt(k) == '(') {
                         tokens.add(new SyntaxToken(i, j, SYN_METHOD));
-                    } else if (isTypeIdentifier(word)) {
+                    } else if (isTypeIdentifier(code, i, j)) {
                         tokens.add(new SyntaxToken(i, j, SYN_TYPE));
                     }
                 }
@@ -444,12 +629,12 @@ final class MarkdownBlocks {
     }
 
     /** Matches PascalCase type names (e.g. RecyclerView, Object, String) while ignoring ALL_CAPS constants. */
-    private static boolean isTypeIdentifier(String word) {
-        if (word.length() < 2) return false;
-        char first = word.charAt(0);
+    private static boolean isTypeIdentifier(String src, int start, int end) {
+        if (end - start < 2) return false;
+        char first = src.charAt(start);
         if (first < 'A' || first > 'Z') return false;
-        for (int i = 1; i < word.length(); i++) {
-            char ch = word.charAt(i);
+        for (int i = start + 1; i < end; i++) {
+            char ch = src.charAt(i);
             if (ch >= 'a' && ch <= 'z') return true;
         }
         return false;

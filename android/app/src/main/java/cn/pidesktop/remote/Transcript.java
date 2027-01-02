@@ -75,7 +75,7 @@ final class Transcript extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     private final Queue queue = new Queue();
     private final Speaker speaker;
     private final CommandPanel commands;
-    private final MarkwonPool markwonPool = new MarkwonPool();
+    private final MarkwonPool markwonPool;
     private final Runnable scrollLatest = this::bottom;
 
     private List<Conversation.Row> items = new ArrayList<>();
@@ -83,6 +83,7 @@ final class Transcript extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     private int lastFinalPos = -1;
     private boolean running;
     private boolean following = true;
+    private boolean bottomScheduled;
     private boolean preDrawPending;
     private int alignRetries;
     private boolean jumpVisible;
@@ -92,6 +93,7 @@ final class Transcript extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
 
     Transcript(Chat page, Ui ui, View older, LinkedHashMap<String, JSONObject> sharedCommandDetails) {
         screen = page;
+        markwonPool = page.activity().markwonPool;
         commands = new CommandPanel(page, ui, () -> following = false, sharedCommandDetails);
         u = ui;
         panel = new FrameLayout(u.a);
@@ -171,7 +173,7 @@ final class Transcript extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
                 }
             }
             if (following && list.getScrollState() == RecyclerView.SCROLL_STATE_IDLE
-                    && (b - t != ob - ot || list.canScrollVertically(1))) {
+                    && b - t != ob - ot) {
                 scheduleBottom();
             }
         });
@@ -883,12 +885,24 @@ final class Transcript extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     private void paint(Conversation data, boolean latest) {
         if (historyVersion != data.historyVersion) {
             historyVersion = data.historyVersion;
+            data.dirtyCommandRows.clear();
             replaceHistory(new ArrayList<>(data.rows));
         } else {
+            boolean dirtyCommands = false;
+            if (!data.dirtyCommandRows.isEmpty()) {
+                for (int idx : data.dirtyCommandRows) {
+                    if (idx >= 0 && idx < items.size() && idx < data.rows.size()) {
+                        items.set(idx, data.rows.get(idx));
+                        notifyItemChanged(idx, COMMANDS_PAYLOAD);
+                        dirtyCommands = true;
+                    }
+                }
+                data.dirtyCommandRows.clear();
+            }
             int count = items.size();
             boolean replaced = count > 0 && count <= data.rows.size() && items.get(count - 1) != data.rows.get(count - 1);
             int appended = data.rows.size() - count;
-            if (!replaced && appended == 0 && !latest) return;
+            if (!replaced && appended == 0 && !dirtyCommands && !latest) return;
             Conversation.Row prevLast = replaced ? items.get(count - 1) : null;
             Conversation.Row nextLast = replaced ? data.rows.get(count - 1) : null;
             if (replaced) items.set(count - 1, nextLast);
@@ -938,12 +952,13 @@ final class Transcript extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     }
 
     private void scheduleBottom() {
-        if (lastPosition() < 0) return;
-        list.removeCallbacks(scrollLatest);
+        if (bottomScheduled || lastPosition() < 0) return;
+        bottomScheduled = true;
         list.post(scrollLatest);
     }
 
     private void bottom() {
+        bottomScheduled = false;
         int target = lastPosition();
         if (!following || target < 0 || list.getScrollState() != RecyclerView.SCROLL_STATE_IDLE) return;
         alignRetries = 0;
@@ -1001,9 +1016,10 @@ final class Transcript extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     }
 
     void dispose() {
+        bottomScheduled = false;
         list.removeCallbacks(scrollLatest);
         list.setAdapter(null);
-        markwonPool.evictAll();
+        // Preserve MainActivity.markwonPool across session switches for instant A -> B -> A re-render.
         speaker.close();
     }
 
@@ -1021,43 +1037,7 @@ final class Transcript extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     }
 
     private Markwon renderer() {
-        if (markdown == null) {
-            final int inlineCodeSize = spPx(13.5f);
-            final int quoteColor = u.dark ? 0xFF4A4A4A : 0xFFD0D0D0;
-            markdown = Markwon.builder(u.a)
-                    .usePlugin(new AbstractMarkwonPlugin() {
-                        @Override public void configureConfiguration(MarkwonConfiguration.Builder builder) {
-                            builder.linkResolver((view, link) -> screen.link(link));
-                        }
-                        @Override public void configureTheme(MarkwonTheme.Builder builder) {
-                            builder.headingBreakHeight(0)
-                                    .headingTextSizeMultipliers(new float[]{1.24f, 1.07f, 1.02f, 1.0f, 0.92f, 0.85f})
-                                    .headingTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
-                                    .codeBackgroundColor(u.codeHeaderBg)
-                                    .codeTextColor(u.ink)
-                                    .codeTypeface(Typeface.MONOSPACE)
-                                    .codeTextSize(inlineCodeSize)
-                                    .blockQuoteWidth(u.dp(3))
-                                    .blockQuoteColor(quoteColor)
-                                    .blockMargin(u.dp(12))
-                                    .bulletWidth(u.dp(5))
-                                    .listItemColor(u.textSecondary)
-                                    .thematicBreakColor(u.divider)
-                                    .thematicBreakHeight(u.dp(1))
-                                    .linkColor(u.accent);
-                        }
-                    })
-                    .usePlugin(TablePlugin.create(TableTheme.buildWithDefaults(u.a)
-                            .tableBorderColor(u.hairline)
-                            .tableBorderWidth(u.dp(1))
-                            .tableCellPadding(u.dp(10))
-                            .tableHeaderRowBackgroundColor(u.tableHeaderBg)
-                            .tableOddRowBackgroundColor(0)
-                            .tableEvenRowBackgroundColor(0)
-                            .build()))
-                    .usePlugin(MovementMethodPlugin.create(TableAwareMovementMethod.create()))
-                    .build();
-        }
+        if (markdown == null) markdown = screen.activity().sharedMarkwon();
         return markdown;
     }
 
@@ -1494,7 +1474,7 @@ final class Transcript extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
                     holder.langLabel.setText(block.language().isEmpty() ? "code" : block.language());
                     markwonPool.renderCode(holder.codeView, u.dark, block.language(), block.text(),
                             u.synKeyword, u.synString, u.synMethod, u.synType, u.synComment,
-                            () -> { if (following) scheduleBottom(); });
+                            isLiveTail, () -> { if (following) scheduleBottom(); });
                 } else if (block.table()) {
                     FrameLayout card = (FrameLayout) view;
                     HorizontalScrollView hsv = (HorizontalScrollView) card.getChildAt(0);

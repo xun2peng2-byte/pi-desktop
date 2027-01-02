@@ -81,6 +81,14 @@ async function refreshGitButton(status) {
   els.btnGit.setAttribute("aria-label", PiPlatform.shortcutText(tip));
 }
 
+function syncDocumentChatKernel(session = state.session) {
+  if (typeof document === "undefined" || !document.documentElement) return;
+  const kernel = typeof activeKernel === "function"
+    ? activeKernel()
+    : (session?.backend || (session?.model?.provider === "antigravity-acp" ? "antigravity-acp" : session?.model?.provider === "codex-app-server" ? "codex" : "pi"));
+  if (kernel) document.documentElement.dataset.chatKernel = kernel;
+}
+
 function applyConnectData(data, { retainConversation = false, adoptDraft = false } = {}) {
   const previousFile = state.activeFile;
   const adoptPending = adoptDraft
@@ -96,6 +104,7 @@ function applyConnectData(data, { retainConversation = false, adoptDraft = false
     renderSessionList();
   }
   state.session = data.state;
+  syncDocumentChatKernel(state.session);
   if (data.kernels) state.kernels = data.kernels;
   state.activeFile = (data.state && data.state.sessionFile) || null;
   if (adoptPending) window.SideChat?.adopt(composerOwner?.key);
@@ -284,6 +293,7 @@ function resetConversationView(activeFile, { retainCapabilities = false, session
     cursor: 0, hasMore: false, total: 0, remaining: 0,
   };
   state.session = session;
+  syncDocumentChatKernel(state.session);
   state.activeFile = activeFile;
   syncNotificationSeen(activeFile);
   state.activeMsgCount = Number.isFinite(history.total) ? history.total : messages.length;

@@ -221,7 +221,9 @@ test("1-RTT hello_device delivers protocol v3 capabilities, enriched composer, s
   assert.equal(ready.payload.composer.acpMode, "default");
   assert.equal(ready.payload.composer.acpModes.length, 2);
   assert.equal(ready.payload.composer.kernels.google.connected, true);
-  assert.equal(ready.envelope.v, 1); // Handshake stays v1 for safe bootstrap.
+  assert.equal(ready.envelope.v, 2); // v3 client advertising deflate compresses large device_ready (>1KB).
+  assert.equal("seq" in ready.payload, false, "device_ready must stay ephemeral without advancing global seq");
+  assert.equal(ready.payload.headSeq, 0);
 
   const indexMsg = firstBatch.find((m) => m.payload.type === "session_index");
   assert.ok(indexMsg);
@@ -684,11 +686,13 @@ test("powerMonitor resume immediately probes open relay sockets and resets recon
   manager.shutdown();
 });
 
-test("missing remote session flags sessionMissing on snapshot and command_result, and unwatched changes force fresh snapshot on reconnect", async () => {
+test("missing remote session flags sessionMissing on snapshot and command_result, and unwatched changes force fresh snapshot after grace window", async () => {
   FakeSocket.instances.length = 0;
   let listed = true;
+  let now = 10_000;
   const manager = new RemoteControlManager({
     configStore: store(),
+    now: () => now,
     sendToRenderer: () => {},
     getProjects: () => ["D:/repo"],
     getNavigation: async () => ({
@@ -728,11 +732,14 @@ test("missing remote session flags sessionMissing on snapshot and command_result
   });
   const seqAfterFirst = manager.seq;
 
-  // Phone suspends (disconnects from relay) -> desktop drops mobileCount to 0.
+  // Phone suspends (disconnects from relay) -> desktop drops mobileCount to 0 and starts 90s grace window.
   await manager.onMessage(JSON.stringify({ type: "presence", devices: [{ role: "desktop", deviceId: "desktop" }] }));
   assert.equal(manager.mobileCount, 0);
 
-  // While phone is suspended, s1.jsonl finishes a turn on desktop (events aren't pushed to outbox).
+  // Advance clock past the 90s grace window so s1.jsonl is genuinely unwatched.
+  now += 95_000;
+
+  // While phone is suspended past grace window, s1.jsonl finishes a turn on desktop (events aren't pushed to outbox).
   manager.forwardChannelEvent({
     sessionFile: "s1.jsonl",
     cwd: "D:/repo",
@@ -1248,6 +1255,691 @@ test("Antigravity ACP swarmMode projects strictly for antigravity-acp, exposes s
   const codexReject = (await decodeSent(socket, key)).find((m) => m.payload.type === "command_result" && m.payload.localId === "swarm-codex-fail");
   assert.equal(codexReject.payload.response.success, false);
   assert.match(codexReject.payload.response.error, /不支持蜂群模式/);
+
+  manager.stopPairing();
+});
+
+test("Pi RPC message_update prefers incremental assistantMessageEvent over full event.message and enables deltaComplete", async () => {
+  // Direct mobileEvent check: text_delta preferred over full partial message; toolcall_delta dropped; absent assistantMessageEvent falls back.
+  const fullPartial = { role: "assistant", content: [{ type: "text", text: "Hello world ".repeat(200) }], timestamp: 77 };
+  const textView = mobileEvent({
+    type: "message_update",
+    message: fullPartial,
+    assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "next" },
+  });
+  assert.equal("message" in textView, false);
+  assert.deepEqual(textView.assistantMessageEvent, { type: "text_delta", contentIndex: 0, delta: "next", content: undefined });
+  assert.equal(mobileEvent({
+    type: "message_update",
+    message: fullPartial,
+    assistantMessageEvent: { type: "toolcall_delta", contentIndex: 1, delta: "{\"path\":\"a.js\"}" },
+  }), null);
+  const legacySnapshot = mobileEvent({ type: "message_update", message: fullPartial });
+  assert.equal(legacySnapshot.message.role, "assistant");
+
+  // End-to-end RemoteControlManager: Pi RPC stream stays O(Δ) and finishes with deltaComplete: true.
+  FakeSocket.instances.length = 0;
+  const manager = new RemoteControlManager({
+    configStore: store(),
+    sendToRenderer: () => {},
+    getNavigation: async () => ({ projects: ["D:/repo"], sessions: [{ file: "pi.jsonl", cwd: "D:/repo", backend: "pi" }] }),
+    channelStates: () => [{ file: "pi.jsonl", cwd: "D:/repo", backend: "pi", busy: false, pendingUi: false, dead: false }],
+    pendingUiByFile: () => new Map(),
+    getSessionPendingUi: () => [],
+    mountSession: async () => ({ cwd: "D:/repo", state: { sessionFile: "pi.jsonl", backend: "pi" }, messages: [] }),
+    WebSocket: FakeSocket,
+    qrcode: { toDataURL: async () => "qr" },
+  });
+  manager.configure({ relayUrl: "ws://localhost:8080/remote-ws", webUrl: "http://localhost:8080/remote/" });
+  const status = await manager.startPairing();
+  const socket = FakeSocket.instances[0];
+  socket.emit("open");
+  const key = await importPairingKey(pairingFromUrl(status.pairUrl).secret);
+  await manager.onMessage(JSON.stringify({ type: "presence", devices: [{ role: "desktop", deviceId: "desktop" }, { role: "mobile", deviceId: "ph-pi-rpc-01" }] }));
+  await sendPhone(manager, key, { type: "hello_device", protocol: 3, lightSettings: true, capabilities: V3_CAPS, subscribeFile: "pi.jsonl" }, "ph-pi-rpc-01");
+  socket.sent.length = 0;
+
+  let acc = "";
+  manager.forwardChannelEvent({ sessionFile: "pi.jsonl", cwd: "D:/repo", backend: "pi", event: { type: "agent_start" } });
+  for (let i = 0; i < 10; i += 1) {
+    const chunk = `tok${i} `;
+    acc += chunk;
+    manager.forwardChannelEvent({
+      sessionFile: "pi.jsonl",
+      cwd: "D:/repo",
+      backend: "pi",
+      event: {
+        type: "message_update",
+        message: { role: "assistant", content: [{ type: "text", text: acc }], timestamp: 88 },
+        assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: chunk },
+      },
+    });
+  }
+  manager.forwardChannelEvent({
+    sessionFile: "pi.jsonl",
+    cwd: "D:/repo",
+    backend: "pi",
+    event: {
+      type: "message_update",
+      message: { role: "assistant", content: [{ type: "text", text: acc }], timestamp: 88 },
+      assistantMessageEvent: { type: "toolcall_delta", contentIndex: 1, delta: "{\"x\":1}" },
+    },
+  });
+  manager.forwardChannelEvent({
+    sessionFile: "pi.jsonl",
+    cwd: "D:/repo",
+    backend: "pi",
+    event: { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: acc }], stopReason: "stop", timestamp: 88 } },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  const events = (await decodeSent(socket, key)).flatMap((m) => m.payload.type === "events" ? m.payload.events : []);
+  const updates = events.filter((e) => e.type === "message_update");
+  assert.ok(updates.length >= 1);
+  assert.ok(updates.every((e) => !e.message && e.assistantMessageEvent?.type === "text_delta"));
+  const endEvt = events.find((e) => e.type === "message_end");
+  assert.equal(endEvt.deltaComplete, true);
+  assert.equal(endEvt.message.content, "");
+  manager.stopPairing();
+});
+
+test("hello_device parallelizes subscribe with slow index, unicasts toDeviceId with outer ephemeral flag, and keeps v2 deflate with mixed v1 peer", async () => {
+  FakeSocket.instances.length = 0;
+  const navDeferred = Promise.withResolvers();
+  const mountDeferred = Promise.withResolvers();
+  const manager = new RemoteControlManager({
+    configStore: store(),
+    sendToRenderer: () => {},
+    getProjects: () => ["D:/repo"],
+    getNavigation: () => navDeferred.promise,
+    listedSession: async (file) => ({ file, cwd: "D:/repo", name: "并行会话", backend: "antigravity-acp", mtime: 100 }),
+    channelStates: () => [],
+    isSessionPooled: () => false,
+    pendingUiByFile: () => new Map(),
+    getSessionPendingUi: () => [],
+    readInitialPage: async () => ({
+      messages: Array.from({ length: 12 }, (_, i) => ({
+        role: i % 2 ? "assistant" : "user",
+        content: [{ type: "text", text: `Parallel fast preview payload ${i} `.repeat(8) }],
+        timestamp: 100 + i,
+      })),
+      cursor: { position: 0, leafId: null },
+      hasMore: false,
+      total: 12,
+      remaining: 0,
+    }),
+    readSessionHeader: async () => ({ cwd: "D:/repo", backend: "antigravity-acp", swarmMode: false }),
+    mountSession: () => mountDeferred.promise,
+    WebSocket: FakeSocket,
+    qrcode: { toDataURL: async () => "qr" },
+  });
+  manager.configure({ relayUrl: "ws://localhost:8080/remote-ws", webUrl: "http://localhost:8080/remote/" });
+  const status = await manager.startPairing();
+  const socket = FakeSocket.instances[0];
+  socket.emit("open");
+  const key = await importPairingKey(pairingFromUrl(status.pairUrl).secret);
+  await manager.onMessage(JSON.stringify({
+    type: "presence",
+    devices: [
+      { role: "desktop", deviceId: "desktop" },
+      { role: "mobile", deviceId: "ph-v1-web001" },
+      { role: "mobile", deviceId: "ph-v3-and001" },
+    ],
+  }));
+  // Connect a v1-only peer first (no compress capability).
+  await sendPhone(manager, key, { type: "hello_device", protocol: 2 }, "ph-v1-web001");
+  socket.sent.length = 0;
+
+  // Start v3 hello_device while getNavigation() is intentionally blocked!
+  const helloTask = sendPhone(manager, key, {
+    type: "hello_device",
+    protocol: 3,
+    lightSettings: true,
+    capabilities: V3_CAPS,
+    wantIndex: true,
+    subscribeFile: "fast.jsonl",
+  }, "ph-v3-and001");
+  await new Promise((resolve) => setTimeout(resolve, 25));
+
+  // fastPreview snapshot MUST arrive BEFORE getNavigation() resolves, unicast with v2 deflate + outer ephemeral: true!
+  const rawBeforeNav = socket.sent.map((raw) => JSON.parse(raw));
+  const decodedBeforeNav = await decodeSent(socket, key);
+  const previewIdx = decodedBeforeNav.findIndex((m) => m.payload.type === "session_snapshot" && m.payload.preview === true);
+  assert.ok(previewIdx >= 0, "expected fastPreview to arrive while getNavigation() is still pending");
+  assert.equal(decodedBeforeNav[previewIdx].toDeviceId, "ph-v3-and001");
+  assert.equal(decodedBeforeNav[previewIdx].envelope.v, 2, "unicast to v3 device must stay v2 compressed even when v1 peer is connected");
+  const previewOuter = rawBeforeNav.filter((f) => f.type === "data")[previewIdx];
+  assert.equal(previewOuter.ephemeral, true);
+  assert.equal(previewOuter.toDeviceId, "ph-v3-and001");
+
+  // Unblock navigation and verify session_index arrives unicast + ephemeral.
+  navDeferred.resolve({ projects: ["D:/repo"], sessions: [{ file: "fast.jsonl", cwd: "D:/repo", name: "并行会话", backend: "antigravity-acp", mtime: 100 }] });
+  await helloTask;
+  const allDecoded = await decodeSent(socket, key);
+  const indexEntry = allDecoded.find((m) => m.payload.type === "session_index");
+  assert.ok(indexEntry);
+  assert.equal(indexEntry.toDeviceId, "ph-v3-and001");
+  assert.equal(indexEntry.payload.ephemeral, true);
+
+  // Leading thinking_delta flushes immediately via setImmediate (well under 16ms).
+  socket.sent.length = 0;
+  const t0 = performance.now();
+  manager.forwardChannelEvent({
+    sessionFile: "fast.jsonl",
+    cwd: "D:/repo",
+    backend: "antigravity-acp",
+    event: { type: "message_update", assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "instant thought" } },
+  });
+  await new Promise((resolve) => setImmediate(() => setTimeout(resolve, 5)));
+  const elapsed = performance.now() - t0;
+  const thinkMsgs = (await decodeSent(socket, key)).filter((m) => m.payload.type === "events" && m.toDeviceId === "ph-v3-and001");
+  assert.equal(thinkMsgs.length, 1);
+  assert.ok(elapsed < 25, `expected leading thinking_delta fast flush, got ${elapsed.toFixed(1)}ms`);
+
+  mountDeferred.resolve({
+    cwd: "D:/repo",
+    state: { sessionFile: "fast.jsonl", backend: "antigravity-acp" },
+    models: [{ provider: "antigravity-acp", id: "gemini-4-neon", name: "Neon", reasoning: true }],
+    providerNames: { "antigravity-acp": "Google" },
+    messages: [],
+  });
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  manager.stopPairing();
+});
+
+test("sessions.readSessionHeader caches ACP swarmMode by (mtimeMs, size) and invalidates on append", async (t) => {
+  const fs = require("node:fs/promises");
+  const os = require("node:os");
+  const path = require("node:path");
+  const { readSessionHeader } = require("../src/main/sessions");
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-hdr-cache-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "acp-header.jsonl");
+  await fs.writeFile(file, [
+    JSON.stringify({ type: "session", id: "s1", cwd: dir, acp: { backend: "antigravity-acp", sessionId: "acp-1" } }),
+    JSON.stringify({ type: "swarm_mode_change", enabled: true }),
+  ].join("\n") + "\n", "utf8");
+
+  const first = await readSessionHeader(file);
+  assert.equal(first.backend, "antigravity-acp");
+  assert.equal(first.acpSessionId, "acp-1");
+  assert.equal(first.swarmMode, true);
+
+  // Second call returns exact cached reference (zero full-file re-read).
+  const second = await readSessionHeader(file);
+  assert.strictEqual(second, first);
+
+  // Appending a new swarm_mode_change invalidates cache immediately via size/mtime change.
+  await fs.appendFile(file, JSON.stringify({ type: "swarm_mode_change", enabled: false }) + "\n", "utf8");
+  const third = await readSessionHeader(file);
+  assert.equal(third.swarmMode, false);
+});
+
+test("RemoteHostClient staggered parallel relay race falls back rapidly without 10s LAN stall", async () => {
+  const { RemoteHostClient } = require("../src/main/remote-host-client");
+  const secret = createPairingSecret();
+  const key = await importPairingKey(secret);
+  const created = [];
+  class RaceSocket {
+    constructor(url) {
+      this.url = url;
+      this.readyState = 0;
+      this.handlers = new Map();
+      this.closed = false;
+      created.push(this);
+      if (url.includes("wan.example")) {
+        queueMicrotask(() => {
+          if (this.closed) return;
+          this.readyState = 1;
+          this.emit("open");
+        });
+      }
+      // lan.local intentionally hangs forever (dropped SYN).
+    }
+    addEventListener(type, fn) { (this.handlers.get(type) || this.handlers.set(type, []).get(type)).push(fn); }
+    emit(type, val) { for (const fn of this.handlers.get(type) || []) fn(val); }
+    send(raw) {
+      const msg = JSON.parse(raw);
+      if (msg.type === "data") {
+        void encryptPayload(key, {
+          type: "device_ready",
+          deviceId: "host-dev-1",
+          composer: { projects: ["D:/repo"] },
+          capabilities: { compress: "deflate" },
+        }).then((env) => {
+          if (!this.closed) this.emit("message", { data: JSON.stringify({ type: "data", data: env }) });
+        });
+      }
+    }
+    close() { this.closed = true; this.readyState = 3; }
+  }
+  const client = new RemoteHostClient({
+    host: {
+      name: "Peer",
+      sessionId: "sess-race-00000000001",
+      secret,
+      deviceId: "host-dev-1",
+      relayUrls: ["ws://192.168.1.99:9999/ws", "wss://wan.example/ws"],
+    },
+    deviceName: "Local",
+    WebSocket: RaceSocket,
+  });
+  const t0 = performance.now();
+  const ready = await client.connect();
+  const elapsed = performance.now() - t0;
+  assert.equal(ready.type, "device_ready");
+  assert.equal(client.preferredRelayIndex, 1);
+  assert.ok(elapsed < 1500, `expected fast staggered WAN win, got ${elapsed.toFixed(1)}ms`);
+  assert.equal(created[0].closed, true, "losing LAN attempt must be closed");
+  client.close();
+});
+
+test("leading-edge forwardChannelEvent flushes via ref'd setImmediate (<50ms) even with no short timers active", async () => {
+  FakeSocket.instances.length = 0;
+  const manager = new RemoteControlManager({
+    configStore: store(),
+    sendToRenderer: () => {},
+    getNavigation: async () => ({ projects: ["D:/repo"], sessions: [{ file: "imm.jsonl", cwd: "D:/repo", backend: "pi" }] }),
+    channelStates: () => [{ file: "imm.jsonl", cwd: "D:/repo", backend: "pi", busy: false, pendingUi: false, dead: false }],
+    pendingUiByFile: () => new Map(),
+    getSessionPendingUi: () => [],
+    mountSession: async () => ({ cwd: "D:/repo", state: { sessionFile: "imm.jsonl", backend: "pi" }, messages: [] }),
+    WebSocket: FakeSocket,
+    qrcode: { toDataURL: async () => "qr" },
+  });
+  manager.configure({ relayUrl: "ws://localhost:8080/remote-ws", webUrl: "http://localhost:8080/remote/" });
+  const status = await manager.startPairing();
+  const socket = FakeSocket.instances[0];
+  socket.emit("open");
+  const key = await importPairingKey(pairingFromUrl(status.pairUrl).secret);
+  await manager.onMessage(JSON.stringify({ type: "presence", devices: [{ role: "desktop", deviceId: "desktop" }, { role: "mobile", deviceId: "ph-imm-0001" }] }));
+  await sendPhone(manager, key, { type: "hello_device", protocol: 3, lightSettings: true, capabilities: V3_CAPS, subscribeFile: "imm.jsonl" }, "ph-imm-0001");
+  socket.sent.length = 0;
+
+  // Keep the event loop alive only with a long 1500ms timer (no short timers!) to catch unref'd setImmediate IOCP stalls.
+  const keepAlive = setTimeout(() => {}, 1500);
+  const origSend = socket.send.bind(socket);
+  let resolveSent;
+  const sentPromise = new Promise((res) => { resolveSent = res; });
+  socket.send = (raw) => {
+    origSend(raw);
+    resolveSent(performance.now());
+  };
+  try {
+    const t0 = performance.now();
+    manager.forwardChannelEvent({
+      sessionFile: "imm.jsonl",
+      cwd: "D:/repo",
+      backend: "pi",
+      event: { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "fast" } },
+    });
+    const sentAt = await Promise.race([
+      sentPromise,
+      new Promise((_, rej) => setTimeout(() => rej(new Error("leading-edge flush stalled > 500ms")), 500)),
+    ]);
+    const elapsed = sentAt - t0;
+    assert.ok(elapsed < 50, `expected leading-edge flush < 50ms without short timers, got ${elapsed.toFixed(2)}ms`);
+  } finally {
+    clearTimeout(keepAlive);
+    manager.stopPairing();
+  }
+});
+
+test("fast-resume: disconnect grace window buffers outbox for tryReplay, screen_state/device_ready stay ephemeral without seq holes, composer:false omits composer, and 30s navCache", async () => {
+  FakeSocket.instances.length = 0;
+  let now = 50_000;
+  let navCalls = 0;
+  const bigModels = Array.from({ length: 24 }, (_, i) => ({
+    provider: "antigravity-acp",
+    id: `model-${i}-extended-name`,
+    name: `Model ${i} Extended Display Name`,
+    reasoning: true,
+    levels: ["low", "medium", "high"],
+  }));
+  const power = Object.assign(new EventEmitter(), {
+    battery: false,
+    locked: false,
+    isOnBatteryPower() { return this.battery; },
+    getSystemIdleState() { return this.locked ? "locked" : "active"; },
+  });
+  const manager = new RemoteControlManager({
+    configStore: store(),
+    now: () => now,
+    navCacheTtlMs: 30_000,
+    powerMonitor: power,
+    sendToRenderer: () => {},
+    getProjects: () => ["D:/repo"],
+    composerDefaults: () => ({ model: bigModels[0], models: bigModels, effort: "high", levels: ["low", "medium", "high"] }),
+    prepareRemoteSession: async () => ({ file: "new.jsonl", cwd: "D:/repo", backend: "antigravity-acp", bundle: { cwd: "D:/repo", state: { sessionFile: "new.jsonl" }, messages: [] } }),
+    getNavigation: async () => {
+      navCalls += 1;
+      return {
+        projects: ["D:/repo"],
+        sessions: [{ file: "s1.jsonl", cwd: "D:/repo", name: "快速恢复会话", backend: "antigravity-acp", mtime: 100 }],
+      };
+    },
+    listedSession: async (file) => (file === "s1.jsonl"
+      ? { file: "s1.jsonl", cwd: "D:/repo", name: "快速恢复会话", backend: "antigravity-acp", mtime: 100 }
+      : null),
+    channelStates: () => [{ file: "s1.jsonl", cwd: "D:/repo", backend: "antigravity-acp", busy: false, pendingUi: false, dead: false }],
+    pendingUiByFile: () => new Map(),
+    getSessionPendingUi: () => [],
+    mountSession: async (file) => ({
+      cwd: "D:/repo",
+      state: { sessionFile: file, backend: "antigravity-acp", isStreaming: false },
+      messages: [{ role: "user", content: "hi", timestamp: 1 }],
+    }),
+    WebSocket: FakeSocket,
+    qrcode: { toDataURL: async () => "qr" },
+  });
+
+  manager.configure({ relayUrl: "ws://localhost:8080/remote-ws", webUrl: "http://localhost:8080/remote/" });
+  const status = await manager.startPairing();
+  const socket = FakeSocket.instances[0];
+  socket.emit("open");
+  const key = await importPairingKey(pairingFromUrl(status.pairUrl).secret);
+
+  // 1. Legacy/Web client without compress capability gets v1 device_ready, no seq, no outbox entry.
+  await manager.onMessage(JSON.stringify({ type: "presence", devices: [{ role: "desktop", deviceId: "desktop" }, { role: "mobile", deviceId: "web-v1-client" }] }));
+  socket.sent.length = 0;
+  await sendPhone(manager, key, { type: "hello_device", composer: true, lightSettings: true }, "web-v1-client");
+  const webRawFrames = socket.sent.map((raw) => JSON.parse(raw)).filter((f) => f.type === "data");
+  const webMsgs = await decodeSent(socket, key);
+  const webReady = webMsgs.find((m) => m.payload.type === "device_ready");
+  assert.ok(webReady);
+  assert.equal(webReady.envelope.v, 1, "legacy/Web client must still receive v1 device_ready");
+  assert.equal("seq" in webReady.payload, false, "device_ready must not consume seq");
+  assert.equal(webRawFrames[0].ephemeral, true, "device_ready outer relay frame must be ephemeral");
+  assert.equal(manager.seq, 0);
+  assert.equal(manager.outbox.length, 0);
+
+  // 2. Android v3 client connects -> compressed v2 device_ready with composer, still seq 0.
+  await manager.onMessage(JSON.stringify({
+    type: "presence",
+    devices: [{ role: "desktop", deviceId: "desktop" }, { role: "mobile", deviceId: "ph-grace-001" }],
+  }));
+  socket.sent.length = 0;
+  await sendPhone(manager, key, {
+    type: "hello_device",
+    protocol: 3,
+    composer: true,
+    lightSettings: true,
+    capabilities: V3_CAPS,
+    wantIndex: true,
+    subscribeFile: "s1.jsonl",
+  }, "ph-grace-001");
+  const firstBatch = await decodeSent(socket, key);
+  const androidReady = firstBatch.find((m) => m.payload.type === "device_ready");
+  assert.equal(androidReady.envelope.v, 2, "v3 client advertising deflate must compress large device_ready");
+  assert.ok(androidReady.payload.composer?.models?.length === 24);
+  assert.equal(androidReady.payload.headSeq, 0);
+  assert.equal(manager.seq, 0);
+  const indexRev = firstBatch.find((m) => m.payload.type === "session_index").payload.index.revision;
+  assert.equal(navCalls, 1);
+
+  // 3. Multiple powerChanged() events send ephemeral screen_state (no inner ephemeral flag, no seq, no outbox holes).
+  socket.sent.length = 0;
+  power.battery = true;
+  power.emit("on-battery");
+  await new Promise((r) => setTimeout(r, 10));
+  power.locked = true;
+  power.emit("lock-screen");
+  await new Promise((r) => setTimeout(r, 10));
+  const powerRaw = socket.sent.map((raw) => JSON.parse(raw)).filter((f) => f.type === "data");
+  const powerMsgs = await decodeSent(socket, key);
+  assert.equal(powerMsgs.length, 2);
+  for (let i = 0; i < powerMsgs.length; i += 1) {
+    assert.equal(powerMsgs[i].payload.type, "screen_state");
+    assert.equal("seq" in powerMsgs[i].payload, false, "screen_state must not advance seq");
+    assert.equal("ephemeral" in powerMsgs[i].payload, false, "inner screen_state must stay Web-compatible (no inner ephemeral)");
+    assert.equal(powerRaw[i].ephemeral, true, "outer screen_state relay frame must be ephemeral");
+  }
+  assert.equal(manager.seq, 0);
+  assert.equal(manager.outbox.length, 0);
+
+  // 4. Phone disconnects briefly (mobileCount -> 0); events + meta updates arrive within 90s grace window.
+  await manager.onMessage(JSON.stringify({ type: "presence", devices: [{ role: "desktop", deviceId: "desktop" }] }));
+  assert.equal(manager.mobileCount, 0);
+  assert.equal(manager.isRecentlyWatched("s1.jsonl"), true);
+
+  socket.sent.length = 0;
+  now += 20_000; // 20s later: still inside both 30s navCache TTL and 90s grace window!
+  manager.forwardChannelEvent({
+    sessionFile: "s1.jsonl",
+    cwd: "D:/repo",
+    backend: "antigravity-acp",
+    event: { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "切屏期间的增量回复" } },
+  });
+  manager.forwardChannelEvent({
+    sessionFile: "s1.jsonl",
+    cwd: "D:/repo",
+    backend: "antigravity-acp",
+    event: { type: "agent_settled" },
+  });
+  manager.forwardChannelEvent({
+    sessionFile: "s1.jsonl",
+    cwd: "D:/repo",
+    backend: "antigravity-acp",
+    event: { type: "session_meta_update", title: "已更新标题" },
+  });
+  await new Promise((r) => setTimeout(r, 30));
+
+  // Grace buffering during mobileCount === 0 must not transmit data frames over an empty relay room,
+  // yet must keep contiguous entries in outbox without tripping unwatchedFileTick.
+  assert.equal(socket.sent.filter((raw) => JSON.parse(raw).type === "data").length, 0);
+  assert.ok(manager.outbox.length >= 2);
+  assert.equal(manager.unwatchedFileTick.get("s1.jsonl") || 0, 0);
+  const seqBeforeReconnect = manager.seq;
+  assert.ok(seqBeforeReconnect >= 2);
+
+  // 5. Phone reconnects within grace window with composer: false & lastSeq: 0 -> fast-resumes via tryReplay, NO snapshot!
+  await manager.onMessage(JSON.stringify({
+    type: "presence",
+    devices: [{ role: "desktop", deviceId: "desktop" }, { role: "mobile", deviceId: "ph-grace-001" }],
+  }));
+  socket.sent.length = 0;
+  await sendPhone(manager, key, {
+    type: "hello_device",
+    protocol: 3,
+    composer: false,
+    lightSettings: true,
+    capabilities: V3_CAPS,
+    wantIndex: true,
+    indexRevision: indexRev,
+    subscribeFile: "s1.jsonl",
+    lastEpoch: manager.epoch,
+    lastSeq: 0,
+  }, "ph-grace-001");
+  const resumed = await decodeSent(socket, key);
+  const resumedReady = resumed.find((m) => m.payload.type === "device_ready");
+  assert.ok(resumedReady);
+  assert.equal("composer" in resumedReady.payload, false, "composer:false must omit composer from device_ready");
+  assert.equal("seq" in resumedReady.payload, false, "device_ready must not advance seq ahead of tryReplay");
+  assert.equal(resumedReady.payload.headSeq, seqBeforeReconnect);
+  assert.equal(manager.seq, seqBeforeReconnect, "hello_device must not advance global seq");
+  assert.equal(resumed.some((m) => m.payload.type === "session_snapshot"), false, "grace-window reconnect must replay outbox instead of full snapshot");
+  const replayedSeqs = resumed.filter((m) => typeof m.payload.seq === "number").map((m) => m.payload.seq);
+  assert.deepEqual(replayedSeqs, Array.from({ length: seqBeforeReconnect }, (_, i) => i + 1), "replayed seqs must be strictly contiguous starting at 1");
+  assert.ok(resumed.some((m) => m.payload.type === "events" && JSON.stringify(m.payload.events).includes("切屏期间的增量回复")));
+  assert.ok(resumed.some((m) => m.payload.type === "session_meta_update" && m.payload.title === "已更新标题"));
+  // 20s < 30s navCacheTtlMs: no redundant getNavigation() disk scan!
+  assert.equal(navCalls, 1);
+
+  // 6. Cache invalidation works immediately via notifySessionsChanged, and TTL expires past 30s.
+  manager.notifySessionsChanged();
+  await manager.readNavigation();
+  assert.equal(navCalls, 2);
+  now += 29_000;
+  await manager.readNavigation();
+  assert.equal(navCalls, 2, "within 30s TTL must reuse navCache");
+  now += 2_000;
+  await manager.readNavigation();
+  assert.equal(navCalls, 3, "past 30s TTL must refresh navCache");
+
+  // 7. Grace window cap (MAX_RECENT_WATCH_FILES = 32) and cleanup on stopPairing/shutdown.
+  for (let i = 0; i < 40; i += 1) {
+    manager.rememberRecentWatch(`cap-${i}.jsonl`, V3_CAPS);
+  }
+  assert.equal(manager.recentWatchExpiry.size, 32);
+  assert.equal(manager.isRecentlyWatched("cap-0.jsonl"), false);
+  assert.equal(manager.isRecentlyWatched("cap-39.jsonl"), true);
+
+  manager.stopPairing();
+  assert.equal(manager.recentWatchExpiry.size, 0);
+  assert.equal(manager.recentWatchTimer, null);
+
+  // 8. Verify remote-services.js configures navCacheTtlMs: 30000.
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const servicesSrc = fs.readFileSync(path.join(__dirname, "..", "src", "main", "remote-services.js"), "utf8");
+  assert.match(servicesSrc, /navCacheTtlMs:\s*30000/);
+});
+
+test("verifier edge cases: composer:false across Desktop restart, syncHead + snapshot headSeq on non-replay reconnect, and request_index lastEpoch guard", async () => {
+  FakeSocket.instances.length = 0;
+  let now = 100_000;
+  const manager = new RemoteControlManager({
+    configStore: store(),
+    now: () => now,
+    navCacheTtlMs: 30_000,
+    sendToRenderer: () => {},
+    getProjects: () => ["D:/repo"],
+    composerDefaults: () => ({
+      model: { provider: "antigravity-acp", id: "gemini-4-neon", name: "Gemini 4 Neon", reasoning: true, levels: ["low", "high"] },
+      models: [{ provider: "antigravity-acp", id: "gemini-4-neon", name: "Gemini 4 Neon", reasoning: true, levels: ["low", "high"] }],
+      effort: "high",
+      levels: ["low", "high"],
+    }),
+    prepareRemoteSession: async () => ({ file: "new.jsonl", cwd: "D:/repo", backend: "antigravity-acp", bundle: { cwd: "D:/repo", state: { sessionFile: "new.jsonl" }, messages: [] } }),
+    getNavigation: async () => ({
+      projects: ["D:/repo"],
+      sessions: [{ file: "s1.jsonl", cwd: "D:/repo", name: "边界验证", backend: "antigravity-acp", mtime: 100 }],
+    }),
+    listedSession: async (file) => (file === "s1.jsonl"
+      ? { file: "s1.jsonl", cwd: "D:/repo", name: "边界验证", backend: "antigravity-acp", mtime: 100 }
+      : null),
+    channelStates: () => [{ file: "s1.jsonl", cwd: "D:/repo", backend: "antigravity-acp", busy: false, pendingUi: false, dead: false }],
+    pendingUiByFile: () => new Map(),
+    getSessionPendingUi: () => [],
+    isSessionPooled: () => false,
+    readInitialPage: async () => ({
+      messages: [{ role: "user", content: "hi", timestamp: 1 }],
+      cursor: { position: 0, leafId: null },
+      hasMore: false,
+      total: 1,
+      remaining: 0,
+    }),
+    readSessionHeader: async () => ({ cwd: "D:/repo", backend: "antigravity-acp" }),
+    mountSession: async (file) => ({
+      cwd: "D:/repo",
+      state: { sessionFile: file, backend: "antigravity-acp", isStreaming: false },
+      messages: [{ role: "user", content: "hi", timestamp: 1 }],
+    }),
+    WebSocket: FakeSocket,
+    qrcode: { toDataURL: async () => "qr" },
+  });
+
+  manager.configure({ relayUrl: "ws://localhost:8080/remote-ws", webUrl: "http://localhost:8080/remote/" });
+  const status = await manager.startPairing();
+  const socket = FakeSocket.instances[0];
+  socket.emit("open");
+  const key = await importPairingKey(pairingFromUrl(status.pairUrl).secret);
+  await manager.onMessage(JSON.stringify({
+    type: "presence",
+    devices: [{ role: "desktop", deviceId: "desktop" }, { role: "mobile", deviceId: "ph-edge-001" }],
+  }));
+
+  // 1. Cross-restart reconnect (composer: false + stale lastEpoch) MUST still send fresh composer AND syncHead: true,
+  // and fastPreview ephemeral session_snapshot MUST carry headSeq.
+  socket.sent.length = 0;
+  await sendPhone(manager, key, {
+    type: "hello_device",
+    protocol: 3,
+    composer: false,
+    lightSettings: true,
+    capabilities: V3_CAPS,
+    wantIndex: true,
+    subscribeFile: "s1.jsonl",
+    lastEpoch: "old-desktop-epoch",
+    lastSeq: 42,
+  }, "ph-edge-001");
+  const restartBatch = await decodeSent(socket, key);
+  const restartReady = restartBatch.find((m) => m.payload.type === "device_ready");
+  assert.ok(restartReady.payload.composer?.models?.length === 1, "cross-restart composer:false must include fresh composer");
+  assert.equal(restartReady.payload.syncHead, true, "non-replay hello must set syncHead:true");
+  const previewSnap = restartBatch.find((m) => m.payload.type === "session_snapshot");
+  assert.ok(previewSnap);
+  assert.equal(previewSnap.payload.headSeq, manager.seq, "fastPreview snapshot must carry headSeq");
+  const currentRev = restartBatch.find((m) => m.payload.type === "session_index").payload.index.revision;
+
+  // Web client (composer omitted / undefined) must NOT receive composer even with mismatched lastEpoch.
+  socket.sent.length = 0;
+  await sendPhone(manager, key, { type: "hello_device", lightSettings: true }, "web-no-composer");
+  const webReady = (await decodeSent(socket, key)).find((m) => m.payload.type === "device_ready");
+  assert.equal("composer" in webReady.payload, false, "omitted composer must remain omitted");
+
+  // 2. Advance seq, then reconnect same-epoch with empty subscribeFile -> syncHead: true + headSeq === manager.seq.
+  await manager.publish({ type: "events", file: "s1.jsonl", events: [{ type: "agent_settled" }] });
+  const headAfterEvent = manager.seq;
+  socket.sent.length = 0;
+  await sendPhone(manager, key, {
+    type: "hello_device",
+    protocol: 3,
+    composer: false,
+    lightSettings: true,
+    capabilities: V3_CAPS,
+    wantIndex: true,
+    indexRevision: currentRev,
+    lastEpoch: manager.epoch,
+    lastSeq: 0,
+  }, "ph-edge-001");
+  const noSubReady = (await decodeSent(socket, key)).find((m) => m.payload.type === "device_ready");
+  assert.equal("composer" in noSubReady.payload, false, "same-epoch composer:false must omit composer");
+  assert.equal(noSubReady.payload.syncHead, true, "same-epoch reconnect without subscribeFile must set syncHead:true");
+  assert.equal(noSubReady.payload.headSeq, headAfterEvent);
+
+  // 3. Same-epoch reconnect with subscribeFile where tryReplay fails (outbox overflow) -> fallback session_snapshot carries headSeq.
+  manager.outbox = [];
+  manager.bufferBytes = 0;
+  manager.isSessionPooled = () => true;
+  socket.sent.length = 0;
+  await sendPhone(manager, key, {
+    type: "hello_device",
+    protocol: 3,
+    composer: false,
+    lightSettings: true,
+    capabilities: V3_CAPS,
+    wantIndex: true,
+    indexRevision: currentRev,
+    subscribeFile: "s1.jsonl",
+    lastEpoch: manager.epoch,
+    lastSeq: 0,
+  }, "ph-edge-001");
+  const overflowBatch = await decodeSent(socket, key);
+  const overflowReady = overflowBatch.find((m) => m.payload.type === "device_ready");
+  assert.equal(overflowReady.payload.syncHead, undefined, "willTryReplay path leaves syncHead unset on device_ready");
+  const fallbackSnap = overflowBatch.find((m) => m.payload.type === "session_snapshot" && m.payload.file === "s1.jsonl");
+  assert.ok(fallbackSnap, "outbox overflow must fall back to session_snapshot");
+  assert.equal(fallbackSnap.payload.headSeq, headAfterEvent, "fallback ephemeral session_snapshot must carry headSeq");
+
+  // 4. request_index respects lastEpoch: matching epoch -> session_index_unchanged; stale epoch -> full session_index.
+  socket.sent.length = 0;
+  await sendPhone(manager, key, {
+    type: "request_index",
+    indexRevision: currentRev,
+    lastEpoch: manager.epoch,
+  }, "ph-edge-001");
+  const sameEpochIdx = await decodeSent(socket, key);
+  assert.ok(sameEpochIdx.some((m) => m.payload.type === "session_index_unchanged" && m.payload.revision === currentRev));
+
+  socket.sent.length = 0;
+  await sendPhone(manager, key, {
+    type: "request_index",
+    indexRevision: currentRev,
+    lastEpoch: "stale-epoch",
+  }, "ph-edge-001");
+  const staleEpochIdx = await decodeSent(socket, key);
+  assert.equal(staleEpochIdx.some((m) => m.payload.type === "session_index_unchanged"), false);
+  assert.ok(staleEpochIdx.some((m) => m.payload.type === "session_index"));
 
   manager.stopPairing();
 });

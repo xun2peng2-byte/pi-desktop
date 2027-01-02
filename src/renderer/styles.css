@@ -8,101 +8,109 @@
 
 /* ---------------- 主题变量 ---------------- */
 
-/* light / dark 两套取自 DeepSeek Harness（dsh-client-ui-theme 的 deepsuite 别名 token），
-   其余内置主题与自定义主题沿用同一组变量名，DSH 专属 token 由下方 :root 从基础变量派生。 */
+/* light / dark 两套采用中性单色 ChatGPT Codex 体系，
+   其余内置主题与自定义主题沿用同一组变量名，派生 token 由下方 :root 从基础变量计算。 */
 :root,
 [data-theme="dark"] {
-  --bg: #141416;
-  --bg-panel: #19191c;
-  --bg-sidebar: #18181b;
-  --bg-elevated: #222226;
-  --bg-hover: rgba(255, 255, 255, 0.055);
-  --border: rgba(255, 255, 255, 0.075);
-  --border-strong: rgba(255, 255, 255, 0.13);
-  --text: #f3f4f6;
-  --text-dim: #a1a6b0;
-  --text-faint: #8a909c;
-  --accent: #5b8def;
-  --accent-soft: rgba(91, 141, 239, 0.14);
-  --accent-border: rgba(91, 141, 239, 0.42);
-  --accent-glow: rgba(91, 141, 239, 0.14);
-  --green: #34d399;
-  --red: #f87171;
-  --yellow: #f59e0b;
-  --code-bg: #18181c;
-  --tint: rgba(255, 255, 255, 0.04);
+  --bg: #212121;
+  --bg-panel: #262626;
+  --bg-sidebar: #171717;
+  --bg-elevated: #2F2F2F;
+  --bg-hover: rgba(255, 255, 255, 0.06);
+  --border: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.15);
+  --text: #ECECEC;
+  --text-dim: #B4B4B4;
+  --text-faint: #8E8E8E;
+  --accent: #60A5FA;
+  --accent-soft: rgba(96, 165, 250, 0.14);
+  --accent-border: rgba(96, 165, 250, 0.42);
+  --accent-glow: rgba(96, 165, 250, 0.14);
+  --green: #4ADE80;
+  --red: #F87171;
+  --yellow: #F59E0B;
+  --code-bg: #171717;
+  --code-header-bg: #262626;
+  --inline-code-bg: rgba(255, 255, 255, 0.09);
+  --shimmer-base: #7A7A7A;
+  --shimmer-peak: #F5F5F5;
+  --tint: rgba(255, 255, 255, 0.045);
   --sheen: rgba(255, 255, 255, 0.05);
-  --popover-bg: #202024;
-  --diff-add-fg: #4ade80;
-  --diff-del-fg: #f87171;
-  --diff-add-bg: rgba(52, 211, 153, 0.12);
+  --popover-bg: #262626;
+  --diff-add-fg: #4ADE80;
+  --diff-del-fg: #F87171;
+  --diff-add-bg: rgba(74, 222, 128, 0.12);
   --diff-del-bg: rgba(248, 113, 113, 0.12);
   --shadow: rgba(0, 0, 0, 0.55);
   --shadow-sm: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 1px 2px rgba(0, 0, 0, 0.28);
   --shadow-md: 0 0 0 1px rgba(255, 255, 255, 0.09), 0 8px 24px rgba(0, 0, 0, 0.34);
   --shadow-lg: 0 0 0 1px rgba(255, 255, 255, 0.11), 0 18px 48px rgba(0, 0, 0, 0.5);
-  --dsh-nav-hover: rgba(255, 255, 255, 0.055);
-  --dsh-nav-active: rgba(255, 255, 255, 0.085);
-  --dsh-input: #1d1d21;
-  --dsh-menu: #202024;
-  --dsh-tooltip-bg: #2a2a30;
-  --dsh-primary: #f3f4f6;
-  --dsh-primary-fg: #111215;
-  --dsh-primary-hover: #e5e7eb;
-  --dsh-bubble: #202024;
-  --dsh-caption: #8a909c;
-  --dsh-button-dimmed: #323238;
-  --dsh-selector: #242429;
-  --dsh-mask: rgba(6, 7, 10, 0.62);
-  --dsh-selector-hover: #2d2d33;
-  --dsh-elevation-soft: 0 0 0 1px rgba(255, 255, 255, 0.075), 0 10px 28px rgba(0, 0, 0, 0.28);
+  --dsh-nav-hover: rgba(255, 255, 255, 0.06);
+  --dsh-nav-active: rgba(255, 255, 255, 0.09);
+  --dsh-input: #2F2F2F;
+  --dsh-menu: #262626;
+  --dsh-tooltip-bg: #171717;
+  --dsh-primary: #FFFFFF;
+  --dsh-primary-fg: #171717;
+  --dsh-primary-hover: #E5E5E5;
+  --dsh-bubble: #2F2F2F;
+  --dsh-caption: #8E8E8E;
+  --dsh-button-dimmed: #3F3F3F;
+  --dsh-selector: #2F2F2F;
+  --dsh-mask: rgba(0, 0, 0, 0.62);
+  --dsh-selector-hover: #383838;
+  --dsh-elevation-soft: 0 2px 14px rgba(0, 0, 0, 0.24);
 }
 
 [data-theme="light"] {
-  --bg: #ffffff;
-  --bg-panel: #f7f8fa;
-  --bg-sidebar: #f7f8fa;
-  --bg-elevated: #ffffff;
-  --bg-hover: rgba(15, 23, 42, 0.05);
-  --border: rgba(15, 17, 21, 0.07);
-  --border-strong: rgba(15, 17, 21, 0.13);
-  --text: #0f1115;
-  --text-dim: #5c6370;
-  --text-faint: #666d7a;
-  --accent: #3b71e8;
-  --accent-soft: rgba(59, 113, 232, 0.1);
-  --accent-border: rgba(59, 113, 232, 0.36);
-  --accent-glow: rgba(59, 113, 232, 0.12);
-  --green: #16a34a;
-  --red: #dc2626;
-  --yellow: #d97706;
-  --code-bg: #f8f9fb;
-  --tint: rgba(15, 23, 42, 0.035);
+  --bg: #FFFFFF;
+  --bg-panel: #F7F7F7;
+  --bg-sidebar: #F9F9F9;
+  --bg-elevated: #FFFFFF;
+  --bg-hover: rgba(0, 0, 0, 0.045);
+  --border: rgba(0, 0, 0, 0.08);
+  --border-strong: rgba(0, 0, 0, 0.14);
+  --text: #0D0D0D;
+  --text-dim: #5D5D5D;
+  --text-faint: #6E6E6E;
+  --accent: #2563EB;
+  --accent-soft: rgba(37, 99, 235, 0.1);
+  --accent-border: rgba(37, 99, 235, 0.36);
+  --accent-glow: rgba(37, 99, 235, 0.12);
+  --green: #15803D;
+  --red: #DC2626;
+  --yellow: #D97706;
+  --code-bg: #F9F9F9;
+  --code-header-bg: #EFEFEF;
+  --inline-code-bg: rgba(0, 0, 0, 0.06);
+  --shimmer-base: #8E8E8E;
+  --shimmer-peak: #171717;
+  --tint: rgba(0, 0, 0, 0.035);
   --sheen: rgba(255, 255, 255, 0.85);
-  --popover-bg: #ffffff;
-  --diff-add-fg: #15803d;
-  --diff-del-fg: #dc2626;
-  --diff-add-bg: rgba(22, 163, 74, 0.1);
+  --popover-bg: #FFFFFF;
+  --diff-add-fg: #15803D;
+  --diff-del-fg: #DC2626;
+  --diff-add-bg: rgba(22, 163, 74, 0.10);
   --diff-del-bg: rgba(220, 38, 38, 0.08);
-  --shadow: rgba(15, 23, 42, 0.1);
-  --shadow-sm: 0 0 0 1px rgba(15, 17, 21, 0.08), 0 1px 2px rgba(15, 23, 42, 0.04);
-  --shadow-md: 0 0 0 1px rgba(15, 17, 21, 0.08), 0 8px 22px rgba(15, 23, 42, 0.07);
-  --shadow-lg: 0 0 0 1px rgba(15, 17, 21, 0.1), 0 16px 40px rgba(15, 23, 42, 0.12);
-  --dsh-nav-hover: rgba(15, 23, 42, 0.045);
-  --dsh-nav-active: rgba(15, 23, 42, 0.07);
-  --dsh-input: #ffffff;
-  --dsh-menu: #ffffff;
-  --dsh-tooltip-bg: #1e2026;
-  --dsh-primary: #0f1115;
-  --dsh-primary-fg: #ffffff;
-  --dsh-primary-hover: #2c2f36;
-  --dsh-bubble: #f2f4f8;
-  --dsh-caption: #666d7a;
-  --dsh-button-dimmed: #e5e7eb;
-  --dsh-selector: #f2f4f7;
-  --dsh-mask: rgba(15, 17, 21, 0.28);
-  --dsh-selector-hover: #e9ecf1;
-  --dsh-elevation-soft: 0 0 0 1px rgba(15, 17, 21, 0.08), 0 8px 24px rgba(15, 23, 42, 0.05);
+  --shadow: rgba(0, 0, 0, 0.1);
+  --shadow-sm: 0 0 0 1px rgba(0, 0, 0, 0.07), 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-md: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 8px 22px rgba(0, 0, 0, 0.07);
+  --shadow-lg: 0 0 0 1px rgba(0, 0, 0, 0.1), 0 16px 40px rgba(0, 0, 0, 0.11);
+  --dsh-nav-hover: rgba(0, 0, 0, 0.045);
+  --dsh-nav-active: rgba(0, 0, 0, 0.065);
+  --dsh-input: #FFFFFF;
+  --dsh-menu: #FFFFFF;
+  --dsh-tooltip-bg: #171717;
+  --dsh-primary: #0D0D0D;
+  --dsh-primary-fg: #FFFFFF;
+  --dsh-primary-hover: #2E2E2E;
+  --dsh-bubble: #F4F4F4;
+  --dsh-caption: #6E6E6E;
+  --dsh-button-dimmed: #E5E5E5;
+  --dsh-selector: #F4F4F4;
+  --dsh-mask: rgba(0, 0, 0, 0.28);
+  --dsh-selector-hover: #EAEAEA;
+  --dsh-elevation-soft: 0 2px 14px rgba(0, 0, 0, 0.06);
 }
 
 [data-theme="onyx"] {
@@ -193,9 +201,14 @@
   --shadow-lg: 0 2px 8px rgba(80, 66, 40, 0.12), 0 24px 64px rgba(80, 66, 40, 0.2);
 }
 
-/* 非 DSH 原生配色（其余内置主题、导入的自定义主题）：DSH 专属 token 从基础变量派生，
-   保证侧栏选中态、输入框、菜单与主按钮跟着主题走。 */
+/* 非默认浅/深配色（其余内置主题、导入的自定义主题）：派生 token 从基础变量计算，
+   保证侧栏选中态、输入框、代码块、流式 shimmer 与主按钮跟着主题走。 */
 html:is([data-theme="onyx"], [data-theme="ocean"], [data-theme="forest"], [data-theme="sand"], [data-custom-theme]) {
+  --bg-sidebar: var(--bg-panel);
+  --code-header-bg: color-mix(in srgb, var(--bg-panel) 84%, var(--code-bg));
+  --inline-code-bg: color-mix(in srgb, var(--text) 8%, transparent);
+  --shimmer-base: var(--text-faint);
+  --shimmer-peak: var(--text);
   --dsh-nav-hover: var(--bg-hover);
   --dsh-nav-active: color-mix(in srgb, var(--text) 10%, transparent);
   --dsh-input: var(--bg-elevated);
@@ -204,7 +217,7 @@ html:is([data-theme="onyx"], [data-theme="ocean"], [data-theme="forest"], [data-
   --dsh-primary: var(--text);
   --dsh-primary-fg: var(--bg);
   --dsh-primary-hover: color-mix(in srgb, var(--text) 80%, var(--bg));
-  --dsh-bubble: color-mix(in srgb, var(--accent) 9%, var(--bg-elevated));
+  --dsh-bubble: color-mix(in srgb, var(--text) 7%, var(--bg-elevated));
   --dsh-caption: var(--text-faint);
   --dsh-button-dimmed: var(--bg-hover);
   --dsh-selector: var(--bg-hover);
@@ -218,7 +231,7 @@ html:is([data-theme="onyx"], [data-theme="ocean"], [data-theme="forest"], [data-
   --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
     "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB",
     "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
-  --content-w: 820px;
+  --content-w: 760px;
   /* 字号 5 档：标签 / 说明 / 正文 / 强调 / 标题；更大的展示字号就地写 */
   --fs-xs: 11px;
   --fs-sm: 12px;
@@ -259,6 +272,7 @@ html, body { height: 100%; }
 body {
   font-family: var(--sans);
   font-size: var(--fs-lg);
+  font-weight: 400;
   background: var(--bg);
   color: var(--text);
   overflow: hidden;
@@ -1303,7 +1317,7 @@ html[data-platform="mac"]:not([data-fullscreen="true"]) #sidebar.collapsed .side
 }
 #session-view.hidden { display: none; }
 .chat-surface {
-  --conversation-gutter: 24px;
+  --conversation-gutter: clamp(20px, 4vw, 32px);
   container: conversation / inline-size;
   position: relative;
   flex: 1;
@@ -1314,7 +1328,7 @@ html[data-platform="mac"]:not([data-fullscreen="true"]) #sidebar.collapsed .side
   background: var(--bg);
 }
 @media (max-width: 700px) {
-  .chat-surface { --conversation-gutter: 14px; }
+  .chat-surface { --conversation-gutter: 16px; }
 }
 
 /* --- 空工作区 --- */

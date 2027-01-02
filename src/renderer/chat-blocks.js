@@ -570,7 +570,7 @@ function buildBlockEl(block) {
     case "assistant": {
       // 无头像，全宽纯文本
       const el = document.createElement("div");
-      el.className = `msg-assistant${block.isTurnFinal ? " turn-final" : ""}`;
+      el.className = `msg-assistant${block.isTurnFinal ? " turn-final" : ""}${block.isCommentary ? " is-commentary" : ""}`;
       const bodyEl = document.createElement("div");
       bodyEl.className = "assistant-body";
       el.appendChild(bodyEl);
@@ -680,7 +680,7 @@ function buildBlockEl(block) {
 
     case "turnActions": {
       const el = document.createElement("div");
-      el.className = "assistant-actions";
+      el.className = `assistant-actions${block.isLatestTurn ? " is-latest-turn" : ""}`;
       el.__chatBlock = block;
       el.setAttribute("role", "toolbar");
       el.setAttribute("aria-label", "回答操作");
@@ -826,6 +826,7 @@ function decorateMarkdown(el, streaming) {
       }
       const label = `${lineCount} 行`;
       if (badge.textContent !== label) badge.textContent = label;
+      badge.classList.toggle("is-short", lineCount < 20);
       pre.dataset.badgeLines = String(lineCount);
     }
     if (!streaming) {
@@ -874,54 +875,126 @@ function createTextEl() {
   return el;
 }
 
-// --- 思考胶囊与可展开 Markdown 推理抽屉 ------------------------------------
-// 折叠态固定一行：脉动圆点 + 「思考中 / 思考了 3.4s」 + 清洗后的单行摘要；
-// 运行中展开时采用 Text.appendData 增量追加保 60fps，结束后渲染格式化 Markdown。
-const REASONING_TITLE = "思考";
+// --- Codex 风格无边框思考标题与可展开左轨推理抽屉 ---------------------------
+// 运行中仅显示单行无边框柔光文字（「思考中 · <提取标题>」或「思考中」+ ≥2s 耗时）；
+// 结束后纯问答折成「已思考 Xs ›」，含工具轮次吸收进「已工作 Xs ›」绝不并列重复。
+const REASONING_TITLE = "已思考";
 const REASONING_SCAN_LIMIT = 4000;
+const REASONING_HEADLINE_MAX = 60;
 
-/** 折叠行摘要：剥离 Markdown 噪声符号，运行中取最新非空行、结束后取首条非空行。 */
-function reasoningSummary(text, running) {
-  const source = String(text == null ? "" : text);
-  const slice = running ? source.slice(-REASONING_SCAN_LIMIT) : source.slice(0, REASONING_SCAN_LIMIT);
-  const lines = slice.split(/\r?\n/);
-  const cleanLine = (raw) => raw
+function isAcpThinkingSuppressed() {
+  if (typeof isAcpSession === "function") return isAcpSession();
+  return state.session?.backend === "antigravity-acp" || state.session?.model?.provider === "antigravity-acp";
+}
+
+function formatCodexThinkingDuration(secs) {
+  if (typeof formatCodexDuration === "function") return formatCodexDuration(secs);
+  if (secs == null || !isFinite(secs) || secs < 0) return "";
+  if (secs < 1) return "<1 秒";
+  const total = Math.round(secs);
+  if (total < 60) return `${total} 秒`;
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return s ? `${m} 分 ${s} 秒` : `${m} 分`;
+}
+
+function clipReasoningHeadline(raw) {
+  const cleaned = String(raw || "")
     .replace(/^\s*(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s+)/, "")
     .replace(/\*\*|__|`/g, "")
     .replace(/\s+/g, " ")
     .trim();
+  if (!cleaned) return "";
+  if (cleaned.length <= REASONING_HEADLINE_MAX) return cleaned;
+  return `${cleaned.slice(0, REASONING_HEADLINE_MAX - 1)}…`;
+}
+
+/** Codex 思考标题提取：优先抽取独立的 **加粗标题行**（不误命中行内加粗词），否则退回清洗后的简洁短句（≤60 字）。 */
+function extractReasoningHeadline(text, running) {
+  const source = String(text == null ? "" : text);
+  if (!source.trim()) return "";
+  const slice = running ? source.slice(-REASONING_SCAN_LIMIT) : source.slice(0, REASONING_SCAN_LIMIT);
+  const boldMatches = [];
+  const boldLineRe = /^\s*\*\*([^*\n]{2,120}?)\*\*\s*$/gm;
+  let match;
+  while ((match = boldLineRe.exec(slice)) !== null) {
+    const candidate = clipReasoningHeadline(match[1]);
+    if (candidate) boldMatches.push(candidate);
+  }
+  if (boldMatches.length) {
+    return running ? boldMatches[boldMatches.length - 1] : boldMatches[0];
+  }
+  const lines = slice.split(/\r?\n/);
   if (!running) {
     for (let i = 0; i < lines.length; i++) {
-      const cleaned = cleanLine(lines[i]);
+      const cleaned = clipReasoningHeadline(lines[i]);
       if (cleaned) return cleaned;
     }
     return "";
   }
   for (let i = lines.length - 1; i >= 0; i--) {
-    const cleaned = cleanLine(lines[i]);
+    const cleaned = clipReasoningHeadline(lines[i]);
     if (cleaned) return cleaned;
   }
   return "";
 }
 
-function formatReasoningElapsed(rec, running) {
-  if (!rec || !rec.startedAt) return "";
+function reasoningSummary(text, running) {
+  return extractReasoningHeadline(text, running);
+}
+
+function reasoningElapsedSeconds(rec, running) {
+  if (!rec || !rec.startedAt) return null;
   const end = running ? Date.now() : (rec.endedAt || Date.now());
-  const secs = Math.max(0, (end - rec.startedAt) / 1000);
-  if (!running && secs < 0.05) return "";
-  return fmtDuration(secs);
+  return Math.max(0, (end - rec.startedAt) / 1000);
 }
 
 function syncReasoningHeaderTiming(el, rec, running) {
   const titleEl = el.querySelector(".reasoning-title");
   const elapsedEl = el.querySelector(".reasoning-elapsed");
-  const elapsed = formatReasoningElapsed(rec, running);
-  const title = running ? "思考中" : (elapsed ? "思考了" : REASONING_TITLE);
-  if (titleEl && titleEl.textContent !== title) titleEl.textContent = title;
-  if (elapsedEl) {
-    elapsedEl.hidden = !elapsed;
-    if (elapsed && elapsedEl.textContent !== elapsed) elapsedEl.textContent = elapsed;
+  const sepEl = el.querySelector(".tool-sep");
+  const summaryWrap = el.querySelector(".reasoning-summary");
+  const summaryEl = el.querySelector(".reasoning-summary-text");
+  const secs = reasoningElapsedSeconds(rec, running);
+  const headline = rec.headline || "";
+
+  if (running) {
+    const title = "思考中";
+    if (titleEl) {
+      if (titleEl.textContent !== title) titleEl.textContent = title;
+      titleEl.classList.add("codex-shimmer");
+    }
+    const showElapsed = !headline && secs != null && secs >= 2;
+    const elapsedText = showElapsed ? formatCodexThinkingDuration(secs) : "";
+    if (elapsedEl) {
+      elapsedEl.hidden = !showElapsed;
+      if (showElapsed && elapsedEl.textContent !== elapsedText) elapsedEl.textContent = elapsedText;
+    }
+    if (sepEl) sepEl.hidden = !headline && !showElapsed;
+    if (summaryWrap) {
+      summaryWrap.hidden = !headline;
+      summaryWrap.toggleAttribute("data-follow-end", !!headline);
+    }
+    if (summaryEl) {
+      if (summaryEl.textContent !== headline) summaryEl.textContent = headline;
+      summaryEl.classList.toggle("codex-shimmer", !!headline);
+    }
+    return;
   }
+
+  const settledElapsed = secs != null && secs >= 0.05 ? formatCodexThinkingDuration(secs) : "";
+  const settledTitle = settledElapsed ? `已思考 ${settledElapsed}` : REASONING_TITLE;
+  if (titleEl) {
+    if (titleEl.textContent !== settledTitle) titleEl.textContent = settledTitle;
+    titleEl.classList.remove("codex-shimmer");
+  }
+  if (elapsedEl) elapsedEl.hidden = true;
+  if (sepEl) sepEl.hidden = true;
+  if (summaryWrap) {
+    summaryWrap.hidden = true;
+    summaryWrap.removeAttribute("data-follow-end");
+  }
+  if (summaryEl) summaryEl.classList.remove("codex-shimmer");
 }
 
 /** 供 tool-activity 的统一计时器调用：仅更新运行中思考行的耗时数字，零 DOM 重建。 */
@@ -998,19 +1071,17 @@ function applyReasoningExpanded(el, rec) {
   }
 }
 
-function updateReasoningRow(el, rec, text, running) {
+function updateReasoningRow(el, rec, text, running, block = null) {
   const wasRunning = rec.running === true;
   const isRunning = running === true;
   if (isRunning && !rec.startedAt) rec.startedAt = Date.now();
   if (wasRunning && !isRunning && !rec.endedAt) rec.endedAt = Date.now();
   if (isRunning) rec.endedAt = null;
   rec.text = text;
+  rec.headline = extractReasoningHeadline(text, isRunning);
+  if (block) block.reasoningHeadline = rec.headline;
   el.classList.toggle("st-running", isRunning);
   syncReasoningHeaderTiming(el, rec, isRunning);
-  const summary = el.querySelector(".reasoning-summary-text");
-  const next = reasoningSummary(text, isRunning);
-  if (summary && summary.textContent !== next) summary.textContent = next;
-  el.querySelector(".reasoning-summary")?.toggleAttribute("data-follow-end", isRunning);
   if (rec.expanded) {
     const body = el.querySelector(".reasoning-body");
     if (body) renderReasoningBodyContent(body, rec, isRunning);
@@ -1022,11 +1093,10 @@ function createReasoningRow(rec) {
   el.className = "reasoning-row";
   el.innerHTML =
     '<button type="button" class="reasoning-header tool-item-header" aria-expanded="false">' +
-      '<span class="reasoning-dot" aria-hidden="true"></span>' +
       `<span class="reasoning-title">${REASONING_TITLE}</span>` +
+      '<span class="tool-sep" hidden aria-hidden="true"></span>' +
       '<span class="reasoning-elapsed" hidden></span>' +
-      '<span class="tool-sep" aria-hidden="true"></span>' +
-      '<span class="reasoning-summary"><span class="reasoning-summary-text"></span></span>' +
+      '<span class="reasoning-summary" hidden><span class="reasoning-summary-text"></span></span>' +
       `<span class="reasoning-chevron" aria-hidden="true">${TOOL_DISCLOSURE_ICON}</span>` +
     "</button>" +
     '<div class="reasoning-body" hidden></div>';
@@ -1074,6 +1144,9 @@ function renderCompletionReview(bodyEl, block, text) {
 }
 
 function streamingThoughtLabel() {
+  if (isAcpThinkingSuppressed() && (!state.runPhase || state.runPhase === "thinking")) {
+    return "处理中";
+  }
   return state.runPhase ? runPhaseLabel(state.runPhase) : "思考中";
 }
 
@@ -1136,12 +1209,13 @@ function renderAssistantBody(bodyEl, block) {
   const fileContext = visible.length === 1 && visible[0].type === "text"
     ? visibleTexts[0]
     : visibleTexts.filter((_, i) => visible[i].type === "text").join("\n");
-  bodyEl.classList.toggle("short-reply", !!fileContext && fileContext.length <= 420);
+  bodyEl.classList.remove("short-reply");
   const hasMedia = visible.some((p) => p.type === "widget" || p.type === "image");
   const hasThinking = visible.some((p) => p.type === "thinking");
   bodyEl.parentElement.classList.toggle("assistant-without-prose", !fileContext.trim() && !hasMedia && !["error", "aborted"].includes(block.stopReason));
   bodyEl.parentElement.classList.toggle("assistant-has-thinking", hasThinking);
   bodyEl.parentElement.classList.toggle("is-streaming", !!block.streaming);
+  bodyEl.parentElement.classList.toggle("is-commentary", !!block.isCommentary);
   if (fileContext.trim() || hasThinking || hasMedia) {
     bodyEl.parentElement.classList.remove("is-pending-turn");
   }
@@ -1203,15 +1277,19 @@ function renderAssistantBody(bodyEl, block) {
       // 重建后恢复用户之前的展开状态
       if (part.type === "thinking" && rec.expanded) applyReasoningExpanded(rec.el, rec);
     }
-    // 思考：只更新单行摘要（运行中跟随最新一行），正文按需展开。
+    // 思考：只更新单行无边框标题（运行中柔光摘要），正文按需展开；
+    // 若该轮已折叠进「已工作 Xs」或被吸收进活动批次，终态不再重复堆叠「已思考」。
     if (part.type === "thinking") {
       const text = visibleTexts[i];
       const running = !!block.streaming && i === visible.length - 1;
       rec.empty = !text.trim();
+      const showDetails = typeof transcriptPolicy === "function" ? transcriptPolicy().showToolDetails : false;
+      const absorbedIntoWork = !running && (!!block.absorbedIntoActivity || (!!block.absorbReasoning && !showDetails)) && !rec.expanded;
+      rec.el.hidden = rec.empty || absorbedIntoWork;
       if (rec.rendered !== text || rec.running !== running) {
         rec.rendered = text;
         rec.running = running;
-        updateReasoningRow(rec.el, rec, text, running);
+        updateReasoningRow(rec.el, rec, text, running, block);
       }
       continue;
     }
@@ -1309,13 +1387,13 @@ function renderAssistantBody(bodyEl, block) {
     block.renderedSourcesSig = "";
   }
 
-  // 流式占位符：还没有可见内容（文本或思考行）时显示当前运行阶段
+  // 流式占位符：还没有可见内容（文本或思考行）时显示单行无边框柔光状态
   const anyContent = visible.some((p, i) => block.partEls[i] && block.partEls[i].empty === false);
   if (!anyContent && block.streaming) {
     if (!block.phEl) {
       block.phEl = document.createElement("span");
-      block.phEl.className = "streaming-thought";
-      block.phEl.innerHTML = '<span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="streaming-thought-label"></span>';
+      block.phEl.className = "streaming-thought codex-shimmer";
+      block.phEl.innerHTML = '<span class="streaming-thought-label"></span>';
     }
     block.phEl.querySelector(".streaming-thought-label").textContent = streamingThoughtLabel();
     if (!block.phEl.parentNode) bodyEl.insertBefore(block.phEl, block.sourcesEl);

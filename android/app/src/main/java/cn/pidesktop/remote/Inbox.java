@@ -88,6 +88,7 @@ final class Inbox {
     private JSONObject source;
     private String open = "";
     private int lastHostDotColor = Integer.MIN_VALUE;
+    private boolean renderedOnce, renderPending;
 
     Inbox(MainActivity activity) {
         a = activity;
@@ -285,7 +286,24 @@ final class Inbox {
         return item.optBoolean("pinned") || localPinned.contains(item.optString("file"));
     }
 
+    void flushPendingRender() {
+        if (!renderPending) return;
+        renderPending = false;
+        renderNow();
+    }
+
     void render() {
+        // Defer off-screen drawer sorting/grouping/DiffUtil while the slide-out drawer is closed.
+        if (renderedOnce && !a.pinnedSidebar() && !a.isSidebarOpen()) {
+            renderPending = true;
+            return;
+        }
+        renderPending = false;
+        renderNow();
+    }
+
+    private void renderNow() {
+        renderedOnce = true;
         a.main.removeCallbacks(debouncedRender);
         refreshUpdateBadge();
 

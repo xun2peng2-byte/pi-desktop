@@ -4,7 +4,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 
-const { stripThinking, stripThinkingParts, visibleMessageText, stripDcpTags } = require("../src/renderer/thinking-filter");
+const { stripThinking, stripThinkingParts, visibleMessageText, stripDcpTags, extractReasoningHeadline } = require("../src/renderer/thinking-filter");
 
 test("过滤 <think> 和 <thinking> 内联内容，但保留正常文本", () => {
   assert.equal(stripThinking("before <think>hidden</think> after"), "before  after");
@@ -61,4 +61,14 @@ test("助手可见文本排除 DCP 标签：纯标签消息视为空", () => {
     visibleMessageText({ content: "结论\n\n<dcp-id>m037</dcp-id>" }),
     "结论\n\n"
   );
+});
+
+test("extractReasoningHeadline: 仅匹配独立加粗标题行，不误截取列表项内联粗体", () => {
+  const multi = "**分析现有渲染链路**\n检查了若干文件。\n\n**定位历史回放差异**\n发现缺少 duration 字段。<dcp-id>m012</dcp-id>";
+  assert.equal(extractReasoningHeadline(multi, { running: true }), "定位历史回放差异");
+  assert.equal(extractReasoningHeadline(multi, { running: false }), "分析现有渲染链路");
+  assert.equal(extractReasoningHeadline("## Inspecting `app.js`\n- Checking **diff**", { running: true }), "Checking diff");
+  assert.equal(extractReasoningHeadline("## Inspecting `app.js`\n- Checking **diff**", { running: false }), "Inspecting app.js");
+  assert.equal(extractReasoningHeadline("- 检查 `src/renderer/chat-events.js` 边界\n<dcp-id>m013</dcp-id>", { running: true }), "检查 src/renderer/chat-events.js 边界");
+  assert.equal(extractReasoningHeadline("<dcp-id>m014</dcp-id>", { running: true }), "");
 });

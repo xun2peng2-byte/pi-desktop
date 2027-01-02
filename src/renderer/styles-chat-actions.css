@@ -30,17 +30,36 @@
   align-items: center;
   gap: 2px;
   min-height: 28px;
-  margin-top: -8px;
+  margin-top: 8px;
   color: var(--text-faint);
-  opacity: 0.52;
-  transition: opacity 0.18s var(--ease);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s var(--ease);
 }
 .assistant-actions:hover,
 .assistant-actions:focus-within,
 .msg-assistant:hover + .assistant-actions,
-.chat-inner > .assistant-actions:last-child { opacity: 1; }
+.msg-assistant:hover + .turn-files + .assistant-actions,
+.msg-assistant:hover + .turn-artifacts + .assistant-actions,
+.msg-assistant:hover + .turn-artifacts + .turn-files + .assistant-actions,
+.turn-files:hover + .assistant-actions,
+.turn-artifacts:hover + .assistant-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.assistant-actions.is-latest-turn,
+.chat-inner > .assistant-actions:last-child {
+  opacity: 0.72;
+  pointer-events: auto;
+}
+.assistant-actions.is-latest-turn:hover,
+.assistant-actions.is-latest-turn:focus-within,
+.chat-inner > .assistant-actions:last-child:hover,
+.chat-inner > .assistant-actions:last-child:focus-within {
+  opacity: 1;
+}
 @media (hover: none) {
-  .assistant-actions { opacity: 1; }
+  .assistant-actions { opacity: 1; pointer-events: auto; }
 }
 
 .assistant-actions button {
@@ -50,19 +69,18 @@
   width: 28px;
   height: 28px;
   padding: 0;
-  border: 1px solid transparent;
-  border-radius: var(--r-sm);
+  border: 0;
+  border-radius: 7px;
   background: transparent;
   color: inherit;
   cursor: pointer;
-  transition: color 0.14s var(--ease), background 0.14s var(--ease), border-color 0.14s var(--ease), transform 0.12s var(--ease);
+  transition: color 0.14s var(--ease), background 0.14s var(--ease), transform 0.12s var(--ease);
 }
 .assistant-actions button:active:not(:disabled) { transform: scale(0.92); }
 
 .assistant-actions button:hover {
   color: var(--text);
   background: var(--bg-hover);
-  border-color: var(--border);
 }
 
 .assistant-actions button:focus-visible {
@@ -76,16 +94,21 @@
   opacity: 0.65;
 }
 
-/* 本轮耗时、TTFT、速率与 Token 遥测随回答操作行展示。 */
+/* 本轮耗时与遥测默认隐藏，仅在悬停/聚焦操作行时显现，避免与「已工作 Xs」重复。 */
 .assistant-actions-meta {
   margin-left: 8px;
   color: var(--text-faint);
-  font: 450 11.5px/1.4 var(--mono);
+  font: 400 11.5px/1.4 var(--mono);
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.01em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  opacity: 0;
+  transition: opacity 0.14s var(--ease);
+}
+.assistant-actions:is(:hover, :focus-within) .assistant-actions-meta {
+  opacity: 0.78;
 }
 
 .assistant-actions button.copied {
@@ -100,42 +123,52 @@
 }
 
 .assistant-actions svg {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.7;
+  stroke-width: 1.65;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
 
 .turn-files-toggle {
-  display: flex; align-items: center; gap: 6px; width: 100%; min-height: 36px;
-  padding: 8px 14px; border: 0; border-top: 1px solid var(--border);
-  background: transparent; color: var(--text); text-align: left; font: inherit;
+  display: flex; align-items: center; gap: 6px; width: 100%; min-height: 30px;
+  padding: 5px 12px; border: 0; border-top: 1px solid var(--border);
+  background: transparent; color: var(--text-dim); text-align: left; font: 450 12.5px/1.4 var(--chat-font);
   cursor: pointer; transition: color 0.15s var(--ease), background 0.15s var(--ease), box-shadow 0.15s var(--ease);
 }
-.turn-files-toggle:hover { color: var(--text-dim); background: var(--bg-hover); }
+.turn-files-toggle:hover { color: var(--text); background: var(--bg-hover); }
 .turn-files-toggle:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--accent-border); }
-.turn-files-toggle-chevron { display: inline-flex; width: 13px; height: 13px; flex: none; transition: transform 0.18s var(--ease); }
-.turn-files-toggle-chevron svg { display: block; width: 13px; height: 13px; }
+.turn-files-toggle-chevron { display: inline-flex; width: 12px; height: 12px; flex: none; transition: transform 0.16s var(--ease-spring); }
+.turn-files-toggle-chevron svg { display: block; width: 12px; height: 12px; }
 .turn-files-toggle[aria-expanded="true"] .turn-files-toggle-chevron { transform: rotate(90deg); }
 
 .turn-files-git-actions {
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 5px; margin-left: auto; min-width: 0;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px; margin-left: auto; min-width: 0;
 }
-.btn.turn-files-review { padding: 5px 10px; border: 1px solid var(--border-strong); border-radius: 10px; background: transparent; color: var(--text); font-size: var(--fs-md); }
-.btn.turn-files-review:hover { background: var(--bg-hover); }
+.btn.turn-files-review {
+  min-height: 24px;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 12px;
+  font-weight: 500;
+}
+.btn.turn-files-review:hover { color: var(--text); background: var(--bg-hover); border-color: var(--border-strong); }
 .turn-files-git {
-  display: inline-flex; align-items: center; gap: 7px; min-width: 0; min-height: 30px;
-  padding: 5px 6px; border: 1px solid transparent; border-radius: 8px; max-width: 100%;
-  background: transparent; color: var(--text-dim); font: inherit; font-size: var(--fs-md);
+  display: inline-flex; align-items: center; gap: 5px; min-width: 0; min-height: 24px; height: 24px;
+  padding: 0 7px; border: 1px solid transparent; border-radius: 6px; max-width: 100%;
+  background: transparent; color: var(--text-dim); font: 450 12px/1 var(--sans);
   cursor: pointer; transition: color 0.15s var(--ease), background 0.15s var(--ease), border-color 0.15s var(--ease), box-shadow 0.15s var(--ease);
 }
-.turn-files-git:hover { color: var(--text); background: var(--bg-hover); border-color: var(--border-strong); }
+.turn-files-git:hover { color: var(--text); background: var(--bg-hover); border-color: var(--border); }
 .turn-files-git:focus-visible { outline: none; border-color: var(--accent-border); box-shadow: var(--ring); }
-.turn-files-git:disabled { cursor: default; opacity: 0.65; }
-.turn-files-git svg { width: 15px; height: 15px; flex: none; }
+.turn-files-git:disabled { cursor: default; opacity: 0.55; }
+.turn-files-git svg { width: 13.5px; height: 13.5px; flex: none; }
 .turn-files-git span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .turn-files-rollback:not(:disabled):hover { color: var(--red); }
 .turn-files-rollback.rolled-back { color: var(--green); opacity: 1; }

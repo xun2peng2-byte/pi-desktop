@@ -6,13 +6,17 @@ import android.content.Intent;
 import android.content.res.Configuration;
 import android.net.ConnectivityManager;
 import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.text.method.PasswordTransformationMethod;
+import android.util.TypedValue;
+import android.graphics.Typeface;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
@@ -35,6 +39,15 @@ import androidx.core.view.WindowInsetsCompat;
 import com.journeyapps.barcodescanner.ScanContract;
 import com.journeyapps.barcodescanner.ScanOptions;
 
+import io.noties.markwon.AbstractMarkwonPlugin;
+import io.noties.markwon.Markwon;
+import io.noties.markwon.MarkwonConfiguration;
+import io.noties.markwon.core.MarkwonTheme;
+import io.noties.markwon.ext.tables.TableAwareMovementMethod;
+import io.noties.markwon.ext.tables.TablePlugin;
+import io.noties.markwon.ext.tables.TableTheme;
+import io.noties.markwon.movement.MovementMethodPlugin;
+
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -46,6 +59,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -58,6 +72,8 @@ import static cn.pidesktop.remote.Wire.obj;
 public final class MainActivity extends ComponentActivity implements Relay.Listener {
     private static final int TIMEOUT_RECHECK_MS = 5000;
     private static final int SESSION_LRU_CAPACITY = 10;
+    private static final long SUSPEND_DELAY_MS = 180_000L;
+    private static final long SUSPEND_DEFER_ACTIVE_MS = 60_000L;
 
     final Handler main = new Handler(Looper.getMainLooper());
     private record Request(String file, JSONObject command, Consumer<JSONObject> callback, Runnable timeout,
@@ -89,11 +105,18 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     private JSONObject serverCaps = new JSONObject();
     private int indexRevision;
     private String cachedIndexEpoch = "";
+    private String lastReadyEpoch = "";
     private ConnectivityManager connectivityManager;
     private ConnectivityManager.NetworkCallback networkCallback;
     private boolean networkRegistered;
+    private volatile boolean currentNetworkLan = true;
+    private Network lastActiveNetwork;
+    private long stoppedAtMs;
     private boolean currentSessionSeenInIndex;
     private String previewDemoMode = "";
+    final MarkwonPool markwonPool = new MarkwonPool();
+    private Markwon sharedMarkwon;
+    private boolean sharedMarkwonDark;
 
     final RemoteTools tools = new RemoteTools(this);
     final AppUpdates updates = new AppUpdates(this);
@@ -108,7 +131,11 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     private void suspendIfNeeded() {
         if (!foreground && relay != null) {
             if (MessageService.active()) {
-                main.postDelayed(suspend, 45000);
+                main.postDelayed(suspend, SUSPEND_DELAY_MS);
+                return;
+            }
+            if ((chat != null && chat.data.running) || !waiting.isEmpty()) {
+                main.postDelayed(suspend, SUSPEND_DEFER_ACTIVE_MS);
                 return;
             }
             relay.pause();
@@ -165,14 +192,14 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
                 else moveTaskToBack(true);
             }
         });
-        // Load AndroidKeyStore + encrypted roster off the main thread for instant first frame.
+        // Load AndroidKeyStore + encrypted roster + active SessionCache in one background pass.
         if (maybeLaunchPreviewDemo(getIntent())) return;
-        HostStore.loadAsync(this, main, loaded -> {
+        HostStore.loadWithCacheAsync(this, main, cold -> {
             if (isDestroyed()) return;
-            store = loaded;
-            sessionCache = new SessionCache(this, store, main);
+            store = cold.store();
+            sessionCache = cold.cache();
             storeLoaded = true;
-            if (store.active != null) use(store.active);
+            if (store.active != null) use(store.active, cold.activeSnapshot());
             else welcome();
         });
     }
@@ -181,20 +208,48 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         super.onStart();
         foreground = true;
         main.removeCallbacks(suspend);
-        registerNetworkMonitor();
-        updates.start();
-        if (stopped) resumeConnection();
+        if (relay != null) relay.setForeground(true);
+        boolean wasStopped = stopped;
         stopped = false;
+        NetworkSync net = registerNetworkMonitor(wasStopped);
+        updates.start();
+        if (wasStopped) resumeConnection(net.available(), net.switched());
     }
 
-    private void registerNetworkMonitor() {
-        if (networkRegistered) return;
+    private record NetworkSync(boolean available, boolean switched) {}
+
+    private boolean networkAllowsLan(Network network) {
+        if (connectivityManager == null || network == null) return true;
+        try {
+            NetworkCapabilities caps = connectivityManager.getNetworkCapabilities(network);
+            if (caps == null) return true;
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) return true;
+            return !caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR);
+        } catch (Exception ignored) {
+            return true;
+        }
+    }
+
+    private NetworkSync registerNetworkMonitor(boolean resuming) {
+        if (networkRegistered) return new NetworkSync(true, false);
         try {
             connectivityManager = getSystemService(ConnectivityManager.class);
-            if (connectivityManager == null) return;
+            if (connectivityManager == null) return new NetworkSync(true, false);
             final Network initialActive = connectivityManager.getActiveNetwork();
-            if (relay != null && initialActive != null && relay.isNetworkOffline()) {
-                relay.networkChanged(true);
+            boolean switched = resuming && !Objects.equals(lastActiveNetwork, initialActive);
+            lastActiveNetwork = initialActive;
+            currentNetworkLan = networkAllowsLan(initialActive);
+            if (relay != null) {
+                if (resuming) {
+                    // Sync state cleanly without firing a duplicate connect before resumeConnection() runs.
+                    relay.syncNetworkState(initialActive != null, currentNetworkLan);
+                } else {
+                    relay.setLanAllowed(currentNetworkLan);
+                    if (initialActive != null && relay.isNetworkOffline()) {
+                        relay.networkChanged(true, false, currentNetworkLan);
+                    }
+                }
             }
             networkCallback = new ConnectivityManager.NetworkCallback() {
                 private final Set<Network> active = new HashSet<>();
@@ -202,11 +257,28 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
                 private boolean hadLoss = initialActive == null;
                 @Override public void onAvailable(Network network) {
                     active.add(network);
-                    boolean switched = current != null && !current.equals(network);
+                    boolean netSwitched = current != null && !current.equals(network);
                     current = network;
-                    boolean notify = hadLoss || switched || (relay != null && relay.isNetworkOffline());
+                    boolean lan = networkAllowsLan(network);
+                    currentNetworkLan = lan;
+                    boolean notify = hadLoss || netSwitched || (relay != null && relay.isNetworkOffline());
                     hadLoss = false;
-                    if (notify) main.post(() -> { if (relay != null) relay.networkChanged(true); });
+                    main.post(() -> {
+                        lastActiveNetwork = network;
+                        if (relay != null) {
+                            if (notify) relay.networkChanged(true, netSwitched, lan);
+                            else relay.setLanAllowed(lan);
+                        }
+                    });
+                }
+                @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+                    if (network.equals(current)) {
+                        boolean lan = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                                || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                                || !caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR);
+                        currentNetworkLan = lan;
+                        main.post(() -> { if (relay != null) relay.setLanAllowed(lan); });
+                    }
                 }
                 @Override public void onLost(Network network) {
                     active.remove(network);
@@ -214,16 +286,28 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
                     if (!any) {
                         current = null;
                         hadLoss = true;
-                        main.post(() -> { if (relay != null) relay.networkChanged(false); });
+                        main.post(() -> {
+                            lastActiveNetwork = null;
+                            if (relay != null) relay.networkChanged(false, false, false);
+                        });
                     } else if (network.equals(current)) {
-                        current = active.iterator().next();
-                        main.post(() -> { if (relay != null) relay.networkChanged(true); });
+                        Network next = active.iterator().next();
+                        current = next;
+                        boolean lan = networkAllowsLan(next);
+                        currentNetworkLan = lan;
+                        main.post(() -> {
+                            lastActiveNetwork = next;
+                            if (relay != null) relay.networkChanged(true, true, lan);
+                        });
                     }
                 }
             };
             connectivityManager.registerDefaultNetworkCallback(networkCallback);
             networkRegistered = true;
-        } catch (Exception ignored) {}
+            return new NetworkSync(initialActive != null, switched);
+        } catch (Exception ignored) {
+            return new NetworkSync(true, false);
+        }
     }
 
     private void unregisterNetworkMonitor() {
@@ -232,14 +316,36 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         networkRegistered = false;
     }
 
-    private void resumeConnection() {
+    private void resumeConnection(boolean networkAvailable, boolean networkSwitched) {
         if (selected == null || relay == null) return;
-        if (link.online()) {
-            link.verify();
-            relay.probe();
-        } else {
-            interrupted(connection);
-            relay.restart();
+        long now = SystemClock.elapsedRealtime();
+        long bgMs = stoppedAtMs > 0 ? Math.max(0L, now - stoppedAtMs) : Long.MAX_VALUE;
+        long lastIn = relay.lastInboundAtMs();
+        long inboundAgeMs = lastIn > 0 ? Math.max(0L, now - lastIn) : Long.MAX_VALUE;
+        Relay.ResumeAction action = Relay.decideResume(
+                networkAvailable, networkSwitched, link.online(), relay.connecting(), bgMs, inboundAgeMs);
+        switch (action) {
+            case OFFLINE -> relay.networkChanged(false, false, false);
+            case RECONNECT_SWITCHED -> {
+                interrupted(connection);
+                relay.networkChanged(true, true, currentNetworkLan);
+            }
+            case KEEP_ALIVE -> {
+                // Socket is online, network unchanged, brief background & recent inbound -> instant resume.
+                if (link.recovering()) settle();
+                return;
+            }
+            case PROBE -> {
+                link.verify();
+                relay.probe();
+            }
+            case WAIT_IN_FLIGHT -> {
+                // Already opening/authenticating on the same network; let the in-flight handshake finish.
+            }
+            case RESTART -> {
+                interrupted(connection);
+                relay.restart();
+            }
         }
         if (link.recovering()) watchRecovery();
         renderConnection();
@@ -273,13 +379,15 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     @Override protected void onStop() {
         foreground = false;
         stopped = true;
+        stoppedAtMs = SystemClock.elapsedRealtime();
+        if (relay != null) relay.setForeground(false);
         unregisterNetworkMonitor();
         main.removeCallbacks(recoveryTimeout);
         updates.stop(!hasPendingInput() && waiting.isEmpty() && link.idle() && saveResult == null);
         if (sessionCache != null && selected != null && index != null) {
-            sessionCache.scheduleSave(selected, index, indexRevision, currentEpochForCache(), chat != null ? chat.data : null);
+            sessionCache.scheduleSave(selected, index, indexRevision, currentEpochForCache(), () -> chat != null ? chat.data : null);
         }
-        main.postDelayed(suspend, 45000);
+        main.postDelayed(suspend, SUSPEND_DELAY_MS);
         super.onStop();
     }
 
@@ -291,6 +399,8 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         main.removeCallbacksAndMessages(null);
         if (relay != null) relay.close();
         if (chat != null) chat.dispose();
+        markwonPool.evictAll();
+        sharedMarkwon = null;
         sessionLru.clear();
         drafts.clear();
         super.onDestroy();
@@ -323,11 +433,63 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     }
 
     private void theme() {
+        boolean hadUi = ui != null;
+        boolean prevDark = hadUi && ui.dark;
         ui = new Ui(this);
+        if (!hadUi || prevDark != ui.dark) {
+            sharedMarkwon = null;
+            if (hadUi) markwonPool.evictAll();
+        }
         root.setBackgroundColor(ui.bg);
         if (nav != null) nav.refreshTheme();
         WindowCompat.getInsetsController(getWindow(), root).setAppearanceLightStatusBars(!ui.dark);
         WindowCompat.getInsetsController(getWindow(), root).setAppearanceLightNavigationBars(!ui.dark);
+    }
+
+    /** Shared theme-scoped Markwon parser reused across session switches to avoid re-initializing plugins. */
+    Markwon sharedMarkwon() {
+        if (sharedMarkwon != null && sharedMarkwonDark == ui.dark) return sharedMarkwon;
+        final int inlineCodeSize = Math.round(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_SP, 13.5f, getResources().getDisplayMetrics()));
+        final int quoteColor = ui.dark ? 0xFF4A4A4A : 0xFFD0D0D0;
+        sharedMarkwonDark = ui.dark;
+        sharedMarkwon = Markwon.builder(this)
+                .usePlugin(new AbstractMarkwonPlugin() {
+                    @Override public void configureConfiguration(MarkwonConfiguration.Builder builder) {
+                        builder.linkResolver((view, link) -> {
+                            Chat activeChat = currentChat();
+                            if (activeChat != null) activeChat.link(link);
+                        });
+                    }
+                    @Override public void configureTheme(MarkwonTheme.Builder builder) {
+                        builder.headingBreakHeight(0)
+                                .headingTextSizeMultipliers(new float[]{1.24f, 1.07f, 1.02f, 1.0f, 0.92f, 0.85f})
+                                .headingTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
+                                .codeBackgroundColor(ui.codeHeaderBg)
+                                .codeTextColor(ui.ink)
+                                .codeTypeface(Typeface.MONOSPACE)
+                                .codeTextSize(inlineCodeSize)
+                                .blockQuoteWidth(ui.dp(3))
+                                .blockQuoteColor(quoteColor)
+                                .blockMargin(ui.dp(12))
+                                .bulletWidth(ui.dp(5))
+                                .listItemColor(ui.textSecondary)
+                                .thematicBreakColor(ui.divider)
+                                .thematicBreakHeight(ui.dp(1))
+                                .linkColor(ui.accent);
+                    }
+                })
+                .usePlugin(TablePlugin.create(TableTheme.buildWithDefaults(this)
+                        .tableBorderColor(ui.hairline)
+                        .tableBorderWidth(ui.dp(1))
+                        .tableCellPadding(ui.dp(10))
+                        .tableHeaderRowBackgroundColor(ui.tableHeaderBg)
+                        .tableOddRowBackgroundColor(0)
+                        .tableEvenRowBackgroundColor(0)
+                        .build()))
+                .usePlugin(MovementMethodPlugin.create(TableAwareMovementMethod.create()))
+                .build();
+        return sharedMarkwon;
     }
 
     void onUpdateStateChanged() {
@@ -403,6 +565,8 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     }
 
     boolean pinnedSidebar() { return nav.pinned(); }
+    boolean isSidebarOpen() { return nav != null && nav.isOpen(); }
+    void onSidebarOpening() { if (inbox != null) inbox.flushPendingRender(); }
     void openSidebar() { nav.open(); }
     boolean closeSearch() { return inbox != null && inbox.closeSearch(); }
 
@@ -577,6 +741,10 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
     }
 
     private void use(Wire.Host host) {
+        use(host, null);
+    }
+
+    private void use(Wire.Host host, SessionCache.Snapshot preloaded) {
         tools.reset();
         if (selected != null && host != selected) {
             notificationHost = null;
@@ -594,6 +762,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         serverCaps = new JSONObject();
         indexRevision = 0;
         cachedIndexEpoch = "";
+        lastReadyEpoch = "";
         pickerSession = null;
         query = "";
         project = "";
@@ -605,29 +774,55 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         startup.select(host);
         if (host == null) { welcome(); return; }
         nav.close();
+        if (preloaded != null) {
+            hydrateFromCache(preloaded);
+        }
         sidebar();
-        newChat();
+        String restoreFile = preloaded != null ? preloaded.lastFile() : "";
+        CachedSession restored = !restoreFile.isEmpty() ? sessionLru.get(restoreFile) : null;
+        if (restored != null) {
+            currentSessionSeenInIndex = true;
+            show(restored.data(), restored.commandDetails());
+        } else {
+            newChat();
+        }
         connect();
-        // Hydrate sidebar & optional last-opened session from encrypted disk cache in background (<30ms).
-        if (sessionCache != null) {
+        // When switching hosts without preloaded cache, hydrate disk cache asynchronously.
+        if (preloaded == null && sessionCache != null) {
             sessionCache.load(host, cached -> {
                 if (isDestroyed() || selected != host || cached == null) return;
-                if (index == null && cached.index() != null) {
-                    index = cached.index();
-                    indexRevision = cached.revision();
-                    cachedIndexEpoch = cached.epoch();
-                    if (inbox != null) inbox.render();
-                }
-                if (cached.lastSnapshot() != null && !cached.lastFile().isEmpty()
-                        && !sessionLru.containsKey(cached.lastFile())) {
-                    JSONObject summary = findSummary(index, cached.lastFile());
-                    if (summary != null) {
-                        Conversation c = new Conversation(summary);
-                        c.snapshot(cached.lastSnapshot());
-                        sessionLru.put(cached.lastFile(), new CachedSession(c, new LinkedHashMap<>()));
-                    }
-                }
+                hydrateFromCache(cached);
+                if (inbox != null) inbox.render();
             });
+        }
+    }
+
+    private void hydrateFromCache(SessionCache.Snapshot cached) {
+        if (cached == null) return;
+        if (index == null && cached.index() != null) {
+            index = cached.index();
+            indexRevision = cached.revision();
+            cachedIndexEpoch = cached.epoch();
+        }
+        if (cached.snapshots() != null) {
+            for (Map.Entry<String, JSONObject> entry : cached.snapshots().entrySet()) {
+                String file = entry.getKey();
+                JSONObject snap = entry.getValue();
+                if (file == null || file.isEmpty() || snap == null || sessionLru.containsKey(file)) continue;
+                JSONObject summary = findSummary(index, file);
+                if (summary == null) summary = obj("file", file);
+                Conversation c = new Conversation(summary);
+                c.snapshot(snap);
+                sessionLru.put(file, new CachedSession(c, new LinkedHashMap<>()));
+            }
+        }
+        if (cached.lastSnapshot() != null && !cached.lastFile().isEmpty()
+                && !sessionLru.containsKey(cached.lastFile())) {
+            JSONObject summary = findSummary(index, cached.lastFile());
+            if (summary == null) summary = obj("file", cached.lastFile());
+            Conversation c = new Conversation(summary);
+            c.snapshot(cached.lastSnapshot());
+            sessionLru.put(cached.lastFile(), new CachedSession(c, new LinkedHashMap<>()));
         }
     }
 
@@ -823,6 +1018,8 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         if (selected == null) return;
         link.lost();
         if (relay == null) relay = new Relay(selected, this);
+        relay.setForeground(foreground);
+        relay.setLanAllowed(currentNetworkLan);
         relay.restart();
     }
 
@@ -866,9 +1063,12 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
                 if (prefModel != null) hints.put("preferredModel", prefModel);
                 if (!selected.preferredThinking.isEmpty()) hints.put("preferredThinking", selected.preferredThinking);
             }
-            if (relay != null && !relay.currentEpoch().isEmpty() && relay.currentLastSeq() > 0) {
+            if (relay != null && !relay.currentEpoch().isEmpty() && relay.currentLastSeq() >= 0) {
                 hints.put("lastEpoch", relay.currentEpoch());
                 hints.put("lastSeq", relay.currentLastSeq());
+            }
+            if (startup.hasLiveComposer() && relay != null && !relay.currentEpoch().isEmpty()) {
+                hints.put("composer", false);
             }
         } catch (JSONException ignored) {}
         return hints;
@@ -931,9 +1131,21 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         if (chat != null) chat.render(false);
     }
 
-    @Override public void refresh() {
+    @Override public void refresh() { refresh(false); }
+
+    void forceRefresh() { refresh(true); }
+
+    private void refresh(boolean forceFullIndex) {
         if (relay == null || !link.online()) return;
-        relay.send(obj("type", "request_index"));
+        JSONObject req = obj("type", "request_index");
+        String epoch = currentEpochForCache();
+        if (!forceFullIndex && index != null && indexRevision > 0 && !epoch.isEmpty()) {
+            try {
+                req.put("indexRevision", indexRevision);
+                req.put("lastEpoch", epoch);
+            } catch (JSONException ignored) {}
+        }
+        relay.send(req);
         if (chat != null && !chat.data.isPending()) relay.send(obj("type", "subscribe", "file", chat.data.file));
         else if (link.recovering()) settle();
     }
@@ -956,7 +1168,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         if (inbox != null) inbox.render();
         startup.index(index);
         if (sessionCache != null && selected != null) {
-            sessionCache.scheduleSave(selected, index, indexRevision, currentEpochForCache(), chat != null ? chat.data : null);
+            sessionCache.scheduleSave(selected, index, indexRevision, currentEpochForCache(), () -> chat != null ? chat.data : null);
         }
         if (chat != null) {
             chat.badge();
@@ -998,8 +1210,11 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         String file = payload.optString("file");
         switch (payload.optString("type")) {
             case "device_ready" -> {
+                String readyEpoch = payload.optString("epoch");
+                boolean sameEpoch = !readyEpoch.isEmpty() && readyEpoch.equals(lastReadyEpoch);
+                if (!readyEpoch.isEmpty()) lastReadyEpoch = readyEpoch;
                 tools.update(payload.optJSONObject("screen"));
-                startup.connected(payload.optJSONObject("composer"));
+                startup.connected(payload.optJSONObject("composer"), sameEpoch);
             }
             case "screen_state" -> tools.update(payload.optJSONObject("screen"));
             case "agent_status", "automation_result" -> {
@@ -1055,7 +1270,7 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
                     chat.snapshot(payload);
                     if (link.recovering()) settle();
                     if (sessionCache != null && selected != null && index != null && chat.data.ready) {
-                        sessionCache.scheduleSave(selected, index, indexRevision, currentEpochForCache(), chat.data);
+                        sessionCache.scheduleSave(selected, index, indexRevision, currentEpochForCache(), () -> chat != null ? chat.data : null);
                     }
                 }
             }
@@ -1233,13 +1448,15 @@ public final class MainActivity extends ComponentActivity implements Relay.Liste
         leaveChat(true);
         drafts.resume(selected, data.file);
         show(data, null);
-        startup.prepare(chat);
     }
 
     void newChatFromHere() {
         nav.close();
         newChat();
-        if (chat != null) chat.inputFocus();
+        if (chat != null) {
+            startup.prepare(chat);
+            chat.inputFocus();
+        }
     }
 
     List<String> projects() { return startup.projects(); }

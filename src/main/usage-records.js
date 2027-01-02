@@ -64,6 +64,13 @@ function calculateTokensPerSecond(outputTokens, firstTokenMs, totalDurationMs) {
   return (output * 1000) / (total - first);
 }
 
+function calculateOverallTokensPerSecond(outputTokens, totalDurationMs) {
+  const output = finiteNumber(outputTokens);
+  const total = optionalDuration(totalDurationMs);
+  if (output <= 0 || total == null || total <= 0) return null;
+  return (output * 1000) / total;
+}
+
 function usageShape(usage) {
   const u = usage || {};
   const input = finiteNumber(u.input);
@@ -307,6 +314,7 @@ module.exports = {
   CACHE_DROP_RATIO,
   compactUsage,
   calculateTokensPerSecond,
+  calculateOverallTokensPerSecond,
   compactRecordFingerprint,
   compactRecordId,
   compactSession,

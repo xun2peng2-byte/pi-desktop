@@ -64,6 +64,16 @@ function currentTranscriptViewMode() {
   return typeof transcriptPolicy === "function" ? (transcriptPolicy().mode || "standard") : "standard";
 }
 
+function currentTranscriptCacheKey() {
+  const policy = typeof transcriptPolicy === "function" ? transcriptPolicy() : null;
+  const mode = policy?.mode || "standard";
+  const collapseTiming = policy?.collapseTiming || "immediate";
+  const kernel = typeof activeKernel === "function"
+    ? activeKernel()
+    : (typeof state !== "undefined" ? (state.session?.backend || state.session?.model?.provider || "pi") : "pi");
+  return `${mode}|${collapseTiming}|${kernel}`;
+}
+
 function tryCacheCurrentChat() {
   if (!displayedChatFile || state.isStreaming || !state.history?.revision) return false;
   if (!els.chat || typeof els.chat.querySelector !== "function") return false;
@@ -82,6 +92,7 @@ function tryCacheCurrentChat() {
     file: displayedChatFile,
     revision: state.history.revision,
     transcriptMode: currentTranscriptViewMode(),
+    transcriptCacheKey: currentTranscriptCacheKey(),
     blocks: state.blocks,
     toolBlocks: state.toolBlocks,
     currentActivityGroup: state.currentActivityGroup,
@@ -102,7 +113,10 @@ function tryCacheCurrentChat() {
 function tryRestoreHotSession(file, history) {
   if (!file || !history || !history.revision || state.isStreaming) return false;
   const cached = hotSessionCache.get(file);
-  if (!cached || cached.revision !== history.revision || cached.transcriptMode !== currentTranscriptViewMode()) {
+  if (!cached
+      || cached.revision !== history.revision
+      || cached.transcriptMode !== currentTranscriptViewMode()
+      || cached.transcriptCacheKey !== currentTranscriptCacheKey()) {
     return false;
   }
   hotSessionCache.delete(file);
@@ -704,24 +718,88 @@ function rebuildChat() {
 
 // --- 历史消息 → 块 ------------------------------------------------------------
 
-function toolBlockFromCall(toolCall) {
-  return {
+function toolBlockFromCall(toolCall, startedAt = null) {
+  const block = {
     id: nextBlockId(),
     kind: "tool",
     toolCallId: toolCall.id,
     name: toolCall.name,
-    args: toolCall.arguments || {},
+    args: toolCall.arguments || toolCall.args || {},
     status: "waiting",
     output: "",
     details: null,
   };
+  const ts = typeof timestampMs === "function" ? timestampMs(startedAt ?? toolCall.startedAt ?? toolCall.timestamp) : null;
+  if (ts != null) block.startedAt = ts;
+  if (typeof toolCall.title === "string" && toolCall.title) block.title = toolCall.title;
+  if (typeof toolCall.toolKind === "string" && toolCall.toolKind) block.toolKind = toolCall.toolKind;
+  else if (typeof toolCall.kind === "string" && toolCall.kind) block.toolKind = toolCall.kind;
+  if (typeof toolCall.rawKind === "string" && toolCall.rawKind) block.rawKind = toolCall.rawKind;
+  if (typeof toolCall.target === "string" && toolCall.target) block.target = toolCall.target;
+  if (Array.isArray(toolCall.locations) && toolCall.locations.length) block.locations = toolCall.locations;
+  return block;
 }
 
-/** 只有思考的消息也要留下：思考行本身就是会话里可见的一步操作。 */
+function restoreToolResultMeta(toolBlock, message) {
+  if (!toolBlock || !message) return;
+  const details = (message.details && typeof message.details === "object") ? message.details : null;
+  if (message.args && typeof message.args === "object" && Object.keys(message.args).length) {
+    toolBlock.args = toolBlock.args && typeof toolBlock.args === "object"
+      ? { ...toolBlock.args, ...message.args }
+      : { ...message.args };
+  }
+  const title = message.title || details?.title;
+  if (typeof title === "string" && title) toolBlock.title = title;
+  const toolKind = message.toolKind || message.kind || details?.toolKind || details?.kind;
+  if (typeof toolKind === "string" && toolKind) toolBlock.toolKind = toolKind;
+  const rawKind = message.rawKind || details?.rawKind;
+  if (typeof rawKind === "string" && rawKind) toolBlock.rawKind = rawKind;
+  const target = message.target || details?.target;
+  if (typeof target === "string" && target) toolBlock.target = target;
+  const acpStatus = message.acpStatus || message.status || details?.acpStatus;
+  if (typeof acpStatus === "string" && acpStatus) toolBlock.acpStatus = acpStatus;
+  const locations = Array.isArray(message.locations) && message.locations.length
+    ? message.locations
+    : (Array.isArray(details?.locations) && details.locations.length ? details.locations : null);
+  if (locations) toolBlock.locations = locations;
+
+  const exitCode = message.exitCode ?? message.exit_code ?? details?.exitCode ?? details?.exit_code;
+  if (exitCode != null) toolBlock.exitCode = exitCode;
+
+  const endedAt = typeof timestampMs === "function" ? timestampMs(message.timestamp) : null;
+  const rawDurationMs = Number.isFinite(message.durationMs)
+    ? message.durationMs
+    : Number.isFinite(details?.durationMs) ? details.durationMs : null;
+  const rawDurationSec = Number.isFinite(message.duration)
+    ? message.duration
+    : Number.isFinite(details?.duration) ? details.duration : null;
+  if (rawDurationMs != null && rawDurationMs >= 0) {
+    toolBlock.duration = rawDurationMs / 1000;
+  } else if (rawDurationSec != null && rawDurationSec >= 0) {
+    toolBlock.duration = rawDurationSec;
+  } else if (endedAt != null && Number.isFinite(toolBlock.startedAt) && endedAt >= toolBlock.startedAt) {
+    toolBlock.duration = (endedAt - toolBlock.startedAt) / 1000;
+  }
+}
+
+function isAcpQuietThinkingSession() {
+  if (typeof isAcpThinkingSuppressed === "function") return isAcpThinkingSuppressed();
+  return typeof state !== "undefined" && (state.session?.backend === "antigravity-acp" || state.session?.model?.provider === "antigravity-acp");
+}
+
+/** 只有思考的消息也要留下：思考行本身就是会话里可见的一步操作（ACP 静默思考内核除外）。 */
 function messageHasThinking(message) {
+  if (isAcpQuietThinkingSession()) return false;
   const content = message && message.content;
   if (!Array.isArray(content)) return false;
-  return content.some((part) => part && part.type === "thinking" && !part.redacted && String(part.thinking || "").trim());
+  return content.some((part) => {
+    if (!part || part.type !== "thinking" || part.redacted) return false;
+    const raw = String(part.thinking || "");
+    const cleaned = typeof PiThinkingFilter !== "undefined" && typeof PiThinkingFilter.stripDcpTags === "function"
+      ? PiThinkingFilter.stripDcpTags(raw)
+      : raw;
+    return !!cleaned.trim();
+  });
 }
 
 function messageHasStructuredContent(message) {
@@ -731,6 +809,14 @@ function messageHasStructuredContent(message) {
 
 function assistantMessageVisible(message, { hasVisibleProse }) {
   return hasVisibleProse || messageHasThinking(message) || ["error", "aborted"].includes(message.stopReason) || messageHasStructuredContent(message);
+}
+
+/**
+ * 只有可见正文、错误/中断或结构化媒体内容才是工具批次的展示边界；
+ * 纯思考（thinking-only）或被抑制的空助手消息不拆断连续探索工具调用。
+ */
+function assistantClosesActivityGroup(message, { hasVisibleProse }) {
+  return !!hasVisibleProse || ["error", "aborted"].includes(message?.stopReason) || messageHasStructuredContent(message);
 }
 
 /** 空响应没有可删的块；只移除紧邻的中间错误，不能越过工具删掉正常说明。 */
@@ -750,7 +836,25 @@ function createBlocksFromMessages(messages, options = {}) {
   let activityGroup = null;
   // 按用户消息切段：每轮（提问 → 最终回答）的耗时/成本统计块锚在该轮用户消息之后，
   // 与实时路径的 runStats 位置一致（历史块以消息时间戳直接定格）
-  let turn = null; // { cost, startTs, lastTs, hasAssistant, anchorBlock, userBlock, lastStopReason }
+  let turn = null;
+  const makeTurn = (startTs, anchorBlock, userBlock) => ({
+    cost: 0,
+    startTs: startTs || null,
+    lastTs: null,
+    hasAssistant: false,
+    hadTools: false,
+    firstTokenMs: null,
+    llmDurationMs: 0,
+    lastStepTokPerSec: null,
+    inputTokens: 0,
+    outputTokens: 0,
+    totalTokens: 0,
+    anchorBlock,
+    userBlock,
+    lastStopReason: null,
+    sources: [],
+    lastProseAssistant: null,
+  });
   const ensureActivityGroup = (startedAt) => {
     if (activityGroup) return activityGroup;
     activityGroup = createActivityGroup(startedAt);
@@ -775,9 +879,19 @@ function createBlocksFromMessages(messages, options = {}) {
       cost: turn.cost,
       endedAt: turn.lastTs || turn.startTs || Date.now(),
       finalized: true,
+      hasTools: !!turn.hadTools,
       aborted: turn.lastStopReason === "aborted",
       error: turn.lastStopReason === "error",
     };
+    if (turn.firstTokenMs != null) statsBlock.firstTokenMs = turn.firstTokenMs;
+    if (turn.llmDurationMs > 0) {
+      statsBlock.llmDurationMs = turn.llmDurationMs;
+      statsBlock.durationMs = turn.llmDurationMs;
+    }
+    if (turn.lastStepTokPerSec != null) statsBlock.tokPerSec = turn.lastStepTokPerSec;
+    if (turn.inputTokens > 0) statsBlock.inputTokens = turn.inputTokens;
+    if (turn.outputTokens > 0) statsBlock.outputTokens = turn.outputTokens;
+    if (turn.totalTokens > 0) statsBlock.totalTokens = turn.totalTokens;
     blocks.splice(blocks.indexOf(turn.anchorBlock) + 1, 0, statsBlock);
     if (turn.userBlock) decorateCompletedTurnBlocks(blocks, turn.userBlock, { historical, isStreaming: !!options.isStreaming });
   };
@@ -809,7 +923,7 @@ function createBlocksFromMessages(messages, options = {}) {
         ts: message.timestamp || null,
       };
       blocks.push(userBlock);
-      turn = { cost: 0, startTs: message.timestamp || null, lastTs: null, hasAssistant: false, anchorBlock: userBlock, userBlock, lastStopReason: null, sources: [], lastProseAssistant: null };
+      turn = makeTurn(message.timestamp, userBlock, userBlock);
       continue;
     }
 
@@ -821,13 +935,33 @@ function createBlocksFromMessages(messages, options = {}) {
       }
       const hasVisibleProse = !!PiThinkingFilter.visibleMessageText(message).trim();
       const visible = assistantMessageVisible(message, { hasVisibleProse });
-      // GPT/Codex 常按“阶段说明 -> 工具批次 -> 下一段说明”输出。可见文本是自然的
-      // 展示边界；纯 toolCall assistant 消息则继续并入上一批，避免过度碎片化。
-      if (visible) {
+      const closesActivity = assistantClosesActivityGroup(message, { hasVisibleProse });
+      // GPT/Codex 常按“阶段说明 -> 工具批次 -> 下一段说明”输出。只有可见正文/终态/媒体
+      // 才是展示边界；纯思考或纯 toolCall 消息继续并入上一批，避免拆碎连续探索调用。
+      if (closesActivity) {
         if (activityGroup) activityGroup.closed = true;
         activityGroup = null;
       }
-      const block = visible
+      // 活动批次仍处于打开态时出现的纯思考过渡消息并入当前批次，避免落到后续 edit/bash 工具之后形成错位孤立「已思考」。
+      const absorbedIntoActivity = !!(visible && !closesActivity && activityGroup);
+      if (absorbedIntoActivity) {
+        const thinkingNote = (message.content || [])
+          .filter((part) => part && part.type === "thinking" && !part.redacted && String(part.thinking || "").trim())
+          .map((part) => String(part.thinking || "").trim())
+          .join("\n\n");
+        if (thinkingNote) (activityGroup.absorbedThinking ||= []).push(thinkingNote);
+      }
+      const stepFirstTokenMs = Number.isFinite(message.acpTiming?.firstTokenMs)
+        ? message.acpTiming.firstTokenMs
+        : Number.isFinite(message.firstTokenMs) ? message.firstTokenMs : null;
+      const stepStartTs = typeof timestampMs === "function" ? timestampMs(message.timestamp) : null;
+      const stepEndTs = typeof timestampMs === "function" ? timestampMs(message.__historyEndedAt) : null;
+      const stepDurationMs = Number.isFinite(message.acpTiming?.totalDurationMs)
+        ? message.acpTiming.totalDurationMs
+        : Number.isFinite(message.totalDurationMs)
+          ? message.totalDurationMs
+          : (stepStartTs != null && stepEndTs != null && stepEndTs >= stepStartTs ? stepEndTs - stepStartTs : null);
+      const block = visible && !absorbedIntoActivity
         ? {
             id: nextBlockId(),
             kind: "assistant",
@@ -835,23 +969,47 @@ function createBlocksFromMessages(messages, options = {}) {
             streaming: false,
             stopReason: message.stopReason,
             usage: message.usage,
+            ...(stepFirstTokenMs != null ? { firstTokenMs: stepFirstTokenMs } : {}),
+            ...(stepDurationMs != null ? { durationMs: stepDurationMs } : {}),
           }
         : null;
+      let stepTelemetry = null;
+      if (typeof window !== "undefined" && window.PiRunMetrics && typeof PiRunMetrics.getTurnTelemetry === "function") {
+        const probe = block || {
+          kind: "assistant",
+          message,
+          usage: message.usage,
+          ...(stepFirstTokenMs != null ? { firstTokenMs: stepFirstTokenMs } : {}),
+          ...(stepDurationMs != null ? { durationMs: stepDurationMs } : {}),
+        };
+        stepTelemetry = PiRunMetrics.getTurnTelemetry(probe);
+        if (block && stepTelemetry) block.runStats = stepTelemetry;
+      }
       if (block) blocks.push(block);
-      // 累计本轮成本与起止时间；切段时把统计块锚回该轮开头（用户消息之后）
-      if (!turn) turn = { cost: 0, startTs: message.timestamp || null, lastTs: null, hasAssistant: false, anchorBlock: block, userBlock: null, lastStopReason: null, sources: [], lastProseAssistant: null };
+      // 累计本轮成本、遥测与起止时间；切段时把统计块锚回该轮开头（用户消息之后）
+      if (!turn) turn = makeTurn(message.timestamp, block, null);
       if (!turn.anchorBlock && block) turn.anchorBlock = block;
       if (hasVisibleProse) turn.lastProseAssistant = block;
       turn.hasAssistant = true;
       turn.lastStopReason = message.stopReason || null;
+      if (stepFirstTokenMs != null && turn.firstTokenMs == null) turn.firstTokenMs = stepFirstTokenMs;
+      if (stepDurationMs != null && stepDurationMs > 0) turn.llmDurationMs += stepDurationMs;
+      if (stepTelemetry) {
+        if (stepTelemetry.tokPerSec != null) turn.lastStepTokPerSec = stepTelemetry.tokPerSec;
+        if (stepTelemetry.inputTokens != null) turn.inputTokens += stepTelemetry.inputTokens;
+        if (stepTelemetry.outputTokens != null) turn.outputTokens += stepTelemetry.outputTokens;
+        if (stepTelemetry.totalTokens != null) turn.totalTokens += stepTelemetry.totalTokens;
+      }
       if (message.__historyEndedAt != null || message.timestamp) turn.lastTs = message.__historyEndedAt ?? message.timestamp;
       const total = message.usage && message.usage.cost && message.usage.cost.total;
       if (total) turn.cost += total;
       for (const part of message.content || []) {
         if (part?.type !== "toolCall") continue;
-        const toolBlock = toolBlockFromCall(part);
+        turn.hadTools = true;
+        const toolBlock = toolBlockFromCall(part, message.timestamp);
         if (isPlanCardBlock(toolBlock)) {
           // 方案卡片单独一块；之后的工具调用另起一批
+          if (activityGroup) activityGroup.closed = true;
           activityGroup = null;
           blocks.push(toolBlock);
         } else {
@@ -863,6 +1021,7 @@ function createBlocksFromMessages(messages, options = {}) {
     }
 
     if (message.role === "toolResult") {
+      if (turn) turn.hadTools = true;
       let toolBlock = toolBlocks.get(message.toolCallId);
       if (!toolBlock) {
         toolBlock = {
@@ -870,7 +1029,7 @@ function createBlocksFromMessages(messages, options = {}) {
           kind: "tool",
           toolCallId: message.toolCallId,
           name: message.toolName || "tool",
-          args: message.args && typeof message.args === "object" ? message.args : {},
+          args: message.args && typeof message.args === "object" ? { ...message.args } : {},
           status: "done",
           output: "",
           details: null,
@@ -882,8 +1041,8 @@ function createBlocksFromMessages(messages, options = {}) {
       toolBlock.images = resultImages(message);
       toolBlock.details = message.details || null;
       toolBlock.status = message.isError || (toolBlock.details && toolBlock.details.error) ? "error" : "done";
-      toolBlock.exitCode = toolBlock.details && (toolBlock.details.exitCode ?? toolBlock.details.exit_code);
-      toolBlock.cancelled = !!(toolBlock.details && toolBlock.details.cancelled);
+      restoreToolResultMeta(toolBlock, message);
+      toolBlock.cancelled = !!(message.cancelled || (toolBlock.details && toolBlock.details.cancelled));
       toolBlock.outputLineCount = message.__outputLineCount || 0;
       toolBlock.lazyEntryId = message.__historyEntryId || null;
       if (window.IntelligentUI) IntelligentUI.replay(blocks, toolBlock);
@@ -902,6 +1061,7 @@ function createBlocksFromMessages(messages, options = {}) {
     }
 
     if (message.role === "bashExecution") {
+      if (turn) turn.hadTools = true;
       const failed = !!message.cancelled || (message.exitCode != null && message.exitCode !== 0);
       const toolBlock = {
         id: nextBlockId(),
@@ -918,6 +1078,8 @@ function createBlocksFromMessages(messages, options = {}) {
         fullOutputPath: message.fullOutputPath || null,
         details: null,
       };
+      if (Number.isFinite(message.durationMs) && message.durationMs >= 0) toolBlock.duration = message.durationMs / 1000;
+      else if (Number.isFinite(message.duration) && message.duration >= 0) toolBlock.duration = message.duration;
       attachToolToActivityGroup(ensureActivityGroup(message.timestamp), toolBlock, {
         startedAt: message.timestamp,
         endedAt: message.timestamp,
@@ -944,15 +1106,14 @@ function createBlocksFromMessages(messages, options = {}) {
     if (text) blocks.push({ id: nextBlockId(), kind: "notice", text, level: "" });
   }
   if (!options.partialEnd) flushTurn(!!options.historical);
-  // 重开会话也保留最近一轮的展示阶段；旧轮次不因切档而被当作运行中。
-  if (options.isStreaming) {
-    const lastUser = blocks.findLastIndex((block) => block.kind === "user");
-    for (const block of blocks.slice(lastUser + 1)) if (block.kind === "activity") block.presentationLive = true;
-  }
   for (const block of blocks) {
     if (block.kind === "activity" && block !== activityGroup) block.closed = true;
   }
   if (activityGroup && !options.isStreaming && !options.partialEnd) activityGroup.closed = true;
+  // 重开运行中会话时，只有尾部尚未关闭的活动批次保持 live 展示态，绝不把已结束的旧批次重新标成运行中。
+  if (options.isStreaming && activityGroup && !activityGroup.closed) {
+    activityGroup.presentationLive = true;
+  }
   return { blocks, toolBlocks, lastActivityGroup: activityGroup };
 }
 
@@ -1066,9 +1227,13 @@ function hydrateLiveTurn(liveTurn, { runId = null } = {}) {
     const hasVisibleProse = typeof PiThinkingFilter !== "undefined" && PiThinkingFilter?.visibleMessageText
       ? !!PiThinkingFilter.visibleMessageText(assistantMessage).trim()
       : assistantMessage.content.some((part) => part && part.type === "text" && String(part.text || "").trim());
+    const closesActivity = typeof assistantClosesActivityGroup === "function"
+      ? assistantClosesActivityGroup(assistantMessage, { hasVisibleProse })
+      : !!hasVisibleProse;
     if (!state.currentAssistant) {
-      if (typeof assistantMessageVisible === "function" && assistantMessageVisible(assistantMessage, { hasVisibleProse })) {
-        if (typeof closeCurrentActivityGroup === "function") closeCurrentActivityGroup();
+      if (typeof removePendingAssistantBlock === "function") removePendingAssistantBlock();
+      if (closesActivity && typeof closeCurrentActivityGroup === "function") {
+        closeCurrentActivityGroup();
       }
       const block = typeof newAssistantBlock === "function"
         ? newAssistantBlock(assistantMessage, true)
@@ -1076,9 +1241,7 @@ function hydrateLiveTurn(liveTurn, { runId = null } = {}) {
       block.runId = runId || state.request?.runId || null;
       block.status = "streaming";
       block.hasVisibleProse = hasVisibleProse;
-      if (typeof assistantMessageVisible === "function" && assistantMessageVisible(assistantMessage, { hasVisibleProse })) {
-        block.activityBoundaryApplied = true;
-      }
+      if (closesActivity) block.activityBoundaryApplied = true;
       state.currentAssistant = block;
       appendBlock(block);
       hydratedAny = true;
@@ -1099,6 +1262,9 @@ function hydrateLiveTurn(liveTurn, { runId = null } = {}) {
   }
 
   const activeTools = Array.isArray(liveTurn.activeTools) ? liveTurn.activeTools : [];
+  if (activeTools.length && typeof removePendingAssistantBlock === "function") {
+    removePendingAssistantBlock();
+  }
   for (const tool of activeTools) {
     if (!tool || typeof tool !== "object") continue;
     const toolCallId = tool.toolCallId || tool.id;
@@ -1128,6 +1294,14 @@ function hydrateLiveTurn(liveTurn, { runId = null } = {}) {
         details: partialDetails,
         streaming: false,
       };
+      if (typeof tool.title === "string" && tool.title) block.title = tool.title;
+      if (typeof tool.toolKind === "string" && tool.toolKind) block.toolKind = tool.toolKind;
+      else if (typeof tool.kind === "string" && tool.kind) block.toolKind = tool.kind;
+      if (typeof tool.rawKind === "string" && tool.rawKind) block.rawKind = tool.rawKind;
+      if (typeof tool.target === "string" && tool.target) block.target = tool.target;
+      if (typeof tool.status === "string" && tool.status) block.acpStatus = tool.status;
+      if (Array.isArray(tool.locations) && tool.locations.length) block.locations = tool.locations;
+      if (tool.exitCode != null) block.exitCode = tool.exitCode;
       state.toolBlocks.set(toolCallId, block);
       if (typeof isPlanCardBlock === "function" && isPlanCardBlock(block)) {
         if (typeof closeCurrentActivityGroup === "function") closeCurrentActivityGroup();
@@ -1143,6 +1317,14 @@ function hydrateLiveTurn(liveTurn, { runId = null } = {}) {
       if (!block.startedAt) block.startedAt = startedAt;
       if (partialOutput && !block.output) block.output = partialOutput;
       if (partialDetails && !block.details) block.details = partialDetails;
+      if (typeof tool.title === "string" && tool.title) block.title = tool.title;
+      if (typeof tool.toolKind === "string" && tool.toolKind) block.toolKind = tool.toolKind;
+      else if (typeof tool.kind === "string" && tool.kind) block.toolKind = tool.kind;
+      if (typeof tool.rawKind === "string" && tool.rawKind) block.rawKind = tool.rawKind;
+      if (typeof tool.target === "string" && tool.target) block.target = tool.target;
+      if (typeof tool.status === "string" && tool.status) block.acpStatus = tool.status;
+      if (Array.isArray(tool.locations) && tool.locations.length) block.locations = tool.locations;
+      if (tool.exitCode != null) block.exitCode = tool.exitCode;
       rerenderBlock(block, { scroll: false });
       hydratedAny = true;
     }

@@ -89,7 +89,7 @@ async function encryptPayloadWithSize(key, payload, random = randomBytes, option
   let aad = ASSOCIATED_DATA_V1;
   let toEncrypt = rawPlain;
   if (options && options.compress === true && rawPlain.byteLength > COMPRESS_MIN_BYTES) {
-    const deflated = zlib.deflateRawSync(rawPlain);
+    const deflated = zlib.deflateRawSync(rawPlain, { level: zlib.constants.Z_BEST_SPEED });
     if (deflated.byteLength < rawPlain.byteLength) {
       version = 2;
       aad = ASSOCIATED_DATA_V2;

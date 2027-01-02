@@ -46,7 +46,7 @@ function commandLabel(name, args) {
   }
   if (!COMMANDS.has(tool)) return "";
   if (tool.startsWith("test_")) return "运行测试与检查";
-  const cmd = String(args?.command || args?.cmd || "").trim();
+  const cmd = String(args?.command || args?.cmd || args?.CommandLine || "").trim();
   if (/^(?:npm|pnpm|yarn|node|npx|bun|pytest|cargo|gradlew|\.?[\\/]*gradlew\.bat)\b.*\b(?:test\w*|pytest|lint\w*|check)\b/i.test(cmd)) return "运行测试与检查";
   if (/^(?:npm|pnpm|yarn|cargo|gradlew|\.?[\\/]*gradlew\.bat)\b.*\b(?:build\w*|assemble\w*|pack|release)\b/i.test(cmd)) return "编译与打包";
   if (/^git\s/i.test(cmd)) return "Git 操作";
@@ -83,7 +83,7 @@ class CommandDetails {
     const tool = activityToolName({ name: toolName || row.toolName });
     const shell = COMMANDS.has(tool);
     const nextLabel = commandLabel(toolName || row.toolName, args);
-    const nextCommand = clean(shell ? args.command || args.cmd : args.action, 1024);
+    const nextCommand = clean(shell ? args.command || args.cmd || args.CommandLine : args.action, 1024);
     let changed = false;
     if (nextCommand && nextCommand !== row.command) {
       row.command = nextCommand;
@@ -108,7 +108,7 @@ class CommandDetails {
     const action = args?.action;
     const row = {
       ref: randomUUID(), label, toolName: name, time, running: !completed, revision: 0, failed: false,
-      command: clean(shell ? args?.command || args?.cmd : action, 1024),
+      command: clean(shell ? args?.command || args?.cmd || args?.CommandLine : action, 1024),
       outputAllowed: shell || (tool === "browser" ? BROWSER_LOGS.has(action) && !args?.includeBody : action !== "inspect"),
       canPreview: !shell && action === "screenshot",
     };

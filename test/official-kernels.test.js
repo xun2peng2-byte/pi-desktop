@@ -162,6 +162,7 @@ test("only subscribed mobile sessions send transcript content and abort clears r
   });
   remote.pairing={};remote.mobileCount=1;
   remote.publish=async v=>{received.push(v);return 1};
+  remote.deliver=async v=>{received.push(v);return true};
   t.after(()=>remote.shutdown());
   await manager.connectProject(root);
   const active=manager.activeChannel().sessionFile;
@@ -715,6 +716,7 @@ test("phone bridge scopes commands to active, remote draft, or known disk sessio
     readOlderPage:(file,cursor)=>({messages:[{role:"assistant",content:"before"}],cursor,hasMore:false}),
   });
   remote.publish=async payload=>{out.push(payload);return 1};
+  remote.deliver=async payload=>{out.push(payload);return true};
   remote.pairing={};
   t.after(()=>remote.shutdown());
   await remote.handlePayload({type:"command",command:{type:"new_session",cwd:"p"}});

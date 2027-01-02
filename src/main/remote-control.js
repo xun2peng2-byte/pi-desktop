@@ -18,7 +18,7 @@ const { readUsage } = require("./remote-usage");
 const { RemoteUploads } = require("./remote-uploads");
 const { CommandDetails } = require("./remote-debug");
 const { errorText } = require("./error-text");
-const { mobilePage, mobileEvent, mobileTurnPhase, remoteBundle, remoteSettings, appendMobileEvent } = require("./remote-view");
+const { mobilePage, mobileEvent, mobileTurnPhase, publicModel, remoteBundle, remoteSettings, appendMobileEvent } = require("./remote-view");
 const { isLocalLookup } = require("../renderer/tool-visibility");
 
 // Only the fallback without secure storage has a time limit. Persisted pairings
@@ -26,12 +26,18 @@ const { isLocalLookup } = require("../renderer/tool-visibility");
 const SESSION_ONLY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const RECONNECT_BASE_MS = 1000;
 const RECONNECT_MAX_MS = 30000;
-const HEARTBEAT_MS = 25000;
+const HEARTBEAT_MS = 20000;
+const PONG_TIMEOUT_MS = 8000;
 const RESUME_PROBE_MS = 2000;
-// 事件合并窗口：首包 0ms 立即刷出，连续流式 delta 在此窗口内合并加密发送。
-const BATCH_WINDOW_MS = 30;
-// 会话清单合并窗口：状态抖动不至于每次都全量重发清单。
+// 事件合并窗口：首包通过 setImmediate 0ms 立即刷出，连续流式 delta 按 16ms 帧率窗口合并加密发送。
+const BATCH_WINDOW_MS = 16;
+// 会话清单合并窗口：状态切换快速推送，流式预览文本抖动合并防刷屏。
+const INDEX_FAST_MS = 20;
 const INDEX_WINDOW_MS = 250;
+const BULK_BACKPRESSURE_BYTES = 256 * 1024;
+const BULK_BACKPRESSURE_POLL_MS = 10;
+const BULK_BACKPRESSURE_MAX_WAIT_MS = 2000;
+const OUTBOX_LIVE = Symbol("inOutbox");
 const SESSION_ID_BYTES = 18;
 const MAX_USAGE_LOCAL_ID = 64;
 const MAX_CLIENT_MSG_ID_CHARS = 128;
@@ -41,6 +47,9 @@ const MAX_SEEN_MESSAGE_IDS = 1024;
 // 断线续传窗口：保留最近 N 个已发布载荷，手机凭 lastSeq 补齐，超窗则全量快照。
 const OUTBOX_LIMIT = 1000;
 const OUTBOX_BYTES = 12 * 1024 * 1024;
+// 短暂切屏断线期间保留近期关注会话的 outbox 缓冲窗口，避免回屏重连被迫回退全量快照。
+const RECENT_WATCH_GRACE_MS = 90 * 1000;
+const MAX_RECENT_WATCH_FILES = 32;
 const THINKING_CAP_BYTES = 24 * 1024;
 const PROTOCOL_VERSION = 3;
 const NOTIFY_SETTLED_MIN_MS = 60 * 1000;
@@ -296,7 +305,11 @@ class RemoteControlManager {
     this.getKernels = options.getKernels || null;
     this.getAcpCache = options.getAcpCache || null;
     this.navCacheTtlMs = Number.isFinite(options.navCacheTtlMs) && options.navCacheTtlMs > 0 ? options.navCacheTtlMs : 0;
+    this.recentWatchGraceMs = Number.isFinite(options.recentWatchGraceMs) && options.recentWatchGraceMs >= 0
+      ? options.recentWatchGraceMs
+      : RECENT_WATCH_GRACE_MS;
     this.navCache = null;
+    this.navInflight = null;
     this.readOlderPage = options.readOlderPage;
     this.queryUsage = options.queryUsage;
     this.uploads = options.attachmentRoot ? new RemoteUploads(options.attachmentRoot) : null;
@@ -330,6 +343,7 @@ class RemoteControlManager {
     // qrcode（连同 pngjs）加载约 10 ms，只有展示配对二维码时才需要。
     this.qrcode = options.qrcode || null;
     this.now = options.now || Date.now;
+    this.customTimers = !!(options.setTimeout || options.clearTimeout);
     this.setTimeout = options.setTimeout || setTimeout;
     this.clearTimeout = options.clearTimeout || clearTimeout;
     const stored = this.configStore.read().remoteControl || {};
@@ -347,14 +361,19 @@ class RemoteControlManager {
     this.pairingRevision = 0;
     this.sockets = new Map();
     this.socketMeta = new Map();
+    this.lastRelaySeqByUrl = new Map();
     this.reconnectTimer = null;
     this.reconnectAttempt = 0;
     this.batchTimer = null;
     this.batchImmediate = false;
     this.lastBatchFlushAt = 0;
     this.deviceBatchTimer = null;
+    this.deviceBatchImmediate = false;
+    this.lastDeviceBatchFlushAt = 0;
     this.indexTimer = null;
+    this.indexImmediate = false;
     this.heartbeatTimer = null;
+    this.pongTimer = null;
     this.resumeProbeTimer = null;
     this.batch = new Map();
     this.deviceBatch = new Map();
@@ -387,6 +406,8 @@ class RemoteControlManager {
     this.unwatchedFileTick = new Map();
     this.deviceSyncedTick = new Map();
     this.deviceFileSyncedTick = new Map();
+    this.recentWatchExpiry = new Map();
+    this.recentWatchTimer = null;
   }
 
   registerIpc(ipcMain) {
@@ -442,7 +463,7 @@ class RemoteControlManager {
       const key = JSON.stringify(screen);
       if (key === this.lastScreenKey) return;
       this.lastScreenKey = key;
-      this.publish({ type: "screen_state", screen }).catch(error => this.onError(error));
+      this.deliver({ type: "screen_state", screen }, { ephemeral: true }).catch(error => this.onError(error));
     }
   }
 
@@ -714,8 +735,12 @@ class RemoteControlManager {
     this.unwatchedFileTick.clear();
     this.deviceSyncedTick.clear();
     this.deviceFileSyncedTick.clear();
+    this.clearTimer("recentWatchTimer");
+    this.recentWatchExpiry.clear();
     this.deviceBatch.clear();
+    this.lastRelaySeqByUrl.clear();
     this.navCache = null;
+    this.navInflight = null;
     this.persist();
     this.updatePower();
     this.connectAll();
@@ -751,14 +776,21 @@ class RemoteControlManager {
     this.clearTimer("deviceBatchTimer");
     this.clearTimer("indexTimer");
     this.clearTimer("heartbeatTimer");
+    this.clearTimer("pongTimer");
     this.clearTimer("resumeProbeTimer");
-    this.closeSockets();
     this.pairing = null;
+    this.closeSockets();
+    this.clearTimer("recentWatchTimer");
+    this.recentWatchExpiry.clear();
     this.updatePower({ wake: true });
     this.commandDetails.clear();
     this.mobileCount = 0;
     this.batch.clear();
     this.deviceBatch.clear();
+    this.lastRelaySeqByUrl.clear();
+    this.batchImmediate = false;
+    this.deviceBatchImmediate = false;
+    this.indexImmediate = false;
     this.outbox = [];
     this.bufferBytes = 0;
     this.seq = 0;
@@ -774,7 +806,9 @@ class RemoteControlManager {
     this.unwatchedFileTick.clear();
     this.deviceSyncedTick.clear();
     this.deviceFileSyncedTick.clear();
+    this.recentWatchExpiry.clear();
     this.navCache = null;
+    this.navInflight = null;
     this.pendingUi.clear();
     this.seenMessageIds.clear();
     this.lastError = "";
@@ -785,7 +819,10 @@ class RemoteControlManager {
   }
 
   clearTimer(name) {
-    if (this[name]) this.clearTimeout(this[name]);
+    const timer = this[name];
+    if (!timer) return;
+    if (timer.__immediate && typeof clearImmediate === "function") clearImmediate(timer.handle);
+    else this.clearTimeout(timer);
     this[name] = null;
   }
 
@@ -793,6 +830,17 @@ class RemoteControlManager {
     const timer = this.setTimeout(callback, ms);
     if (timer && typeof timer.unref === "function") timer.unref();
     return timer;
+  }
+
+  laterImmediate(callback) {
+    if (!this.customTimers && typeof setImmediate === "function") {
+      // Do NOT call .unref() on setImmediate: libuv only forces a 0ms poll timeout
+      // when immediate_ref_count > 0; unref'd immediates can stall in epoll/IOCP
+      // until an unrelated timer or socket event wakes the loop!
+      const handle = setImmediate(callback);
+      return { __immediate: true, handle };
+    }
+    return this.later(0, callback);
   }
 
   closeSockets() {
@@ -820,7 +868,7 @@ class RemoteControlManager {
     try {
       const socket = new this.WebSocket(url);
       this.sockets.set(url, socket);
-      this.socketMeta.set(url, { lastRelaySeq: 0, alive: false, mobileCount: 0 });
+      this.socketMeta.set(url, { lastRelaySeq: this.lastRelaySeqByUrl.get(url) || 0, alive: false, mobileCount: 0 });
       listen(socket, "open", () => this.onOpen(url, socket));
       listen(socket, "message", (event) => this.onSocketMessage(url, socket, socketData(event)).catch((error) => this.onError(error)));
       listen(socket, "close", () => this.onClose(url, socket));
@@ -883,17 +931,34 @@ class RemoteControlManager {
       if (!this.pairing) return;
       if (this.expired()) return this.stopPairing();
       if (!this.sockets.size) this.connectAll();
+      const probed = [];
       for (const [url, socket] of [...this.sockets.entries()]) {
         if (!socketOpen(socket)) continue;
         const meta = this.socketMeta.get(url);
         if (meta && meta.alive === false) {
-          // 上一轮心跳未收到 pong：判定半开僵尸连接，强制关闭并触发退避重连
+          // 上一轮心跳未收到响应：判定半开僵尸连接，强制关闭并触发退避重连
           try { if (typeof socket.close === "function") socket.close(); } catch { /* ignore */ }
           this.onClose(url, socket);
           continue;
         }
         if (meta) meta.alive = false;
         this.sendTo(url, { type: "ping" });
+        probed.push([url, socket]);
+      }
+      if (probed.length) {
+        this.clearTimer("pongTimer");
+        this.pongTimer = this.later(PONG_TIMEOUT_MS, () => {
+          this.pongTimer = null;
+          if (!this.pairing) return;
+          for (const [url, socket] of probed) {
+            if (this.sockets.get(url) !== socket) continue;
+            const meta = this.socketMeta.get(url);
+            if (meta && meta.alive === false) {
+              try { if (typeof socket.close === "function") socket.close(); } catch { /* ignore */ }
+              this.onClose(url, socket);
+            }
+          }
+        });
       }
       this.ensureHeartbeat();
     }, HEARTBEAT_MS);
@@ -904,6 +969,7 @@ class RemoteControlManager {
     const was = this.mobileCount > 0;
     this.mobileCount = [...this.socketMeta.values()].reduce((sum, meta) => sum + (meta.mobileCount || 0), 0);
     if (!this.mobileCount) {
+      this.rememberRecentWatchesFromSubs();
       this.deviceSubs.clear();
       this.deviceCaps.clear();
       this.lightSettingsDevices.clear();
@@ -921,23 +987,38 @@ class RemoteControlManager {
     return this.refreshPresence();
   }
 
-  sendTo(url, payload) {
+  sendRawTo(url, raw) {
     const socket = this.sockets.get(url);
     if (!socketOpen(socket)) return false;
     try {
-      socket.send(JSON.stringify(payload));
+      socket.send(raw);
       return true;
     } catch {
       return false;
     }
   }
 
-  broadcastPlain(payload, { onlyWithMobile = false } = {}) {
-    const filter = onlyWithMobile && this.mobileCount > 0 && this.sockets.size > 1;
+  sendTo(url, payload) {
+    return this.sendRawTo(url, JSON.stringify(payload));
+  }
+
+  targetUrlsFor({ onlyWithMobile = false, toDeviceId = "" } = {}) {
+    const urls = [...this.sockets.keys()];
+    if (toDeviceId && urls.length > 1) {
+      const targeted = urls.filter((url) => this.socketMeta.get(url)?.phones?.has(toDeviceId));
+      if (targeted.length) return targeted;
+    }
+    const filter = onlyWithMobile && this.mobileCount > 0 && urls.length > 1;
+    return filter ? urls.filter((url) => this.socketMeta.get(url)?.mobileCount > 0) : urls;
+  }
+
+  broadcastPlain(payload, { onlyWithMobile = false, toDeviceId = "" } = {}) {
+    const urls = this.targetUrlsFor({ onlyWithMobile, toDeviceId });
+    if (!urls.length) return 0;
+    const raw = JSON.stringify(payload);
     let sent = 0;
-    for (const url of this.sockets.keys()) {
-      if (filter && !(this.socketMeta.get(url)?.mobileCount > 0)) continue;
-      if (this.sendTo(url, payload)) sent += 1;
+    for (const url of urls) {
+      if (this.sendRawTo(url, raw)) sent += 1;
     }
     return sent;
   }
@@ -956,13 +1037,13 @@ class RemoteControlManager {
     } catch {
       return;
     }
+    const liveMeta = this.socketMeta.get(url);
+    if (liveMeta) liveMeta.alive = true;
     if (message.type === "ping") {
       this.sendTo(url, { type: "pong" });
       return;
     }
     if (message.type === "pong") {
-      const meta = this.socketMeta.get(url);
-      if (meta) meta.alive = true;
       return;
     }
     if (message.type === "peer" && message.role === "mobile") {
@@ -1019,6 +1100,8 @@ class RemoteControlManager {
   noteRelaySeq(url, relaySeq) {
     const meta = this.socketMeta.get(url);
     if (meta && relaySeq > meta.lastRelaySeq) meta.lastRelaySeq = relaySeq;
+    const prev = this.lastRelaySeqByUrl.get(url) || 0;
+    if (relaySeq > prev) this.lastRelaySeqByUrl.set(url, relaySeq);
   }
 
   async handleEnvelope(envelope) {
@@ -1067,15 +1150,29 @@ class RemoteControlManager {
   }
 
   canCompress(toDeviceId, payload) {
-    if (!payload || ["device_ready", "device_rejected", "revoked"].includes(payload.type)) return false;
+    if (!payload || ["device_rejected", "revoked"].includes(payload.type)) return false;
     if (toDeviceId) return this.deviceCaps.get(toDeviceId)?.compress === "deflate";
     return this.allConnectedDevicesSupport("compress", "deflate");
+  }
+
+  async waitForBulkDrain(toDeviceId, pairing) {
+    const deadline = this.now() + BULK_BACKPRESSURE_MAX_WAIT_MS;
+    while (this.pairing === pairing && this.now() < deadline) {
+      const urls = this.targetUrlsFor({ onlyWithMobile: true, toDeviceId });
+      const congested = urls.some((url) => {
+        const socket = this.sockets.get(url);
+        return socketOpen(socket) && typeof socket.bufferedAmount === "number" && socket.bufferedAmount > BULK_BACKPRESSURE_BYTES;
+      });
+      if (!congested) return;
+      await new Promise((resolve) => this.setTimeout(resolve, BULK_BACKPRESSURE_POLL_MS));
+    }
   }
 
   async deliver(payload, options = null) {
     const pairing = this.pairing;
     if (!pairing) return false;
     const toDeviceId = options?.toDeviceId || (payload.ephemeral && payload.deviceId ? payload.deviceId : "");
+    const ephemeral = options?.ephemeral === true || payload.ephemeral === true || options?.bulk === true;
     const compress = options?.compress ?? this.canCompress(toDeviceId, payload);
     const bulk = options?.bulk === true;
     // Keep seq order on the main lane while isolating large ephemeral file transfers on the bulk lane.
@@ -1085,7 +1182,14 @@ class RemoteControlManager {
       const { envelope, plainBytes } = await encryptPayloadWithSize(pairing.key, payload, this.randomBytes, { compress });
       if (typeof options?.onSize === "function") options.onSize(plainBytes);
       if (this.pairing !== pairing) return false;
-      return this.broadcastPlain({ type: "data", data: envelope, ...(toDeviceId ? { toDeviceId } : {}) }, { onlyWithMobile: true });
+      if (bulk) await this.waitForBulkDrain(toDeviceId, pairing);
+      if (this.pairing !== pairing) return false;
+      return this.broadcastPlain({
+        type: "data",
+        data: envelope,
+        ...(toDeviceId ? { toDeviceId } : {}),
+        ...(ephemeral ? { ephemeral: true } : {}),
+      }, { onlyWithMobile: true, toDeviceId });
     });
     this[lane] = sent.catch(() => {});
     return sent;
@@ -1094,6 +1198,7 @@ class RemoteControlManager {
   trimOutbox() {
     while (this.outbox.length > OUTBOX_LIMIT || this.bufferBytes > OUTBOX_BYTES) {
       const removed = this.outbox.shift();
+      if (removed) removed[OUTBOX_LIVE] = false;
       this.bufferBytes -= (removed && removed.outboxBytes) || 0;
     }
   }
@@ -1102,25 +1207,27 @@ class RemoteControlManager {
     if (!this.pairing) return 0;
     this.seq += 1;
     const versioned = { ...payload, seq: this.seq, epoch: this.epoch };
-    if (versioned.type === "screen_state") {
-      for (let i = this.outbox.length - 1; i >= 0; i -= 1) {
-        if (this.outbox[i]?.type === "screen_state") {
-          this.bufferBytes -= this.outbox[i].outboxBytes || 0;
-          this.outbox.splice(i, 1);
-        }
-      }
-    }
     let trackedBytes = 0;
     Object.defineProperty(versioned, "outboxBytes", {
       get: () => trackedBytes,
       set: (value) => { trackedBytes = value; },
     });
+    versioned[OUTBOX_LIVE] = true;
     this.outbox.push(versioned);
     this.trimOutbox();
+    if (options?.bufferOnly) {
+      const bytes = Buffer.byteLength(JSON.stringify(versioned), "utf8");
+      if (versioned[OUTBOX_LIVE]) {
+        versioned.outboxBytes = bytes;
+        this.bufferBytes += bytes;
+        this.trimOutbox();
+      }
+      return versioned.seq;
+    }
     await this.deliver(versioned, {
       ...options,
       onSize: (bytes) => {
-        if (!this.outbox.includes(versioned)) return;
+        if (!versioned[OUTBOX_LIVE]) return;
         versioned.outboxBytes = bytes;
         this.bufferBytes += bytes;
         this.trimOutbox();
@@ -1164,7 +1271,73 @@ class RemoteControlManager {
     return devices;
   }
 
+  pruneRecentWatches() {
+    this.clearTimer("recentWatchTimer");
+    if (!this.recentWatchExpiry.size) return;
+    const current = this.now();
+    let nextExpiry = Infinity;
+    for (const [file, entry] of [...this.recentWatchExpiry.entries()]) {
+      if (!entry || current >= entry.expiresAt) this.recentWatchExpiry.delete(file);
+      else if (entry.expiresAt < nextExpiry) nextExpiry = entry.expiresAt;
+    }
+    if (Number.isFinite(nextExpiry) && this.pairing) {
+      const delay = Math.max(1, nextExpiry - current);
+      this.recentWatchTimer = this.later(delay, () => this.pruneRecentWatches());
+    }
+  }
+
+  rememberRecentWatch(file, caps = null) {
+    if (!file || !this.pairing || this.recentWatchGraceMs <= 0) return;
+    const current = this.now();
+    for (const [key, entry] of [...this.recentWatchExpiry.entries()]) {
+      if (!entry || current >= entry.expiresAt) this.recentWatchExpiry.delete(key);
+    }
+    const existing = this.recentWatchExpiry.get(file);
+    this.recentWatchExpiry.delete(file);
+    this.recentWatchExpiry.set(file, {
+      expiresAt: current + this.recentWatchGraceMs,
+      turnPhase: caps ? caps.turnPhase === true : existing?.turnPhase === true,
+      lightEvents: caps ? caps.lightEvents === true : existing?.lightEvents === true,
+    });
+    while (this.recentWatchExpiry.size > MAX_RECENT_WATCH_FILES) {
+      this.recentWatchExpiry.delete(this.recentWatchExpiry.keys().next().value);
+    }
+    if (!this.recentWatchTimer) {
+      const first = this.recentWatchExpiry.values().next().value;
+      if (first) {
+        this.recentWatchTimer = this.later(Math.max(1, first.expiresAt - current), () => this.pruneRecentWatches());
+      }
+    }
+  }
+
+  rememberRecentWatchesFromSubs(deviceId = "") {
+    if (this.recentWatchGraceMs <= 0) return;
+    if (deviceId) {
+      const set = this.deviceSubs.get(deviceId);
+      if (!set || !set.size) return;
+      const caps = this.deviceCaps.get(deviceId) || null;
+      for (const file of set) this.rememberRecentWatch(file, caps);
+      return;
+    }
+    for (const [id, set] of this.deviceSubs.entries()) {
+      const caps = this.deviceCaps.get(id) || null;
+      for (const file of set) this.rememberRecentWatch(file, caps);
+    }
+  }
+
+  isRecentlyWatched(file) {
+    if (!file) return false;
+    const entry = this.recentWatchExpiry.get(file);
+    if (!entry) return false;
+    if (this.now() >= entry.expiresAt) {
+      this.recentWatchExpiry.delete(file);
+      return false;
+    }
+    return true;
+  }
+
   dropDevice(deviceId) {
+    this.rememberRecentWatchesFromSubs(deviceId);
     this.uploads?.cancel(deviceId);
     this.deviceCaps.delete(deviceId);
     this.lightSettingsDevices.delete(deviceId);
@@ -1211,6 +1384,7 @@ class RemoteControlManager {
       if (typeof file === "string" && file) {
         this.sessionIndex.forget(file);
         this.unwatchedFileTick.delete(file);
+        this.recentWatchExpiry.delete(file);
         this.turnState.delete(file);
         for (const [deviceId, set] of this.deviceSubs.entries()) {
           if (set.delete(file)) this.uploads?.cancel(deviceId, file);
@@ -1229,17 +1403,39 @@ class RemoteControlManager {
     this.navCache = null;
   }
 
+  patchNavCache(file, { title, backend } = {}) {
+    if (!file || !this.navCache?.value?.sessions) return false;
+    const item = this.navCache.value.sessions.find((s) => s.file === file);
+    if (!item) return false;
+    if (typeof title === "string" && title.trim()) {
+      item.name = title.trim();
+      item.title = title.trim();
+    }
+    if (typeof backend === "string" && backend) item.backend = backend;
+    return true;
+  }
+
   async readNavigation({ force = false } = {}) {
     if (!this.getNavigation) return safeNavigation(null);
     if (!force && this.navCacheTtlMs > 0 && this.navCache && (this.now() - this.navCache.at) < this.navCacheTtlMs) {
       return this.navCache.value;
     }
-    const value = safeNavigation(await this.getNavigation());
-    if (this.navCacheTtlMs > 0) this.navCache = { at: this.now(), value };
-    return value;
+    if (!force && this.navInflight) return this.navInflight;
+    const task = Promise.resolve()
+      .then(() => this.getNavigation())
+      .then((raw) => {
+        const value = safeNavigation(raw);
+        if (this.navCacheTtlMs > 0) this.navCache = { at: this.now(), value };
+        return value;
+      })
+      .finally(() => {
+        if (this.navInflight === task) this.navInflight = null;
+      });
+    this.navInflight = task;
+    return task;
   }
 
-  async buildIndex({ forceNav = false } = {}) {
+  async buildIndexWithDiff({ forceNav = false } = {}) {
     const navigation = await this.readNavigation({ force: forceNav });
     const channels = this.channelStates() || [];
     this.sessionIndex.syncAttention(this.pendingUiByFile() || new Map());
@@ -1255,13 +1451,16 @@ class RemoteControlManager {
     } else {
       built.revision = this.indexRevision;
     }
-    return built;
+    return { index: built, diff };
+  }
+
+  async buildIndex({ forceNav = false } = {}) {
+    return (await this.buildIndexWithDiff({ forceNav })).index;
   }
 
   async publishIndex({ full = true, forceNav = false, clientRevision = null, deviceId = "" } = {}) {
     if (!this.pairing) return 0;
-    const index = await this.buildIndex({ forceNav });
-    const diff = diffSessionIndex(this.lastPublishedIndex, index);
+    const { index, diff } = await this.buildIndexWithDiff({ forceNav });
     if (!this.lastPublishedIndex || diff.changed) {
       this.indexRevision += 1;
       index.revision = this.indexRevision;
@@ -1276,7 +1475,7 @@ class RemoteControlManager {
         ephemeral: true,
         revision: index.revision,
         deviceId,
-      }, { toDeviceId: deviceId });
+      }, { toDeviceId: deviceId, ephemeral: true });
       return 0;
     }
     if (!full && this.lastPublishedIndex && !diff.changed) return 0;
@@ -1284,13 +1483,32 @@ class RemoteControlManager {
     if (!full && diff.delta && this.allConnectedDevicesSupport("deltaIndex", true)) {
       return this.publish({ type: "session_index_delta", ...diff.delta });
     }
-    return this.publish({ type: "session_index", index });
+    if (full && deviceId) {
+      await this.deliver({
+        type: "session_index",
+        index,
+        ephemeral: true,
+        deviceId,
+        epoch: this.epoch,
+      }, { toDeviceId: deviceId, ephemeral: true });
+      return 0;
+    }
+    return this.publish({ type: "session_index", index }, { ephemeral: true });
   }
 
-  scheduleIndex() {
-    if (this.indexTimer || !this.pairing || !this.mobileCount) return;
-    this.indexTimer = this.later(INDEX_WINDOW_MS, () => {
+  scheduleIndex({ immediate = false } = {}) {
+    if (!this.pairing || !this.mobileCount) return;
+    if (this.indexTimer) {
+      if (immediate && !this.indexImmediate) {
+        this.clearTimer("indexTimer");
+      } else {
+        return;
+      }
+    }
+    this.indexImmediate = immediate;
+    this.indexTimer = this.later(immediate ? INDEX_FAST_MS : INDEX_WINDOW_MS, () => {
       this.indexTimer = null;
+      this.indexImmediate = false;
       if (!this.mobileCount) return;
       this.publishIndex({ full: false, forceNav: false }).catch((error) => this.onError(error));
     });
@@ -1315,7 +1533,19 @@ class RemoteControlManager {
     } catch (failure) {
       error = messageOf(failure);
     }
-    return this.publish(this.snapshotPayload(file, bundle, error, options));
+    const payload = this.snapshotPayload(file, bundle, error, options);
+    const toDeviceId = options?.deviceId || "";
+    if (toDeviceId) {
+      await this.deliver({
+        ...payload,
+        deviceId: toDeviceId,
+        ephemeral: true,
+        epoch: this.epoch,
+        headSeq: this.seq,
+      }, { toDeviceId, ephemeral: true });
+      return 0;
+    }
+    return this.publish(payload);
   }
 
   /** Serialize only the mobile view, including the same capabilities for new and existing sessions. */
@@ -1338,7 +1568,7 @@ class RemoteControlManager {
   }
 
   /** 两阶段会话打开：先直接读本地 JSONL 立即下发预览快照，后台再挂载 ACP 并补发 session_ready。 */
-  async sendFastPreviewAndMount(file, listed, caps) {
+  async sendFastPreviewAndMount(file, listed, caps, deviceId = "") {
     const pairing = this.pairing;
     if (!pairing || !file) return 0;
     let page = null;
@@ -1349,10 +1579,10 @@ class RemoteControlManager {
         typeof this.readSessionHeader === "function" ? this.readSessionHeader(file).catch(() => null) : Promise.resolve(null),
       ]);
     } catch {
-      return this.sendSessionSnapshot(file, { omitSelector: !!caps?.lightEvents });
+      return this.sendSessionSnapshot(file, { omitSelector: !!caps?.lightEvents, deviceId });
     }
     if (!page || this.pairing !== pairing) {
-      return this.sendSessionSnapshot(file, { omitSelector: !!caps?.lightEvents });
+      return this.sendSessionSnapshot(file, { omitSelector: !!caps?.lightEvents, deviceId });
     }
     const cwd = header?.cwd || listed?.cwd || "";
     const backend = header?.backend || listed?.backend || "pi";
@@ -1397,10 +1627,15 @@ class RemoteControlManager {
     };
     const omitSelector = !!(caps?.lightEvents) || backend !== "pi";
     this.invalidateTurnDelta(file);
-    await this.publish({
+    const previewPayload = {
       ...this.snapshotPayload(file, previewBundle, "", { omitSelector }),
       preview: true,
-    });
+      ephemeral: true,
+      ...(deviceId ? { deviceId } : {}),
+      epoch: this.epoch,
+      headSeq: this.seq,
+    };
+    await this.deliver(previewPayload, { toDeviceId: deviceId, ephemeral: true });
     let mount = this.backgroundMounts.get(file);
     if (!mount) {
       mount = Promise.resolve().then(() => this.mountSession(file)).finally(() => {
@@ -1410,16 +1645,24 @@ class RemoteControlManager {
     }
     mount.then(async (bundle) => {
       if (this.pairing !== pairing || !this.isWatched(file) || !bundle) return;
+      const watchers = this.watchersOf(file);
+      const targetDevice = watchers.length === 1 ? watchers[0] : "";
       const streamingNow = bundle.state?.isStreaming === true || !!bundle.liveTurn;
       if (streamingNow) {
         // 挂载期间会话已开始流式输出：回退下发完整快照（携带 liveTurn 与最新消息），避免手机卡在空闲态。
         this.invalidateTurnDelta(file);
-        await this.publish(this.snapshotPayload(file, bundle, "", { omitSelector }));
+        const fullPayload = this.snapshotPayload(file, bundle, "", { omitSelector });
+        if (targetDevice) {
+          await this.deliver({ ...fullPayload, deviceId: targetDevice, ephemeral: true, epoch: this.epoch, headSeq: this.seq }, { toDeviceId: targetDevice, ephemeral: true });
+        } else {
+          await this.publish(fullPayload);
+        }
         return;
       }
-      const view = remoteBundle(bundle, null, { omitSelector });
+      const models = Array.isArray(bundle.models) ? bundle.models.map(publicModel).filter(Boolean) : null;
+      const providerNames = bundle.providerNames || null;
       const effectiveBackend = bundle.state?.backend || backend;
-      await this.publish({
+      const readyPayload = {
         type: "session_ready",
         file,
         isStreaming: false,
@@ -1429,12 +1672,20 @@ class RemoteControlManager {
           swarmModeSupported: !!this.changeRemoteSetting && effectiveBackend === "antigravity-acp",
         },
         interactions: this.sessionPending(file),
-        ...(Array.isArray(view?.models) ? { models: view.models } : {}),
-        ...(view?.providerNames ? { providerNames: view.providerNames } : {}),
-      });
+        ...(models ? { models } : {}),
+        ...(providerNames ? { providerNames } : {}),
+      };
+      if (targetDevice) {
+        await this.deliver({ ...readyPayload, deviceId: targetDevice, ephemeral: true, epoch: this.epoch }, { toDeviceId: targetDevice, ephemeral: true });
+      } else {
+        await this.publish(readyPayload);
+      }
     }, (error) => {
       if (this.pairing !== pairing || !this.isWatched(file)) return;
-      this.publish({ type: "session_ready", file, error: messageOf(error) }).catch((err) => this.onError(err));
+      const watchers = this.watchersOf(file);
+      const targetDevice = watchers.length === 1 ? watchers[0] : "";
+      this.publish({ type: "session_ready", file, error: messageOf(error) }, targetDevice ? { toDeviceId: targetDevice } : null)
+        .catch((err) => this.onError(err));
     });
     return undefined;
   }
@@ -1447,6 +1698,7 @@ class RemoteControlManager {
       while (set.size >= MAX_WATCHED_SESSIONS) set.delete(set.values().next().value);
       set.add(file);
     }
+    this.recentWatchExpiry.delete(file);
     this.deviceSubs.set(key, set);
     this.emitStatus();
   }
@@ -1460,12 +1712,15 @@ class RemoteControlManager {
       ? this.isSessionPooled(file)
       : this.channelStates().some((c) => c.file === file && !c.dead);
     if (caps?.fastPreview && !pooled && typeof this.readInitialPage === "function" && typeof this.mountSession === "function") {
-      await this.sendFastPreviewAndMount(file, listed, caps);
+      await this.sendFastPreviewAndMount(file, listed, caps, deviceId || "");
     } else {
-      await this.sendSessionSnapshot(file, caps?.lightEvents ? { omitSelector: true } : null);
+      await this.sendSessionSnapshot(file, {
+        ...(caps?.lightEvents ? { omitSelector: true } : {}),
+        ...(deviceId ? { deviceId } : {}),
+      });
     }
     this.markDeviceSynced(deviceId, file);
-    if (!skipIndex) this.scheduleIndex();
+    if (!skipIndex) this.scheduleIndex({ immediate: true });
     return undefined;
   }
 
@@ -1476,7 +1731,7 @@ class RemoteControlManager {
     if (file) set.delete(file);
     else set.clear();
     this.emitStatus();
-    if (!skipIndex) this.scheduleIndex();
+    if (!skipIndex) this.scheduleIndex({ immediate: true });
     return undefined;
   }
 
@@ -1486,7 +1741,7 @@ class RemoteControlManager {
     if (fromFile && fromFile !== toFile) this.unsubscribe(payload.deviceId, fromFile, { skipIndex: true });
     if (toFile) return this.subscribeSafely({ deviceId: payload.deviceId, file: toFile });
     this.markDeviceSynced(payload.deviceId);
-    this.scheduleIndex();
+    this.scheduleIndex({ immediate: true });
     return undefined;
   }
 
@@ -1573,8 +1828,9 @@ class RemoteControlManager {
       thinkingLevel: payload.preferredThinking,
     });
     const devicePrefs = this.resolvedDevicePreferences(payload.deviceId, helloPrefs);
+    const wantComposer = payload.composer === true || (payload.composer === false && payload.lastEpoch !== this.epoch);
     let composerPayload;
-    if (payload.composer === true && this.prepareRemoteSession) {
+    if (wantComposer && this.prepareRemoteSession) {
       const rawDefaults = typeof this.composerDefaults === "function" ? (this.composerDefaults(devicePrefs) || {}) : {};
       const defaults = this.applyComposerPreference(rawDefaults, devicePrefs);
       const kernels = defaults.kernels || (typeof this.getKernels === "function" ? this.getKernels() : null);
@@ -1584,19 +1840,38 @@ class RemoteControlManager {
         ...(kernels ? { kernels } : {}),
       };
     }
+    if (this.batch.size || this.deviceBatch.size) {
+      this.clearTimer("batchTimer");
+      this.flushEventBatch();
+    }
     const seqBeforeHello = this.seq;
-    const seq = await this.publish({
+    const subscribeFile = sessionFileOf(payload.subscribeFile);
+    const lastSyncedTick = payload.deviceId ? this.getDeviceSyncedTick(payload.deviceId, subscribeFile) : 0;
+    const changedWhileUnwatched = !!(subscribeFile && (this.unwatchedFileTick.get(subscribeFile) || 0) > lastSyncedTick);
+    const willTryReplay = Boolean(
+      subscribeFile
+      && !changedWhileUnwatched
+      && payload.lastEpoch === this.epoch
+      && Number.isFinite(payload.lastSeq)
+      && payload.lastSeq >= 0
+    );
+    const readyPayload = {
       type: "device_ready",
-      deviceId: payload.deviceId,
+      ...(payload.deviceId ? { deviceId: payload.deviceId } : {}),
       epoch: this.epoch,
+      headSeq: seqBeforeHello,
+      ...(!willTryReplay ? { syncHead: true } : {}),
       screen: this.screenStatus(),
       hostName: this.hostName,
       protocol: PROTOCOL_VERSION,
       capabilities: this.serverCapabilities(),
       ...(composerPayload ? { composer: composerPayload } : {}),
       device: seen.device,
-    });
-    const subscribeFile = sessionFileOf(payload.subscribeFile);
+    };
+    const readyPromise = this.deliver(
+      readyPayload,
+      payload.deviceId ? { toDeviceId: payload.deviceId, ephemeral: true } : { ephemeral: true },
+    );
     let preWatched = false;
     if (subscribeFile && payload.wantIndex === true) {
       try {
@@ -1607,36 +1882,36 @@ class RemoteControlManager {
         preWatched = false;
       }
     }
-    if (payload.wantIndex === true) {
-      const validRevision = payload.lastEpoch === this.epoch ? payload.indexRevision : null;
-      await this.publishIndex({
+    const indexTask = payload.wantIndex === true
+      ? this.publishIndex({
         full: true,
         forceNav: false,
-        clientRevision: validRevision,
+        clientRevision: payload.lastEpoch === this.epoch ? payload.indexRevision : null,
         deviceId: payload.deviceId,
-      });
-    }
-    const lastSyncedTick = payload.deviceId ? this.getDeviceSyncedTick(payload.deviceId, subscribeFile) : 0;
-    const changedWhileUnwatched = !!(subscribeFile && (this.unwatchedFileTick.get(subscribeFile) || 0) > lastSyncedTick);
-    if (subscribeFile) {
-      let resumed = false;
-      if (!changedWhileUnwatched && payload.lastEpoch === this.epoch && Number.isFinite(payload.lastSeq) && payload.lastSeq > 0) {
-        try {
-          if (!preWatched) {
-            await this.checkSession(subscribeFile);
-            this.watch(payload.deviceId, subscribeFile);
+      })
+      : Promise.resolve();
+    const subscribeTask = subscribeFile
+      ? (async () => {
+        let resumed = false;
+        if (willTryReplay) {
+          try {
+            if (!preWatched) {
+              await this.checkSession(subscribeFile);
+              this.watch(payload.deviceId, subscribeFile);
+            }
+            resumed = await this.tryReplay(payload.lastSeq, { deviceId: payload.deviceId, maxSeq: seqBeforeHello });
+          } catch {
+            resumed = false;
           }
-          resumed = await this.tryReplay(payload.lastSeq, { deviceId: payload.deviceId, maxSeq: seqBeforeHello });
-        } catch {
-          resumed = false;
         }
-      }
-      if (!resumed) {
-        await this.subscribeSafely({ deviceId: payload.deviceId, file: subscribeFile, skipIndex: payload.wantIndex === true });
-      }
-    }
+        if (!resumed) {
+          await this.subscribeSafely({ deviceId: payload.deviceId, file: subscribeFile, skipIndex: payload.wantIndex === true });
+        }
+      })()
+      : Promise.resolve();
+    await Promise.all([readyPromise, indexTask, subscribeTask]);
     this.markDeviceSynced(payload.deviceId, subscribeFile);
-    return seq;
+    return seqBeforeHello;
   }
 
   expired() {
@@ -1665,15 +1940,19 @@ class RemoteControlManager {
   }
 
   flushDeviceBatch(onlyFile = "") {
-    if (!onlyFile) this.clearTimer("deviceBatchTimer");
+    if (!onlyFile) {
+      this.clearTimer("deviceBatchTimer");
+      this.deviceBatchImmediate = false;
+    }
     if (!this.deviceBatch.size) return;
+    this.lastDeviceBatchFlushAt = this.now();
     for (const [targetDevice, files] of [...this.deviceBatch.entries()]) {
       for (const [groupFile, events] of [...files.entries()]) {
         if (onlyFile && groupFile !== onlyFile) continue;
         files.delete(groupFile);
         if (!events.length) continue;
         // 定向思考流不占全局 seq、不进共享 outbox，避免干扰其他设备的序号连续性或泄漏思考内容。
-        this.deliver({ type: "events", ephemeral: true, file: groupFile, deviceId: targetDevice, events }, { toDeviceId: targetDevice })
+        this.deliver({ type: "events", ephemeral: true, file: groupFile, deviceId: targetDevice, events }, { toDeviceId: targetDevice, ephemeral: true })
           .catch((error) => this.onError(error));
       }
       if (!files.size) this.deviceBatch.delete(targetDevice);
@@ -1688,9 +1967,10 @@ class RemoteControlManager {
     this.flushDeviceBatch();
     const groups = [...this.batch.entries()];
     this.batch.clear();
+    const bufferOnly = !this.mobileCount;
     for (const [groupFile, events] of groups) {
       if (!events.length) continue;
-      this.publish({ type: "events", file: groupFile, events }).catch((error) => this.onError(error));
+      this.publish({ type: "events", file: groupFile, events }, bufferOnly ? { bufferOnly: true } : null).catch((error) => this.onError(error));
     }
   }
 
@@ -1705,13 +1985,14 @@ class RemoteControlManager {
       if (leading && !this.batchImmediate) {
         this.clearTimer("batchTimer");
         this.batchImmediate = true;
-        this.batchTimer = this.later(0, () => this.flushEventBatch());
+        this.batchTimer = this.laterImmediate(() => this.flushEventBatch());
       }
       return;
     }
-    const delay = leading ? 0 : BATCH_WINDOW_MS;
-    this.batchImmediate = delay === 0;
-    this.batchTimer = this.later(delay, () => this.flushEventBatch());
+    this.batchImmediate = leading;
+    this.batchTimer = leading
+      ? this.laterImmediate(() => this.flushEventBatch())
+      : this.later(BATCH_WINDOW_MS, () => this.flushEventBatch());
   }
 
   /** 向开启了 streamThinking 的特定设备定向推送思考增量，未开启的设备绝不收到原文。 */
@@ -1723,8 +2004,19 @@ class RemoteControlManager {
     appendMobileEvent(list, event);
     byFile.set(key, list);
     this.deviceBatch.set(deviceId, byFile);
-    if (this.deviceBatchTimer) return;
-    this.deviceBatchTimer = this.later(BATCH_WINDOW_MS, () => this.flushDeviceBatch());
+    const leading = this.now() - this.lastDeviceBatchFlushAt >= BATCH_WINDOW_MS;
+    if (this.deviceBatchTimer) {
+      if (leading && !this.deviceBatchImmediate) {
+        this.clearTimer("deviceBatchTimer");
+        this.deviceBatchImmediate = true;
+        this.deviceBatchTimer = this.laterImmediate(() => this.flushDeviceBatch());
+      }
+      return;
+    }
+    this.deviceBatchImmediate = leading;
+    this.deviceBatchTimer = leading
+      ? this.laterImmediate(() => this.flushDeviceBatch())
+      : this.later(BATCH_WINDOW_MS, () => this.flushDeviceBatch());
   }
 
   async sendSnapshot() {
@@ -1787,7 +2079,7 @@ class RemoteControlManager {
       return this.publishIndex({
         full: true,
         forceNav: true,
-        clientRevision: payload.indexRevision,
+        clientRevision: (!payload.lastEpoch || payload.lastEpoch === this.epoch) ? payload.indexRevision : null,
         deviceId: payload.deviceId || "",
       });
     }
@@ -1899,7 +2191,7 @@ class RemoteControlManager {
         interactions: [],
         ...(error?.code === "REMOTE_SESSION_MISSING" ? { sessionMissing: true } : {}),
         error: messageOf(error),
-      });
+      }, payload.deviceId ? { toDeviceId: payload.deviceId } : null);
     }
   }
 
@@ -1948,7 +2240,8 @@ class RemoteControlManager {
       if (command.type === "history") {
         if (!this.readOlderPage) throw new Error("桌面端暂不支持加载更多历史消息");
         const page = await this.readOlderPage(file, command.cursor);
-        response = { success: true, data: { messages: mobilePage(page.messages, session?.cwd, this.commandDetails.history(file, session?.cwd)), cursor: page.cursor, hasMore: page.hasMore } };
+        const omitSelector = !!(this.capabilitiesOf(payload.deviceId)?.lightEvents) || (!!session?.backend && session.backend !== "pi");
+        response = { success: true, data: { messages: mobilePage(page.messages, session?.cwd, this.commandDetails.history(file, session?.cwd), { omitSelector }), cursor: page.cursor, hasMore: page.hasMore } };
       } else if (agent) {
         response = { success: true, data: await this.coordinator.handle(file, session?.cwd, command, allowed) };
       } else if (fullAccess) {
@@ -2033,9 +2326,12 @@ class RemoteControlManager {
       }
       if (response && response.success && command.type === "extension_ui_response") {
         this.pendingUi.delete(command.id);
-        this.scheduleIndex();
+        this.scheduleIndex({ immediate: true });
       }
-      return await this.publish({ type: "command_result", file, localId, response });
+      return await this.publish(
+        { type: "command_result", file, localId, response },
+        payload.deviceId ? { toDeviceId: payload.deviceId } : null,
+      );
     } catch (error) {
       return await this.publish({
         type: "command_result",
@@ -2046,7 +2342,7 @@ class RemoteControlManager {
           ...(error?.code === "REMOTE_SESSION_MISSING" ? { sessionMissing: true } : {}),
           error: messageOf(error),
         },
-      });
+      }, payload.deviceId ? { toDeviceId: payload.deviceId } : null);
     }
   }
 
@@ -2139,7 +2435,10 @@ class RemoteControlManager {
         }, { bulk: true, toDeviceId: deviceId });
         return undefined;
       }
-      await this.publish({ type: "command_result", localId, response: { success: true, data: response } });
+      await this.publish(
+        { type: "command_result", localId, response: { success: true, data: response } },
+        deviceId ? { toDeviceId: deviceId } : null,
+      );
       if (command.type === "new_session" && this.createRemoteSession) return undefined;
       if (!isEdit) return this.sendSnapshot();
       return undefined;
@@ -2171,20 +2470,19 @@ class RemoteControlManager {
     if (event.type === "session_meta_update") {
       const metaChanged = file && this.sessionIndex.updateMeta(file, { title: event.title, backend: event.backend || backend });
       if (metaChanged || (file && event.title !== undefined)) {
-        this.invalidateNavCache();
+        if (!this.patchNavCache(file, { title: event.title, backend: event.backend || backend })) {
+          this.invalidateNavCache();
+        }
         this.scheduleIndex();
-      }
-      if (!this.mobileCount) {
-        if (file) this.unwatchedFileTick.set(file, ++this.eventTick);
-        return;
       }
       const mirror = !this.mountSession && this.isActive(file);
       const watching = this.isWatched(file);
-      if (!mirror && !watching) {
+      const graced = !watching && this.isRecentlyWatched(file);
+      if ((!this.mobileCount && !graced) || (!mirror && !watching && !graced)) {
         if (file) this.unwatchedFileTick.set(file, ++this.eventTick);
         return;
       }
-      if (mirror || watching) {
+      if (mirror || watching || graced) {
         const effectiveBackend = event.backend || event.settings?.backend || backend;
         const rawSettings = event.settings || (event.model || event.thinkingLevel !== undefined || event.permissionMode !== undefined || event.acpMode !== undefined || event.swarmMode !== undefined
           ? {
@@ -2208,48 +2506,53 @@ class RemoteControlManager {
           ...(settings ? { settings } : {}),
         };
         if (payload.title || payload.settings) {
-          this.publish(payload).catch((error) => this.onError(error));
+          this.publish(payload, !this.mobileCount ? { bufferOnly: true } : null).catch((error) => this.onError(error));
         }
       }
       return;
     }
     const command = this.commandDetails.record(file, event, cwd);
-    if (file && this.sessionIndex.ingest(file, event)) this.scheduleIndex();
+    const urgentIndexEvent = event.type === "agent_start" || event.type === "prompt_sent"
+      || event.type === "agent_settled" || event.type === "__rpc_exit__"
+      || event.type === "extension_ui_request" || event.type === "extension_ui_resolved";
+    if (file && this.sessionIndex.ingest(file, event)) this.scheduleIndex({ immediate: urgentIndexEvent });
     if (event.type === "extension_ui_request" && event.id) {
       if (this.isActive(file)) this.pendingUi.set(event.id, event);
       if (file) this.sessionIndex.entry(file).attention = true;
-      this.scheduleIndex();
+      this.scheduleIndex({ immediate: true });
       this.notify("approval", file);
     }
     if (event.type === "extension_ui_resolved" && event.id) {
       this.pendingUi.delete(event.id);
-      this.scheduleIndex();
+      this.scheduleIndex({ immediate: true });
     }
     if (event.type === "agent_settled" || event.type === "__rpc_exit__") {
       this.turnState.delete(file);
-      this.scheduleIndex();
+      this.scheduleIndex({ immediate: true });
       if (event.type === "agent_settled" && !event.aborted) this.notify("settled", file);
-    }
-    if (!this.mobileCount) {
-      if (file) this.unwatchedFileTick.set(file, ++this.eventTick);
-      return;
     }
     const mirror = !this.mountSession && this.isActive(file);
     const watching = this.isWatched(file);
+    const graced = !watching && this.isRecentlyWatched(file);
+    if (!this.mobileCount && !graced) {
+      if (file) this.unwatchedFileTick.set(file, ++this.eventTick);
+      return;
+    }
     if (event.type === "session_start") {
       this.invalidateNavCache();
       this.scheduleIndex();
-      if (mirror) this.sendSnapshot().catch((error) => this.onError(error));
-      else if (watching) this.sendSessionSnapshot(file).catch((error) => this.onError(error));
+      if (mirror && this.mobileCount) this.sendSnapshot().catch((error) => this.onError(error));
+      else if (watching && this.mobileCount) this.sendSessionSnapshot(file).catch((error) => this.onError(error));
       else if (file) this.unwatchedFileTick.set(file, ++this.eventTick);
       return;
     }
-    if (!mirror && !watching) {
+    if (!mirror && !watching && !graced) {
       if (file) this.unwatchedFileTick.set(file, ++this.eventTick);
       return;
     }
 
     const watchers = this.watchersOf(file);
+    const graceMeta = graced ? this.recentWatchExpiry.get(file) : null;
     for (const id of watchers) this.markDeviceSynced(id, file);
 
     let state = this.turnState.get(file);
@@ -2296,7 +2599,8 @@ class RemoteControlManager {
       };
       this.turnState.set(file, state);
     }
-    const anyTurnPhase = watchers.some((id) => this.deviceCaps.get(id)?.turnPhase === true);
+    const anyTurnPhase = watchers.some((id) => this.deviceCaps.get(id)?.turnPhase === true)
+      || (watchers.length === 0 && graceMeta?.turnPhase === true);
     if (anyTurnPhase) {
       const phase = mobileTurnPhase(event, cwd, this.now());
       if (phase) {
@@ -2365,7 +2669,9 @@ class RemoteControlManager {
       state.sawDcpTag = true;
     }
 
-    const allLightEvents = watchers.length > 0 && watchers.every((id) => this.deviceCaps.get(id)?.lightEvents === true);
+    const allLightEvents = watchers.length > 0
+      ? watchers.every((id) => this.deviceCaps.get(id)?.lightEvents === true)
+      : graceMeta?.lightEvents === true;
     const continuousWatchers = watchers.length > 0
       && !state.snapshotInvalidated
       && state.deltaWatchers
@@ -2403,9 +2709,11 @@ class RemoteControlManager {
     // 退出只断线；只有用户主动关闭远程或撤销密钥才清除持久化配对。
     this.coordinator?.shutdown();
     this.pairingRevision += 1;
-    for (const name of ["reconnectTimer", "batchTimer", "deviceBatchTimer", "indexTimer", "heartbeatTimer", "resumeProbeTimer"]) this.clearTimer(name);
-    this.closeSockets();
+    for (const name of ["reconnectTimer", "batchTimer", "deviceBatchTimer", "indexTimer", "heartbeatTimer", "pongTimer", "resumeProbeTimer", "recentWatchTimer"]) this.clearTimer(name);
     this.pairing = null;
+    this.closeSockets();
+    this.clearTimer("recentWatchTimer");
+    this.recentWatchExpiry.clear();
     this.updatePower({ wake: true });
     this.commandDetails.clear();
     for (const event of this.powerEvents) this.power?.off(event, this.onPower);

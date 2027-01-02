@@ -93,3 +93,32 @@ test("汇总与 chipHtml：外显实时 TPS、真实模型 ID 与迷你折线", 
   assert.match(html, /gemini-4-neon-high/);
   assert.match(html, /cm-sparkline/);
 });
+
+test("getTurnTelemetry: 工具轮次不用整轮挂钟时间算虚假 TPS，优先用 llmDurationMs", () => {
+  const toolTurnNoLlm = metrics.getTurnTelemetry({
+    kind: "turnActions",
+    statsBlock: {
+      startedAt: 1000,
+      endedAt: 61000,
+      hasTools: true,
+      outputTokens: 600,
+      totalTokens: 1600,
+    },
+  });
+  assert.equal(toolTurnNoLlm.durationMs, 60000);
+  assert.equal(toolTurnNoLlm.tokPerSec, null);
+
+  const toolTurnWithLlm = metrics.getTurnTelemetry({
+    kind: "turnActions",
+    statsBlock: {
+      startedAt: 1000,
+      endedAt: 61000,
+      hasTools: true,
+      llmDurationMs: 4000,
+      firstTokenMs: 1000,
+      outputTokens: 300,
+      totalTokens: 1300,
+    },
+  });
+  assert.equal(Math.round(toolTurnWithLlm.tokPerSec), 100);
+});

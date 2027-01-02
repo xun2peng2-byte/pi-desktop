@@ -44,7 +44,7 @@ function createRemoteServices({ app, ipcMain, configStore, credentialCodec, chan
       pinned: typeof configStore.getPinned === "function" ? configStore.getPinned() : [],
       archived: typeof configStore.getArchived === "function" ? configStore.getArchived() : [],
     }),
-    navCacheTtlMs: 5000,
+    navCacheTtlMs: 30000,
     listedSession,
     getPendingUi: () => channelManager.getActivePendingUi(),
     sendCommand: (command) => sendAgentCommand(channelManager, command),

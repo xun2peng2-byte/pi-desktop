@@ -954,11 +954,14 @@ function createChannelRuntime(ctx) {
     }
     // 增量只供流式 UI 使用；message_end/agent_settled 会使首屏缓存失效。
     // 若适配器暴露实时轮次快照（liveTurn），已有/进行中的首屏缓存也须随 message_update 失效，
-    // 防止切走再切回时命中冻结的旧 liveTurn。
+    // 防止切走再切回时命中冻结的旧 liveTurn。单独记录 historyRevision，避免流式增量触发无谓的磁盘重读。
+    const isLiveTurnUpdate = msg?.type === "message_update"
+      && typeof channel.client?.getLiveTurnSnapshot === "function";
     if (!msg || (!NON_BUNDLE_INVALIDATING_EVENTS.has(msg.type) && (msg.type !== "message_update"
-      || (typeof channel.client?.getLiveTurnSnapshot === "function"
-        && (channel.bundleCache?.hasValue?.() || channel.bundleCache?.pending))))) {
+      || (isLiveTurnUpdate && (channel.bundleCache?.hasValue?.() || channel.bundleCache?.pending))))) {
+      if (!isLiveTurnUpdate) channel.historyRevision = (channel.historyRevision || 0) + 1;
       channel.bundleCache.invalidate();
+      if (isLiveTurnUpdate) channel.liveOnlyRevision = channel.bundleCache.revision;
     }
     observeUsageEvent(channel, msg);
     let phaseChanged = isAbortedRunEvent ? false : updatePhaseForEvent(channel, msg);

@@ -91,22 +91,30 @@ function toTurnPhaseAttr(phase) {
   return "thinking";
 }
 
+function pendingPhaseLabel(phase, attr) {
+  const effective = phase || (attr === "connecting" ? "connecting" : "thinking");
+  if (isAcpBackendSession() && (!effective || effective === "thinking" || effective === "sending" || effective === "starting")) {
+    return "处理中";
+  }
+  return runPhaseLabel(effective);
+}
+
 function syncPendingAssistantPhase(phase) {
   const attr = toTurnPhaseAttr(phase);
+  const nextLabel = pendingPhaseLabel(phase, attr);
   const pending = state.pendingAssistantBlock;
   if (pending && pending.el) {
     pending.turnPhase = attr;
     if (pending.el.dataset.turnPhase !== attr) pending.el.dataset.turnPhase = attr;
     const labelEl = pending.phEl?.querySelector?.(".streaming-thought-label")
       || pending.el.querySelector?.(".streaming-thought-label");
-    if (labelEl) {
-      const next = runPhaseLabel(phase || (attr === "connecting" ? "connecting" : "thinking"));
-      if (labelEl.textContent !== next) labelEl.textContent = next;
-    }
+    if (labelEl && labelEl.textContent !== nextLabel) labelEl.textContent = nextLabel;
   }
   const active = state.currentAssistant;
   if (active && active.streaming && active.el && active.el.dataset) {
     if (active.el.dataset.turnPhase !== attr) active.el.dataset.turnPhase = attr;
+    const activeLabelEl = active.phEl?.querySelector?.(".streaming-thought-label");
+    if (activeLabelEl && activeLabelEl.textContent !== nextLabel) activeLabelEl.textContent = nextLabel;
   }
 }
 
@@ -325,45 +333,30 @@ function collectActiveIndicatorTools() {
   return tools;
 }
 
+const STATUS_BAR_META_PHASES = new Set(["compacting", "retrying", "waiting"]);
+
 function updateRunIndicator() {
+  if (!els || !els.streamingIndicator) return;
   const background = state.backgroundTasks || [];
   const reqStatus = state.request?.status || "idle";
   const isSending = reqStatus === "sending";
-  const visible = state.sendPreparing || isSending || state.isStreaming || background.length > 0;
+  // 正常对话流式状态由正文内联单行 shimmer 承担，不再叠加底部悬浮玻璃胶囊；
+  // 仅当会话空闲但仍有后台测试运行时保留轻量提示。
+  const visible = !state.isStreaming && !state.sendPreparing && !isSending && background.length > 0;
   els.streamingIndicator.classList.toggle("hidden", !visible);
-  // 进度已经出现在输入框上方时，页脚只保留扩展、重试等额外状态。
-  const footer = !visible && state.runPhase ? `${runPhaseLabel(state.runPhase)}…` : null;
-  if ((state.statusEntries.get("agent") || null) !== footer) setStatusEntry("agent", footer);
+  // 页脚仅保留压缩、重试、等待操作等元状态，不重复刷普通思考/流式阶段。
+  const footer = !visible && state.runPhase && STATUS_BAR_META_PHASES.has(state.runPhase)
+    ? `${runPhaseLabel(state.runPhase)}…`
+    : null;
+  if (state.statusEntries && (state.statusEntries.get("agent") || null) !== footer) setStatusEntry("agent", footer);
   if (!visible) return;
   const now = Date.now();
-  // 普通对话只显示整轮进度，避免每次读取文件时切换目标路径、重置计时。
-  const tools = transcriptPolicy().showToolDetails ? collectActiveIndicatorTools() : [];
-  const tool = tools[0];
-  let label = state.sendPreparing && !state.isStreaming
-    ? "正在准备会话…"
-    : isSending && !state.isStreaming
-      ? "已发送，等待首段内容…"
-      : runPhaseLabel(state.runPhase);
-  let target = "";
-  let startedAt = state.isStreaming ? runSummary?.statsBlock?.startedAt || state.runStartedAt : isSending ? state.request?.updatedAt : null;
-  let lastActivityAt = state.isStreaming ? state.runLastActivityAt || startedAt : null;
-  if (tool && state.runPhase !== "waiting") {
-    label = `等待工具结果 · ${toolRowLabel(tool.name)}${tools.length > 1 ? `（${tools.length} 项操作运行中）` : ""}`;
-    target = toolKeyArg(tool.args, tool.name);
-    startedAt = tool.startedAt || tool.group?.startedAt || startedAt;
-    lastActivityAt = tool.lastActivityAt || state.runLastActivityAt || startedAt;
-  } else if (!state.isStreaming && !state.sendPreparing && !isSending && background.length) {
-    label = background[0].status === "cancelling" ? "后台测试取消中" : "后台测试运行中";
-    if (background.length > 1) label += `（${background.length} 项）`;
-    target = background[0].command || "";
-    startedAt = background[0].startedAt;
-    lastActivityAt = null;
-  }
+  let label = background[0].status === "cancelling" ? "后台测试取消中" : "后台测试运行中";
+  if (background.length > 1) label += `（${background.length} 项）`;
+  const target = background[0].command || "";
+  const startedAt = background[0].startedAt;
   const elapsed = startedAt ? `已运行 ${fmtDuration(Math.max(0, now - startedAt) / 1000)}` : "";
-  const silent = lastActivityAt && now - lastActivityAt >= 10000 && state.runPhase !== "waiting";
-  const note = silent ? `${fmtDuration((now - lastActivityAt) / 1000)} 暂无新输出，仍在等待结果`
-    : background.length ? `${background.length} 项后台测试尚未结束，等待结果` : "";
-  const canAbort = !!(state.isStreaming || isSending);
+  const note = `${background.length} 项后台测试尚未结束，等待结果`;
   const parts = ensureRunIndicatorParts();
   if (parts.titleEl.textContent !== label) parts.titleEl.textContent = label;
   if (parts.timeEl.textContent !== elapsed) parts.timeEl.textContent = elapsed;
@@ -372,7 +365,7 @@ function updateRunIndicator() {
   if (parts.targetEl.title !== target) parts.targetEl.title = target;
   parts.noteEl.hidden = !note;
   if (note && parts.noteEl.textContent !== note) parts.noteEl.textContent = note;
-  parts.hintEl.hidden = !canAbort;
+  parts.hintEl.hidden = true;
 }
 
 function setComposerPreparing(on) {
@@ -1192,7 +1185,7 @@ async function stopActiveRun() {
     }
   }
 
-  // 立即清理尚未收到首段的乐观占位助手壳，并冻结正在流式输出的助手消息。
+  // 立即清理尚未收到首段的乐观占位助手壳，并冻结正在流式输出的助手消息（保留已渲染正文）。
   removePendingAssistantBlock();
   if (state.currentAssistant) {
     const frozen = state.currentAssistant;
@@ -1200,6 +1193,9 @@ async function stopActiveRun() {
     frozen.stopReason = "aborted";
     frozen.status = "aborted";
     frozen.frozen = true;
+    if (frozen.message && typeof frozen.message === "object") {
+      frozen.message = { ...frozen.message, stopReason: "aborted" };
+    }
     if (state.turnSources?.length && !frozen.sources?.length) {
       frozen.sources = state.turnSources.slice();
     }
@@ -1216,6 +1212,7 @@ async function stopActiveRun() {
     }
   }
   liveToolCalls.clear();
+  if (typeof closeCurrentActivityGroup === "function") closeCurrentActivityGroup();
   if (window.ArtifactDock) ArtifactDock.onRunEnd();
   if (window.IntelligentUI) IntelligentUI.finishPending();
 
@@ -1224,6 +1221,7 @@ async function stopActiveRun() {
   setRequestStatus("aborted", { runId: null, error: null });
   setStreaming(false);
   setRunPhase(null);
+  if (typeof finalizeSettledTurnPresentation === "function") finalizeSettledTurnPresentation();
   if (typeof announceChatStatus === "function") announceChatStatus("已停止生成，可继续提问");
 
   const qs = queueStateForFile(file);

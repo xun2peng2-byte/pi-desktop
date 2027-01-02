@@ -490,7 +490,7 @@ function announceChatStatus(message) {
   }, 20);
 }
 
-const CHAT_BOTTOM_THRESHOLD = 36;
+const CHAT_BOTTOM_THRESHOLD = 40;
 // 贴底重试窗口：覆盖 content-visibility 把屏幕外内容渲染出来所需的若干帧。
 const CHAT_BOTTOM_SETTLE_MS = 1500;
 let stickToBottom = true;
@@ -621,6 +621,17 @@ for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) {
 }
 els.chat.addEventListener("wheel", (event) => {
   if (event.deltaY < 0) releaseBottomStick();
+}, { passive: true });
+let chatTouchStartY = null;
+els.chat.addEventListener("touchstart", (event) => {
+  chatTouchStartY = event.touches && event.touches.length ? event.touches[0].clientY : null;
+}, { passive: true });
+els.chat.addEventListener("touchmove", (event) => {
+  if (chatTouchStartY == null || !event.touches || !event.touches.length) return;
+  if (event.touches[0].clientY - chatTouchStartY > 6) releaseBottomStick();
+}, { passive: true });
+els.chat.addEventListener("touchend", () => {
+  chatTouchStartY = null;
 }, { passive: true });
 els.chat.addEventListener("pointerdown", (event) => {
   if (event.offsetX >= els.chat.clientWidth) releaseBottomStick();

@@ -55,6 +55,23 @@ final class HostStore extends HostRoster {
         });
     }
 
+    record ColdLoad(HostStore store, SessionCache cache, SessionCache.Snapshot activeSnapshot) {}
+
+    /**
+     * Load Keystore, encrypted roster, and active host's encrypted SessionCache in a single background I/O pass
+     * so hello_device immediately pipelines indexRevision + last active subscribeFile in 1 RTT.
+     */
+    static void loadWithCacheAsync(Context context, Handler main, Consumer<ColdLoad> callback) {
+        Context app = context.getApplicationContext();
+        STORE_IO.execute(() -> {
+            HostStore store = new HostStore(app, true);
+            store.load();
+            SessionCache cache = new SessionCache(app, store, main);
+            SessionCache.Snapshot snapshot = store.active != null ? cache.loadSync(store.active) : null;
+            main.post(() -> callback.accept(new ColdLoad(store, cache, snapshot)));
+        });
+    }
+
     private void load() {
         String record = prefs.getString("pcs", "");
         if (record.isEmpty()) return;
